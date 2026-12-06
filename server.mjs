@@ -1,544 +1,972 @@
 import http from 'node:http';
 import {DatabaseSync} from 'node:sqlite';
-import {createHash,createHmac,randomBytes,randomUUID,scrypt as derive,timingSafeEqual} from 'node:crypto';
+import {randomBytes,randomUUID,createHash,createHmac,scrypt as derive,timingSafeEqual} from 'node:crypto';
 import {promisify} from 'node:util';
-import {createReadStream,existsSync,mkdirSync,readFileSync,statSync} from 'node:fs';
+import {createReadStream,existsSync,mkdirSync,readFileSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
+import {gzipSync} from 'node:zlib';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {getWorkspaceState,initWorkspace,saveWorkspaceState} from './workspace-state.mjs';
+import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps} from './workspace-state.mjs';
+import {initPush,createPushService,pushText} from './web-push.mjs';
 import {loadIdentity} from './identity.mjs';
+import {createWebAuthnService} from './webauthn.mjs';
+import {sendConfiguredMail} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
-import {
-  createInitialCoachSubscription,
-  createSupabaseSync,
-  evaluateCoachSubscription,
-  getOwnerDashboardData,
-  initCloudSchema,
-  recordDownload
-} from './supabase-sync.mjs';
-
-const base = path.dirname(fileURLToPath(import.meta.url));
-const scrypt = promisify(derive);
-const digest = v => createHash('sha256').update(v).digest('hex');
-const id = () => randomUUID();
-const token = () => randomBytes(32).toString('base64url');
-const rights = ['createEvents', 'editOwn', 'editAll', 'inviteParents', 'inviteStudents', 'managePayments'];
-const themes = new Set(['neo-studio', 'stage-glow', 'warm-family', 'original', 'blue', 'peach', 'mint', 'rose', 'sand', 'lemon', 'sky', 'lilac', 'coral', 'snow']);
-
-const assets = {
-  '/': 'auth.html', '/client.js': 'client.js', '/style.css': 'style.css', '/auth.css': 'auth.css',
-  '/auth.js': 'auth.js', '/auth-locales.js': 'auth-locales.js',
-  '/owner': 'owner.html', '/owner/': 'owner.html', '/owner.js': 'owner.js',
-  '/manifest.webmanifest': 'manifest.webmanifest', '/favicon.ico': 'app/steptogether-favicon.png',
-  '/app/': 'app/index.html', '/app/i18n.js': 'app/i18n.js', '/app/style.css': 'app/style.css',
-  '/app/app.js': 'app/app.js', '/app/bridge.js': 'app/bridge.js', '/app/boot.js': 'app/boot.js',
-  '/app/server.css': 'app/server.css', '/app/themes.css': 'app/themes.css', '/app/brand.css': 'app/brand.css',
-  '/app/theme-locales.js': 'app/theme-locales.js', '/app/themes.js': 'app/themes.js',
-  '/app/steptogether-favicon.png': 'app/steptogether-favicon.png',
-  '/app/steptogether-icon-192.png': 'app/steptogether-icon-192.png',
-  '/app/steptogether-icon.png': 'app/steptogether-icon.png'
+import {createInitialCoachSubscription,createSupabaseSync,evaluateCoachSubscription,getOwnerDashboardData,initCloudSchema,recordDownload} from './supabase-sync.mjs';
+const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
+const digest=v=>createHash('sha256').update(v).digest('hex'),id=()=>randomUUID(),token=()=>randomBytes(32).toString('base64url');
+const rights=['createEvents','editOwn','editAll','inviteParents','inviteStudents','managePayments','manageAttendance','viewParentPhones','deleteGroups'];
+const MAX_MEDIA_BYTES=25*1024*1024;
+const MEDIA_MIME_EXT={'audio/mpeg':'.mp3','audio/mp3':'.mp3','audio/mp4':'.m4a','audio/x-m4a':'.m4a','audio/aac':'.aac','audio/ogg':'.ogg','audio/opus':'.ogg','audio/wav':'.wav','audio/x-wav':'.wav','audio/wave':'.wav','audio/webm':'.webm','audio/x-webm':'.webm','audio/flac':'.flac','audio/x-flac':'.flac','video/mp4':'.mp4','video/webm':'.webm','video/quicktime':'.mov','image/jpeg':'.jpg','image/jpg':'.jpg','image/png':'.png','image/webp':'.webp','image/gif':'.gif','application/pdf':'.pdf'};
+const MEDIA_EXT_MIME={'.mp3':'audio/mpeg','.m4a':'audio/mp4','.aac':'audio/aac','.ogg':'audio/ogg','.wav':'audio/wav','.flac':'audio/flac','.mp4':'video/mp4','.mov':'video/quicktime','.webm':'video/webm','.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp','.gif':'image/gif','.pdf':'application/pdf'};
+function resolveGroupMediaType(rawMime,filename,prefKind){
+ const cleanMime=String(rawMime||'').split(';')[0].trim().toLowerCase();
+ const extMatch=String(filename||'').toLowerCase().match(/\.[a-z0-9]{1,8}$/);
+ const rawExt=extMatch?extMatch[0]:'';
+ if(prefKind==='voice'&&cleanMime==='video/webm')return{mime:'audio/webm',ext:'.webm',kind:'voice'};
+ if(cleanMime&&Object.hasOwn(MEDIA_MIME_EXT,cleanMime)){
+  const ext=MEDIA_MIME_EXT[cleanMime];
+  const baseKind=cleanMime.startsWith('audio/')?'audio':cleanMime.startsWith('video/')?'video':'doc';
+  const kind=(prefKind==='voice'&&baseKind==='audio')?'voice':baseKind;
+  return{mime:cleanMime==='audio/x-webm'?'audio/webm':cleanMime,ext,kind};
+ }
+ if(rawExt&&Object.hasOwn(MEDIA_EXT_MIME,rawExt)){
+  let mime=MEDIA_EXT_MIME[rawExt];
+  if(rawExt==='.webm'&&(prefKind==='audio'||prefKind==='voice'))mime='audio/webm';
+  const baseKind=mime.startsWith('audio/')?'audio':mime.startsWith('video/')?'video':'doc';
+  const kind=(prefKind==='voice'&&baseKind==='audio')?'voice':baseKind;
+  return{mime,ext:rawExt,kind};
+ }
+ return null;
+}
+const themes=new Set(['nordic-light','aurora-glass','sage-olive','rose-ballet','soft-clay','emerald-lounge','neo-studio','stage-glow','warm-family','original','blue','peach','mint','rose','sand','lemon','sky','lilac','coral','snow']);
+const assets={
+ '/':'auth.html','/client.js':'client.js','/style.css':'style.css','/auth.css':'auth.css',
+ '/auth.js':'auth.js','/auth-locales.js':'auth-locales.js',
+ '/owner':'owner.html','/owner/':'owner.html','/owner.js':'owner.js',
+ '/manifest.webmanifest':'manifest.webmanifest','/favicon.ico':'app/steptogether-favicon.png',
+ '/app/':'app/index.html','/app/i18n.js':'app/i18n.js','/app/style.css':'app/style.css',
+ '/app/app.js':'app/app.js','/app/bridge.js':'app/bridge.js','/app/boot.js':'app/boot.js',
+ '/app/server.css':'app/server.css','/app/themes.css':'app/themes.css','/app/brand.css':'app/brand.css',
+ '/app/theme-locales.js':'app/theme-locales.js','/app/themes.js':'app/themes.js',
+ '/app/steptogether-favicon.png':'app/steptogether-favicon.png',
+ '/app/steptogether-icon-192.png':'app/steptogether-icon-192.png',
+ '/app/steptogether-icon.png':'app/steptogether-icon.png'
 };
-
-const contentTypes = {
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.html': 'text/html; charset=utf-8',
-  '.png': 'image/png',
-  '.webmanifest': 'application/manifest+json; charset=utf-8'
-};
-
-class Failure extends Error {
-  constructor(status, code, extra = null) {
-    super(code);
-    this.status = status;
-    this.extra = extra;
+const contentTypes={'.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8',
+ '.html':'text/html; charset=utf-8','.png':'image/png','.webmanifest':'application/manifest+json; charset=utf-8'};
+class Failure extends Error{constructor(status,code,extra=null){super(code);this.status=status;this.extra=extra}}
+const fail=(status,code,extra=null)=>{throw new Failure(status,code,extra)};
+const str=(v,max=200)=>typeof v==='string'?v.trim().slice(0,max):'';
+const own=(a,b)=>a===b;
+async function hashPassword(password,salt){return (await scrypt(password,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024})).toString('hex')}
+export function createHomeServer({directory=path.join(base,'data'),port=8790,host='127.0.0.1',downloadAPK,mailSender,pushSender,ownerSecret=process.env.OWNER_SECRET||'',supabaseUrl=process.env.SUPABASE_URL||'',supabaseKey=process.env.SUPABASE_SERVICE_KEY||''}={}){
+ let publicOrigin='';
+ ensureAssetsUnpacked();
+ mkdirSync(directory,{recursive:true});
+ const mediaDir=path.join(directory,'media');
+ mkdirSync(mediaDir,{recursive:true});
+ const homeIdentity=loadIdentity(directory);
+ const db=new DatabaseSync(path.join(directory,'our-stage.sqlite'));
+ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+ CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,name TEXT NOT NULL,salt TEXT NOT NULL,password_hash TEXT NOT NULL,base_role TEXT NOT NULL DEFAULT 'coach');
+ CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,user_id TEXT REFERENCES users(id),expires INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY,owner_id TEXT REFERENCES users(id),name TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS memberships(id TEXT PRIMARY KEY,user_id TEXT REFERENCES users(id),group_id TEXT REFERENCES groups(id),role TEXT NOT NULL,child TEXT NOT NULL DEFAULT '',permissions TEXT NOT NULL DEFAULT '{}',UNIQUE(user_id,group_id,role,child));
+ CREATE TABLE IF NOT EXISTS invites(hash TEXT PRIMARY KEY,group_id TEXT REFERENCES groups(id),role TEXT NOT NULL,revoked INTEGER NOT NULL DEFAULT 0,token TEXT NOT NULL UNIQUE);
+ CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,group_id TEXT REFERENCES groups(id),author_id TEXT REFERENCES users(id),title TEXT NOT NULL,type TEXT NOT NULL,date TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS user_appearance(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,theme TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS password_resets(hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires INTEGER NOT NULL,used INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS native_bio_tokens(hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,created_at INTEGER NOT NULL);
+ `);
+ initWorkspace(db);
+ initPush(db);
+ initCloudSchema(db);
+ const cloudSync=createSupabaseSync(db,{supabaseUrl,supabaseKey});
+ const syncTimer=setInterval(()=>void cloudSync.flush(),5000);
+ syncTimer.unref();
+ const push=createPushService(db,{sender:pushSender});
+ const webauthn=createWebAuthnService(db,fail);
+ const get=(sql,...p)=>db.prepare(sql).get(...p),all=(sql,...p)=>db.prepare(sql).all(...p),run=(sql,...p)=>db.prepare(sql).run(...p);
+ const limits=new Map();
+ function limited(req,key,max){const now=Date.now(),ip=(req.headers['x-forwarded-for']||'').split(',')[0].trim()||req.socket.remoteAddress||'',k=ip+':'+key;let b=limits.get(k);if(!b||b.until<now)b={until:now+600000,count:0};b.count++;limits.set(k,b);if(limits.size>10000)for(const [lk,v]of limits)if(v.until<now)limits.delete(lk);if(b.count>max)fail(429,'rate_limit')}
+ function signOwnerToken(expMs){const payload=String(expMs),sig=createHmac('sha256',ownerSecret).update('owner:'+payload).digest('base64url');return`${payload}.${sig}`}
+ function verifyOwnerCookie(req){if(!ownerSecret||ownerSecret.length<8)return false;const raw=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('st_owner='))?.slice(9);if(!raw||!raw.includes('.'))return false;const [expStr,sig]=raw.split('.',2),exp=Number(expStr);if(!Number.isFinite(exp)||exp<=Date.now())return false;const expected=createHmac('sha256',ownerSecret).update('owner:'+expStr).digest('base64url');if(sig.length!==expected.length)return false;return timingSafeEqual(Buffer.from(sig),Buffer.from(expected))}
+ function requireCoachPaid(user){const sub=evaluateCoachSubscription(db,user);if(!sub.allowed)fail(402,'subscription_required',{status:sub.status,priceLabel:sub.priceLabel,paymentContact:sub.paymentContact,email:user.email});return sub}
+ function identity(req){const raw=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('ourstage='))?.slice(9);if(!raw)return null;const row=get('SELECT u.id,u.name,u.email,u.base_role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.hash=? AND s.expires>?',digest(raw),Date.now());return row||null}
+ function groupAccess(user,group){const g=get('SELECT * FROM groups WHERE id=?',group);if(!g)fail(404,'not_found');if(g.owner_id===user.id)return{g,role:'coach',permissions:Object.fromEntries(rights.map(k=>[k,true]))};const members=all('SELECT * FROM memberships WHERE user_id=? AND group_id=?',user.id,group);if(!members.length)fail(403,'forbidden');const helper=members.find(m=>m.role==='assistant');return{g,role:helper?'assistant':members[0].role,permissions:helper?JSON.parse(helper.permissions):{}}}
+ const needUser=req=>identity(req)||fail(401,'sign_in');
+ function response(res,status,value,extra={}){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra});res.end(JSON.stringify(value))}
+ async function body(req,maxBytes=32768){if(!req.headers['content-type']?.startsWith('application/json'))fail(415,'json_required');let text='';for await(const c of req){text+=c;if(Buffer.byteLength(text)>maxBytes)fail(413,'too_large')}try{return JSON.parse(text||'{}')}catch{fail(400,'invalid')}}
+ function photoAccess(user,photoKey,write){
+  if(!/^(coach|assistant|child|student)-[a-zA-Z0-9_-]{1,120}$/.test(photoKey))return false;
+  if(photoKey.startsWith('coach-')){
+   const uid=photoKey.slice(6);
+   if(write)return user.id===uid&&user.base_role==='coach';
+   if(user.id===uid)return true;
+   return Boolean(get('SELECT 1 FROM memberships m JOIN groups g ON g.id=m.group_id WHERE m.user_id=? AND g.owner_id=?',user.id,uid));
   }
+  if(photoKey.startsWith('assistant-')){
+   const aid=photoKey.slice(10);
+   if(write)return user.id===aid;
+   if(user.id===aid)return true;
+   return Boolean(get('SELECT 1 FROM memberships a JOIN groups g ON g.id=a.group_id WHERE a.user_id=? AND a.role=? AND (g.owner_id=? OR EXISTS(SELECT 1 FROM memberships m WHERE m.group_id=g.id AND m.user_id=?))',aid,'assistant',user.id,user.id));
+  }
+  if(photoKey.startsWith('child-')){
+   const mid=photoKey.slice(6);
+   const m=get('SELECT m.*,g.owner_id FROM memberships m JOIN groups g ON g.id=m.group_id WHERE m.id=? AND m.role=?',mid,'parent');
+   if(!m){
+    if(!write&&user.base_role==='coach'){
+     return all("SELECT value FROM annotations WHERE kind='archive' AND author_id=?",user.id).some(a=>{try{return JSON.parse(a.value||'{}').photoKey===photoKey}catch{return false}});
+    }
+    return false;
+   }
+   let sameChildOf='';try{sameChildOf=JSON.parse(m.details||'{}').sameChildOf||''}catch{}
+   const isChildUser=user.email==='child-'+mid+'@invite.local'||(Boolean(sameChildOf)&&user.email==='child-'+sameChildOf+'@invite.local');
+   const isPartnerParent=m.user_id!==user.id&&all('SELECT details FROM memberships WHERE user_id=? AND group_id=? AND role=?',user.id,m.group_id,'parent').some(r=>{try{return JSON.parse(r.details||'{}').linkedFrom===mid}catch{return false}});
+   if(write)return m.user_id===user.id||isChildUser||isPartnerParent;
+   if(m.user_id===user.id||isChildUser||isPartnerParent||m.owner_id===user.id)return true;
+   return Boolean(get('SELECT 1 FROM memberships WHERE user_id=? AND group_id=? AND role=?',user.id,m.group_id,'assistant'));
+  }
+  const sid=photoKey.slice(8);
+  if(write)return user.id===sid;
+  if(user.id===sid)return true;
+  if(get('SELECT 1 FROM memberships m JOIN groups g ON g.id=m.group_id WHERE m.user_id=? AND m.role=? AND (g.owner_id=? OR EXISTS(SELECT 1 FROM memberships a WHERE a.group_id=g.id AND a.user_id=? AND a.role=?))',sid,'student',user.id,user.id,'assistant'))return true;
+  if(user.base_role==='coach')return all("SELECT value FROM annotations WHERE kind='archive' AND author_id=?",user.id).some(a=>{try{return JSON.parse(a.value||'{}').photoKey===photoKey}catch{return false}});
+  return false;
+ }
+ function eventFields(b){const title=str(b.title),type=str(b.type,100),date=str(b.date,10),start=str(b.start,5),end=str(b.end,5),isStd=['lesson','performance','reminder','other'].includes(type),customType=b.customType===true&&!isStd&&type.length>0;if(!title||(!isStd&&!customType)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||!/^([01]\d|2[0-3]):[0-5]\d$/.test(start)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(end)||end<=start)fail(400,'invalid_event');return{title,type,customType,date,start,end}}
+ function isSecureReq(req){return req.headers['x-forwarded-proto']==='https'||Boolean(publicOrigin&&(req.headers.origin===publicOrigin||req.headers.host===new URL(publicOrigin).host))}
+ function session(req,res,user,days=30){const raw=token(),seconds=86400*days;run('DELETE FROM sessions WHERE expires<?',Date.now());run('INSERT INTO sessions VALUES(?,?,?)',digest(raw),user.id,Date.now()+seconds*1000);void cloudSync.flush();const secure=isSecureReq(req);response(res,200,{user},{'Set-Cookie':`ourstage=${raw}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure?'; Secure':''}`})}
+ const server=http.createServer(async(req,res)=>{
+  res.on('finish',()=>{if(res.statusCode<400&&req.method!=='GET'&&req.method!=='HEAD')void cloudSync.flush()});
+  try{
+   const proto=req.headers['x-forwarded-proto']==='https'?'https':'http',localOrigin=proto+'://'+req.headers.host,origin=publicOrigin||localOrigin,url=new URL(req.url,origin),route=url.pathname;
+   if(req.headers.host&&!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host)&&req.headers.host!==(publicOrigin?new URL(publicOrigin).host:'')&&host==='127.0.0.1')fail(403,'host_not_allowed');
+   res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');res.setHeader('X-Content-Type-Options','nosniff');
+   if(route==='/api/health'&&req.method==='GET')return response(res,200,{ok:true,scope:publicOrigin?'internet':host==='127.0.0.1'?'this-computer':'network',publicOrigin,supabase:cloudSync.enabled});
+   if(route==='/api/app-link'&&req.method==='GET'){const invite=str(url.searchParams.get('invite'),100);if(invite&&!get('SELECT hash FROM invites WHERE hash=? AND revoked=0',digest(invite)))fail(400,'invalid_invite');return response(res,200,{url:homeIdentity.appLink(publicOrigin||origin,invite)})}
+   if(route==='/api/invite-info'&&req.method==='GET'){const i=get('SELECT i.role,i.child_id,g.name FROM invites i JOIN groups g ON i.group_id=g.id WHERE i.hash=? AND i.revoked=0',digest(str(url.searchParams.get('token'),100)));if(!i)fail(400,'invalid_invite');const isPartner=String(i.child_id||'').startsWith('partner:');const linked=!isPartner&&i.child_id?get('SELECT child,details FROM memberships WHERE id=?',i.child_id):null;let childFirstName='',childLastName='';if(linked){try{const d=JSON.parse(linked.details||'{}');childFirstName=d.firstName||'';childLastName=d.lastName||''}catch{}if(!childFirstName&&linked.child){const parts=linked.child.trim().split(/\s+/);childFirstName=parts[0]||'';childLastName=parts.slice(1).join(' ')}}return response(res,200,{role:i.role,name:i.name,linkedChild:Boolean(linked),partnerInvite:isPartner,childFirstName,childLastName})}
+   if(!['GET','HEAD'].includes(req.method)){
+    if(req.headers.origin&&req.headers.origin!==origin&&req.headers.origin!==localOrigin)fail(403,'origin_not_allowed');
+    if(req.headers['x-our-stage']!=='1')fail(403,'request_not_allowed');
+    limited(req,'api',180);
+   }
+   if(route==='/api/install-event'&&req.method==='POST'){limited(req,'install',15);recordDownload(db,'pwa',req.headers['user-agent']||'');return response(res,200,{ok:true})}
+   if(route.startsWith('/api/owner/')){
+    if(!ownerSecret||ownerSecret.length<8)fail(503,'owner_not_configured');
+    if(route==='/api/owner/login'&&req.method==='POST'){
+     limited(req,'owner_auth',12);const b=await body(req),cand=typeof b.secret==='string'?b.secret:'';
+     if(!timingSafeEqual(createHash('sha256').update(cand).digest(),createHash('sha256').update(ownerSecret).digest()))fail(401,'wrong_secret');
+     const seconds=86400*14,tok=signOwnerToken(Date.now()+seconds*1000),secure=isSecureReq(req);
+     return response(res,200,{ok:true},{'Set-Cookie':`st_owner=${tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure?'; Secure':''}`});
+    }
+    if(route==='/api/owner/logout'&&req.method==='POST')return response(res,200,{ok:true},{'Set-Cookie':'st_owner=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'});
+    if(!verifyOwnerCookie(req))fail(401,'owner_sign_in');
+    if(route==='/api/owner/dashboard'&&req.method==='GET')return response(res,200,getOwnerDashboardData(db));
+    if(route==='/api/owner/settings'&&req.method==='POST'){
+     const b=await body(req),days=Math.max(0,Math.min(365,Math.floor(Number(b.defaultTrialDays??14)))),price=str(b.priceLabel,80)||'9,99 € / месяц',contact=str(b.paymentContact,600);
+     run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','default_trial_days',String(days));
+     run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','price_label',price);
+     run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','payment_contact',contact);
+     await cloudSync.flush();return response(res,200,{ok:true});
+    }
+    if(route==='/api/owner/subscription'&&req.method==='POST'){
+     const b=await body(req),uid=str(b.userId,100),action=str(b.action,30);
+     if(!get("SELECT id FROM users WHERE id=? AND base_role='coach'",uid))fail(404,'not_found');
+     const cur=get('SELECT * FROM coach_subscriptions WHERE user_id=?',uid),now=Date.now(),baseTime=cur?.expires_at&&cur.expires_at>now?cur.expires_at:now;
+     if(action==='month')run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'active',baseTime+30*86400*1000,'Оплачено (+30 дн.)',now);
+     else if(action==='year')run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'active',baseTime+365*86400*1000,'Оплачено (+1 год)',now);
+     else if(action==='lifetime')run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'lifetime',null,'Бессрочный доступ',now);
+     else if(action==='block')run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'blocked',now,'Отключён владельцем',now);
+     else fail(400,'invalid');
+     await cloudSync.flush();return response(res,200,{ok:true});
+    }
+    fail(404,'not_found');
+   }
+   if(route==='/api/register'&&req.method==='POST'){
+    limited(req,'auth',20);const b=await body(req),email=str(b.email,254).toLowerCase(),firstName=str(b.firstName,100),lastName=str(b.lastName,100),phone=str(b.phone,40),name=(firstName||lastName)?[firstName,lastName].filter(Boolean).join(' '):str(b.name,100),password=b.password;
+    if(!name||!/^\S+@\S+\.\S+$/.test(email)||typeof password!=='string'||password.length<4||password.length>128)fail(400,'invalid_registration');
+    const invitation=b.invite?get('SELECT * FROM invites WHERE hash=? AND revoked=0',digest(str(b.invite,100))):null;if(b.invite&&!invitation)fail(400,'invalid_invite');
+    const salt=randomBytes(16).toString('hex'),hash=await hashPassword(password,salt),uid=id(),baseRole=invitation?'member':'coach';
+    try{run('INSERT INTO users(id,email,name,salt,password_hash,base_role,created_at) VALUES(?,?,?,?,?,?,?)',uid,email,name,salt,hash,baseRole,Date.now())}catch{fail(409,'account_unavailable')}
+    if(baseRole==='coach')createInitialCoachSubscription(db,uid);
+    if(firstName&&lastName){const pkey=baseRole==='coach'?'coachProfile':'parentProfile';run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',uid,JSON.stringify({[pkey]:{firstName,lastName,phone,birthDate:'',shareBirthday:false}}))}
+    return session(req,res,{id:uid,email,name});
+   }
+   if(route==='/api/login'&&req.method==='POST'){
+    limited(req,'auth',20);const b=await body(req),email=str(b.email,254).toLowerCase(),u=get('SELECT * FROM users WHERE email=?',email);const password=typeof b.password==='string'&&b.password.length<=128?b.password:'';
+    const candidate=await hashPassword(password,u?.salt||'missing-account-salt');if(!u||!timingSafeEqual(Buffer.from(candidate,'hex'),Buffer.from(u.password_hash,'hex')))fail(401,'wrong_login');return session(req,res,{id:u.id,email:u.email,name:u.name});
+   }
+   if(route==='/api/join-link'&&req.method==='POST'){
+    limited(req,'auth',20);const b=await body(req,700000),i=get('SELECT * FROM invites WHERE hash=? AND revoked=0',digest(str(b.token,100)));if(!i||i.role!==b.role)fail(400,'invalid_invite');
+    const isPartnerInvite=i.role==='parent'&&String(i.child_id||'').startsWith('partner:');
+    const linkedChild=!isPartnerInvite&&i.child_id?get('SELECT id,child FROM memberships WHERE id=?',i.child_id):null;
+    const firstName=str(b.firstName,100),lastName=str(b.lastName,100);
+    if(!linkedChild&&(!firstName||!lastName))fail(400,'name_required');
+    const childFirst=str(b.childFirstName,100),childLast=str(b.childLastName,100);
+    const name=linkedChild?.child||`${firstName} ${lastName}`,child=i.role==='parent'&&childFirst?[childFirst,childLast].filter(Boolean).join(' '):'';
+    const childDetails=i.role==='parent'&&childFirst?JSON.stringify({firstName:childFirst,lastName:childLast,birthDate:'',shareBirthday:false}):'{}';
+    let user=identity(req);
+    if(linkedChild){
+     const childEmail=`child-${linkedChild.id}@invite.local`;
+     const existingChildUser=get('SELECT id,name,email,base_role FROM users WHERE email=?',childEmail);
+     if(existingChildUser){
+      if(existingChildUser.name!==name)run('UPDATE users SET name=? WHERE id=?',name,existingChildUser.id);
+      user={...existingChildUser,name};
+     }else{
+      const uid=id(),salt=token();const hash=await hashPassword(token(),salt);
+      run('INSERT INTO users(id,email,name,salt,password_hash,base_role,created_at) VALUES(?,?,?,?,?,?,?)',uid,childEmail,name,salt,hash,'member',Date.now());
+      user={id:uid,name,email:childEmail,base_role:'member'};
+     }
+    }else if(!user||user.base_role==='coach'){
+     const email=str(b.email,254).toLowerCase(),password=b.password;
+     if(email||password!==undefined){
+      if(!/^\S+@\S+\.\S+$/.test(email)||typeof password!=='string'||password.length<4||password.length>128)fail(400,'invalid_registration');
+      const existing=get('SELECT * FROM users WHERE email=?',email);
+      if(existing){
+       const candidate=await hashPassword(password,existing.salt);
+       if(!timingSafeEqual(Buffer.from(candidate,'hex'),Buffer.from(existing.password_hash,'hex')))fail(409,'account_unavailable');
+       user={id:existing.id,name:existing.name,email:existing.email,base_role:existing.base_role};
+      }else{
+       const uid=id(),salt=randomBytes(16).toString('hex'),hash=await hashPassword(password,salt);
+       run('INSERT INTO users(id,email,name,salt,password_hash,base_role,created_at) VALUES(?,?,?,?,?,?,?)',uid,email,name,salt,hash,'member',Date.now());
+       user={id:uid,name,email,base_role:'member'};
+      }
+     }else{
+      const uid=id(),salt=token();const hash=await hashPassword(token(),salt);
+      run('INSERT INTO users(id,email,name,salt,password_hash,base_role,created_at) VALUES(?,?,?,?,?,?,?)',uid,uid+'@invite.local',name,salt,hash,'member',Date.now());
+      user={id:uid,name,email:uid+'@invite.local',base_role:'member'};
+     }
+    }
+    const joinPhone=str(b.phone,40);
+    if(!linkedChild&&firstName&&lastName){const existingPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;const prefs=existingPrefs?JSON.parse(existingPrefs):{};if(i.role==='parent'){prefs.parentProfile={...(prefs.parentProfile||{}),firstName:prefs.parentProfile?.firstName||firstName,lastName:prefs.parentProfile?.lastName||lastName,phone:joinPhone||prefs.parentProfile?.phone||'',birthDate:prefs.parentProfile?.birthDate||'',shareBirthday:Boolean(prefs.parentProfile?.shareBirthday)}}else if(joinPhone){prefs.phone=joinPhone}run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs))}
+    if(isPartnerInvite){
+     const sourceParentId=i.child_id.slice(8);
+     const srcRows=all("SELECT * FROM memberships WHERE user_id=? AND role='parent'",sourceParentId);
+     if(!srcRows.length)fail(400,'invalid_invite');
+     if(sourceParentId!==user.id){
+      for(const src of srcRows){
+       let srcDetails={};try{srcDetails=JSON.parse(src.details||'{}')}catch{}
+       const canonicalId=srcDetails.linkedFrom||src.id;
+       const already=all("SELECT id,details FROM memberships WHERE user_id=? AND group_id=? AND role='parent'",user.id,src.group_id).some(r=>{try{const d=JSON.parse(r.details||'{}');return r.id===canonicalId||d.linkedFrom===canonicalId}catch{return false}});
+       if(!already){
+        const linkedDetails=JSON.stringify({...srcDetails,linkedFrom:canonicalId});
+        run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),user.id,src.group_id,'parent',src.child,linkedDetails);
+       }
+      }
+     }
+    }else{
+     const alreadyMember=i.role==='parent'?get('SELECT id FROM memberships WHERE user_id=? AND group_id=? AND role=?',user.id,i.group_id,'parent'):null;
+     if(!alreadyMember||child)run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),user.id,i.group_id,i.role,child,childDetails);
+    }
+    if(i.role==='student'&&typeof b.photoDataUrl==='string'&&b.photoDataUrl){
+     const match=b.photoDataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+     if(!match)fail(400,'invalid');
+     const buf=Buffer.from(match[2],'base64');
+     if(!buf.length||buf.length>450000)fail(413,'too_large');
+     const photoKey=linkedChild?'child-'+linkedChild.id:'student-'+user.id;
+     run('INSERT INTO user_photos(photo_key,mime,data,updated_at) VALUES(?,?,?,?) ON CONFLICT(photo_key) DO UPDATE SET mime=excluded.mime,data=excluded.data,updated_at=excluded.updated_at',photoKey,match[1],buf,Date.now());
+    }
+    return session(req,res,{id:user.id,email:user.email,name:user.name},30);
+   }
+   if(route==='/api/webauthn/login/options'&&req.method==='POST'){limited(req,'auth',30);return response(res,200,webauthn.loginOptions(req,publicOrigin,await body(req)))}
+   if(route==='/api/webauthn/login/verify'&&req.method==='POST'){limited(req,'auth',30);const user=webauthn.loginVerify(req,publicOrigin,await body(req));return session(req,res,{id:user.id,email:user.email,name:user.name},30)}
+   if(route==='/api/native-bio/login'&&req.method==='POST'){
+    limited(req,'auth',30);const b=await body(req),raw=str(b.bioToken,200);
+    if(raw.length<20)fail(401,'biometrics_not_enrolled');
+    const u=get('SELECT u.id,u.email,u.name FROM native_bio_tokens t JOIN users u ON u.id=t.user_id WHERE t.hash=?',digest(raw));
+    if(!u)fail(401,'biometrics_not_enrolled');
+    return session(req,res,{id:u.id,email:u.email,name:u.name},30);
+   }
+   if(route==='/api/password-reset/request'&&req.method==='POST'){
+    limited(req,'auth',10);const b=await body(req),email=str(b.email,254).toLowerCase();
+    if(!/^\S+@\S+\.\S+$/.test(email))fail(400,'invalid_email');
+    const u=get('SELECT id,email,name FROM users WHERE email=?',email);
+    const deliver=mailSender||(payload=>sendConfiguredMail({directory,...payload}));
+    if(!u||u.email.endsWith('@invite.local')){
+     if(!mailSender&&!statSync(path.join(directory,'registration-mail.local.json'),{throwIfNoEntry:false})?.isFile())fail(503,'mail_not_configured');
+     return response(res,200,{ok:true});
+    }
+    const rawToken=token();
+    run('DELETE FROM password_resets WHERE user_id=? OR expires<?',u.id,Date.now());
+    run('INSERT INTO password_resets(hash,user_id,expires,used) VALUES(?,?,?,0)',digest(rawToken),u.id,Date.now()+1800000);
+    const resetUrl=origin+'/?reset='+rawToken;
+    let delivery;
+    try{
+     delivery=await deliver({
+      to:u.email,
+      subject:'StepTogether — сброс пароля / Password reset',
+      text:`Здравствуйте, ${u.name}!\n\nЧтобы задать новый пароль в StepTogether, откройте вашу личную ссылку (действует 30 минут):\n${resetUrl}\n\nЕсли вы не запрашивали сброс пароля, просто проигнорируйте это письмо.`
+     });
+    }catch{fail(502,'mail_delivery_failed')}
+    if(delivery&&delivery.configured===false)fail(503,'mail_not_configured');
+    return response(res,200,{ok:true});
+   }
+   if(route==='/api/password-reset/confirm'&&req.method==='POST'){
+    limited(req,'auth',20);const b=await body(req),rawToken=str(b.token,200),password=b.password;
+    if(!rawToken||typeof password!=='string'||password.length<4||password.length>128)fail(400,'invalid_registration');
+    const row=get('SELECT pr.hash,u.id,u.email,u.name FROM password_resets pr JOIN users u ON u.id=pr.user_id WHERE pr.hash=? AND pr.used=0 AND pr.expires>?',digest(rawToken),Date.now());
+    if(!row)fail(400,'reset_invalid');
+    const salt=randomBytes(16).toString('hex'),hash=await hashPassword(password,salt);
+    run('UPDATE users SET salt=?,password_hash=? WHERE id=?',salt,hash,row.id);
+    run('UPDATE password_resets SET used=1 WHERE hash=?',row.hash);
+    run('DELETE FROM sessions WHERE user_id=?',row.id);
+    return session(req,res,{id:row.id,email:row.email,name:row.name},30);
+   }
+   if(route==='/api/logout'&&req.method==='POST'){const raw=(req.headers.cookie||'').match(/(?:^|;\s*)ourstage=([^;]+)/)?.[1];if(raw)run('DELETE FROM sessions WHERE hash=?',digest(raw));return response(res,200,{ok:true},{'Set-Cookie':'ourstage=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'})}
+   if(route.startsWith('/api/')){
+    const user=needUser(req);
+    requireCoachPaid(user);
+    if(route==='/api/webauthn/status'&&req.method==='GET')return response(res,200,webauthn.status(req,publicOrigin,user));
+    if(route==='/api/webauthn/register/options'&&req.method==='POST')return response(res,200,webauthn.registerOptions(req,publicOrigin,user));
+    if(route==='/api/webauthn/register/verify'&&req.method==='POST')return response(res,200,webauthn.registerVerify(req,publicOrigin,user,await body(req)));
+    if(route==='/api/webauthn/credentials'&&req.method==='DELETE'){const b=req.headers['content-type']?.startsWith('application/json')?await body(req):{};return response(res,200,webauthn.removeCredentials(req,publicOrigin,user,b?.id||''))}
+    if(route==='/api/native-bio/enroll'&&req.method==='POST'){
+     const raw=token();
+     run('INSERT INTO native_bio_tokens(hash,user_id,created_at) VALUES(?,?,?)',digest(raw),user.id,Date.now());
+     return response(res,200,{ok:true,bioToken:raw});
+    }
+    if(route==='/api/native-bio/tokens'&&req.method==='DELETE'){
+     run('DELETE FROM native_bio_tokens WHERE user_id=?',user.id);
+     return response(res,200,{ok:true});
+    }
+    if(route==='/api/state'&&req.method==='GET'){
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    if(route==='/api/appearance'&&req.method==='PUT'){
+     const appearance=(await body(req))?.theme;
+     if(!themes.has(appearance))fail(400,'invalid');
+     run('INSERT INTO user_appearance(user_id,theme) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET theme=excluded.theme',user.id,appearance);
+     return response(res,200,{appearance});
+    }
+    const photoMatch=route.match(/^\/api\/photo\/([a-zA-Z0-9_-]{4,140})$/);
+    if(photoMatch){
+     const photoKey=photoMatch[1];
+     if(req.method==='GET'||req.method==='HEAD'){
+      if(!photoAccess(user,photoKey,false))fail(403,'forbidden');
+      const row=get('SELECT mime,data,updated_at FROM user_photos WHERE photo_key=?',photoKey);
+      if(!row)fail(404,'not_found');
+      const buf=Buffer.from(row.data);
+      res.writeHead(200,{'Content-Type':row.mime,'Content-Length':buf.length,'Cache-Control':'private, max-age=3600','X-Content-Type-Options':'nosniff'});
+      res.end(req.method==='HEAD'?undefined:buf);
+      return;
+     }
+     if(req.method==='PUT'){
+      if(!photoAccess(user,photoKey,true))fail(403,'forbidden');
+      const b=await body(req,700000);
+      const match=typeof b.dataUrl==='string'?b.dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/):null;
+      if(!match)fail(400,'invalid');
+      const buf=Buffer.from(match[2],'base64');
+      if(!buf.length||buf.length>450000)fail(413,'too_large');
+      const now=Date.now();
+      run('INSERT INTO user_photos(photo_key,mime,data,updated_at) VALUES(?,?,?,?) ON CONFLICT(photo_key) DO UPDATE SET mime=excluded.mime,data=excluded.data,updated_at=excluded.updated_at',photoKey,match[1],buf,now);
+      const state=getWorkspaceState(db,user);
+      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+      return response(res,200,{...state,appearance,photoUrl:`/api/photo/${encodeURIComponent(photoKey)}?v=${now}`});
+     }
+     if(req.method==='DELETE'){
+      if(!photoAccess(user,photoKey,true))fail(403,'forbidden');
+      run('DELETE FROM user_photos WHERE photo_key=?',photoKey);
+      const state=getWorkspaceState(db,user);
+      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+      return response(res,200,{...state,appearance,photoUrl:''});
+     }
+    }
+    if(route==='/api/push/public-key'&&req.method==='GET'){
+     return response(res,200,{publicKey:push.getPublicKey(),subscriptionCount:push.subscriptionCount(user.id)});
+    }
+    if(route==='/api/push/subscribe'&&req.method==='POST'){
+     const b=await body(req);
+     push.saveSubscription(user.id,{endpoint:b.endpoint,keys:b.keys,lang:str(b.lang,12)||'ru',userAgent:str(req.headers['user-agent'],200)});
+     return response(res,200,{ok:true,subscriptionCount:push.subscriptionCount(user.id)});
+    }
+    if(route==='/api/push/unsubscribe'&&req.method==='POST'){
+     const b=await body(req);
+     push.removeSubscription(user.id,{endpoint:b.endpoint,all:b.all===true});
+     return response(res,200,{ok:true,subscriptionCount:push.subscriptionCount(user.id)});
+    }
+    if(route==='/api/push/test'&&req.method==='POST'){
+     const resPush=await push.sendToUsers([user.id],lang=>({title:pushText(lang,'testTitle'),body:pushText(lang,'testBody'),url:'/app/',tag:'push-test'}));
+     return response(res,200,{ok:true,...resPush,subscriptionCount:push.subscriptionCount(user.id)});
+    }
+    const eventCancelMatch=route.match(/^\/api\/events\/([a-zA-Z0-9_-]{1,150})\/cancel$/);
+    if(eventCancelMatch&&req.method==='PUT'){
+     const eid=eventCancelMatch[1];
+     const ev=get('SELECT * FROM events WHERE id=?',eid);
+     if(!ev)fail(404,'not_found');
+     const a=groupAccess(user,ev.group_id);
+     if(a.role!=='coach'&&!(a.role==='assistant'&&(a.permissions.editAll||(a.permissions.editOwn&&own(ev.author_id,user.id)))))fail(403,'forbidden');
+     const b=await body(req),cancelled=b.cancelled===true,reason=cancelled?str(b.reason,200):'',nowIso=new Date().toISOString();
+     let det={};try{det=JSON.parse(ev.details||'{}')||{}}catch{}
+     const nextDet={...det,cancelled,cancelledAt:cancelled?nowIso:'',cancelledBy:cancelled?user.name:'',cancelReason:reason,updatedAt:nowIso,updatedByName:user.name,updatedById:user.id,isUpdated:true};
+     run('UPDATE events SET details=? WHERE id=?',JSON.stringify(nextDet),ev.id);
+     const gName=a.g?.name||'';
+     push.notifyGroup(ev.group_id,user.id,lang=>({
+      title:(cancelled?'✕ '+pushText(lang,'cancelledEvent'):'↩ '+pushText(lang,'restoredEvent'))+(gName?' · '+gName:''),
+      body:`${ev.title} · ${ev.date} ${ev.start}${reason?' · '+reason:''}`,
+      url:'/app/',
+      tag:`evt-cancel-${ev.id}`
+     })).catch(()=>{});
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    if(route==='/api/state'&&req.method==='PUT'){
+     const reqBody=await body(req,131072);
+     const ops=Array.isArray(reqBody?.ops)?reqBody.ops:[];
+     const prevEvents=new Map(),prevAtt=new Map(),prevPay=new Map(),prevNotice=new Map(),prevMsg=new Map();
+     for(const op of ops){
+      const idVal=str(op?.value?.id,150);if(!idVal)continue;
+      if(op.entity==='event')prevEvents.set(idVal,get('SELECT id,group_id,title,date,start,end FROM events WHERE id=?',idVal)||null);
+      else if(op.entity==='attendance')prevAtt.set(idVal,get("SELECT value FROM annotations WHERE id=? AND kind='attendance'",idVal)?.value||null);
+      else if(op.entity==='payment')prevPay.set(idVal,Boolean(get("SELECT 1 FROM annotations WHERE id=? AND kind='payment'",idVal)));
+      else if(op.entity==='notice')prevNotice.set(idVal,Boolean(get("SELECT 1 FROM annotations WHERE id=? AND kind='notice'",idVal)));
+      else if(op.entity==='message')prevMsg.set(idVal,Boolean(get("SELECT 1 FROM annotations WHERE id=? AND kind='message'",idVal)));
+     }
+     const nextState=saveWorkspaceState(db,user,reqBody,groupAccess);
+     const resolveMemberUsers=(groupId,memberKey)=>{
+      const uids=[];
+      if(memberKey.startsWith('child-')){
+       const mid=memberKey.slice(6);
+       const pRows=all("SELECT id,user_id,child,details FROM memberships WHERE group_id=? AND role='parent'",groupId);
+       for(const r of pRows){
+        let d={};try{d=JSON.parse(r.details||'{}')||{}}catch{}
+        if(r.id===mid||d.linkedFrom===mid){
+         if(r.user_id)uids.push(r.user_id);
+         const rootId=d.sameChildOf||d.linkedFrom||r.id;
+         const cu=get('SELECT id FROM users WHERE email=?','child-'+rootId+'@invite.local')||get('SELECT id FROM users WHERE email=?','child-'+r.id+'@invite.local');
+         if(cu?.id)uids.push(cu.id);
+        }
+       }
+       const targetRow=pRows.find(r=>r.id===mid);
+       const label=targetRow?.child||'';
+       return{uids:[...new Set(uids)],label};
+      }
+      if(memberKey.startsWith('student-')){
+       const smid=memberKey.slice(8);
+       const row=get("SELECT m.user_id,u.name FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.id=? AND m.group_id=? AND m.role='student'",smid,groupId);
+       if(row?.user_id)uids.push(row.user_id);
+       return{uids,label:row?.name||''};
+      }
+      return{uids:[],label:''};
+     };
+     Promise.resolve().then(async()=>{
+      const groupNameOf=gid=>get('SELECT name FROM groups WHERE id=?',gid)?.name||'';
+      const newSeriesBuckets=new Map();
+      for(const op of ops){
+       const v=op?.value;if(!v||!op.entity)continue;
+       if(op.entity==='event'){
+        const oldEv=prevEvents.get(v.id);
+        if(!oldEv){
+         const sId=str(v.seriesId,100);
+         const bk=sId?`${v.group}:${sId}`:`single:${v.id}`;
+         if(!newSeriesBuckets.has(bk))newSeriesBuckets.set(bk,[]);
+         newSeriesBuckets.get(bk).push(v);
+        }else if(oldEv.date!==v.date||oldEv.start!==v.time||oldEv.title!==v.title){
+         const gName=groupNameOf(v.group);
+         await push.notifyGroup(v.group,user.id,lang=>({title:'🔔 '+pushText(lang,'updatedEvent')+(gName?' · '+gName:''),body:`${v.title} · ${v.date} ${v.time}`,url:'/app/',tag:'evt-'+v.id}));
+        }
+       }else if(op.entity==='notice'&&!prevNotice.get(v.id)){
+        const gName=groupNameOf(v.group);
+        await push.notifyGroup(v.group,user.id,lang=>({title:'☷ '+pushText(lang,'newNotice')+(gName?' · '+gName:''),body:(v.title?v.title+': ':'')+(v.text||''),url:'/app/',tag:'ntc-'+v.id}));
+       }else if(op.entity==='message'&&!prevMsg.get(v.id)){
+        const gName=groupNameOf(v.group);
+        await push.notifyGroup(v.group,user.id,lang=>({title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${v.text||''}`,url:'/app/',tag:'msg-'+v.id}));
+       }else if(op.entity==='payment'&&!prevPay.get(v.id)){
+        const gName=groupNameOf(v.group);
+        const recIds=all("SELECT DISTINCT user_id FROM memberships WHERE group_id=? AND role IN ('parent','student')",v.group).map(r=>r.user_id).filter(uid=>uid&&uid!==user.id);
+        if(recIds.length)await push.sendToUsers(recIds,lang=>({title:'€ '+pushText(lang,'newPayment')+(gName?' · '+gName:''),body:`${v.title}${v.amount?' · '+v.amount:''} · ${v.dueDate}`,url:'/app/',tag:'pay-'+v.id}));
+       }else if(op.entity==='attendance'){
+        let oldEntries={};try{oldEntries=JSON.parse(prevAtt.get(v.id)||'{}')?.entries||{}}catch{}
+        const newEntries=v.entries&&typeof v.entries==='object'?v.entries:{};
+        const gName=groupNameOf(v.group);
+        const keys=new Set([...Object.keys(oldEntries),...Object.keys(newEntries)]);
+        for(const mk of keys){
+         const prevHere=Boolean(oldEntries[mk]),nextHere=Boolean(newEntries[mk]);
+         if(prevHere===nextHere)continue;
+         const {uids,label}=resolveMemberUsers(v.group,mk);
+         const targets=uids.filter(uid=>uid&&uid!==user.id);
+         if(targets.length){
+          await push.sendToUsers(targets,lang=>({title:(nextHere?'✓ ':'! ')+(label?label+' — ':'')+pushText(lang,nextHere?'attPresent':'attAbsent'),body:`${gName?gName+' · ':''}${v.date}`,url:'/app/',tag:`att-${v.group}-${mk}`}));
+         }
+        }
+       }
+      }
+      for(const [,arr] of newSeriesBuckets){
+       const first=arr[0];if(!first)continue;
+       const gName=groupNameOf(first.group);
+       const isSeries=arr.length>1;
+       await push.notifyGroup(first.group,user.id,lang=>({title:(isSeries?'🔁 '+pushText(lang,'newSeries'):'🔔 '+pushText(lang,'newEvent'))+(gName?' · '+gName:''),body:`${first.title}${isSeries?' ('+arr.length+')':''} · ${first.date} ${first.time}`,url:'/app/',tag:isSeries?'series-'+(first.seriesId||first.id):'evt-'+first.id}));
+      }
+     }).catch(()=>{});
+     return response(res,200,nextState);
+    }
+    if(route==='/api/workspace'&&req.method==='GET'){
+     const groups=all(`SELECT DISTINCT g.id,g.name,g.owner_id,u.name as coach FROM groups g JOIN users u ON u.id=g.owner_id LEFT JOIN memberships m ON m.group_id=g.id WHERE g.owner_id=? OR m.user_id=?`,user.id,user.id).map(g=>({...g,role:g.owner_id===user.id?'coach':groupAccess(user,g.id).role,permissions:groupAccess(user,g.id).permissions}));
+     const events=groups.flatMap(g=>all('SELECT * FROM events WHERE group_id=? ORDER BY date,start',g.id));
+     const members=groups.filter(g=>g.role==='coach').flatMap(g=>all('SELECT m.id,m.group_id,m.role,m.child,m.permissions,u.name FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.group_id=?',g.id).map(m=>({...m,permissions:JSON.parse(m.permissions)})));
+     const children=all('SELECT group_id,child FROM memberships WHERE user_id=? AND role=?',user.id,'parent');return response(res,200,{user,groups,events,members,children});
+    }
+    if(route==='/api/groups'&&req.method==='POST'){if(user.base_role!=='coach')fail(403,'forbidden');const b=await body(req),name=str(b.name,100);if(!name)fail(400,'invalid');const gid=id();run('INSERT INTO groups(id,owner_id,name) VALUES(?,?,?)',gid,user.id,name);return response(res,201,{id:gid,name})}
+    const groupMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})$/);
+    if(groupMatch&&req.method==='DELETE'){
+     const gid=groupMatch[1],a=groupAccess(user,gid);
+     if(a.role!=='coach'&&!(a.role==='assistant'&&a.permissions.deleteGroups))fail(403,'forbidden');
+     const storedFiles=all('SELECT storage_name FROM group_media WHERE group_id=?',gid).map(r=>r.storage_name);
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      run('DELETE FROM group_media WHERE group_id=?',gid);
+      run('DELETE FROM annotations WHERE group_id=?',gid);
+      run('DELETE FROM events WHERE group_id=?',gid);
+      run('DELETE FROM invites WHERE group_id=?',gid);
+      run('DELETE FROM memberships WHERE group_id=?',gid);
+      run('DELETE FROM groups WHERE id=?',gid);
+      db.exec('COMMIT');
+     }catch(error){db.exec('ROLLBACK');throw error}
+     for(const sf of storedFiles){if(sf)try{unlinkSync(path.join(mediaDir,path.basename(sf)))}catch{}}
+     void cloudSync.deleteMedia(storedFiles);
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    if(route==='/api/admin-settings'&&req.method==='PUT'){
+     if(user.base_role!=='coach')fail(403,'forbidden');
+     const b=await body(req);
+     const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+     const prefs=rawPrefs?JSON.parse(rawPrefs):{};
+     prefs.keepArchiveOnRemove=b.keepArchiveOnRemove===true;
+     run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    if(route==='/api/reminder-settings'&&req.method==='PUT'){
+     const b=await body(req);
+     const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+     const prefs=rawPrefs?JSON.parse(rawPrefs):{};
+     const validLead=n=>Number.isInteger(n)&&n>=1&&n<=10080;
+     const curRem=prefs.reminderSettings&&typeof prefs.reminderSettings==='object'?prefs.reminderSettings:{notifyNewEvents:true,leadMinutes:[1440,60]};
+     curRem.notifyNewEvents=true;
+     if(Array.isArray(b.leadMinutes))curRem.leadMinutes=[...new Set(b.leadMinutes.map(x=>Math.trunc(Number(x))).filter(validLead))].sort((a,b)=>b-a).slice(0,12);
+     prefs.reminderSettings=curRem;
+     if(typeof b.dismissKey==='string'&&b.dismissKey.trim()){
+      const seen=prefs.seenEventAlerts&&typeof prefs.seenEventAlerts==='object'&&!Array.isArray(prefs.seenEventAlerts)?prefs.seenEventAlerts:{};
+      seen[b.dismissKey.trim().slice(0,200)]=Date.now();
+      const entries=Object.entries(seen).sort((a,b)=>Number(b[1])-Number(a[1])).slice(0,200);
+      prefs.seenEventAlerts=Object.fromEntries(entries);
+     }
+     run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    const paymentPaidMatch=route.match(/^\/api\/payments\/([a-zA-Z0-9_-]{1,150})\/paid$/);
+    if(paymentPaidMatch&&req.method==='PUT'){
+     const pid=paymentPaidMatch[1],b=await body(req),memberKey=str(b.memberKey,150),paid=b.paid===true;
+     if(!/^(?:child|student)-[a-zA-Z0-9_-]{1,140}$/.test(memberKey))fail(400,'invalid');
+     const row=get("SELECT * FROM annotations WHERE id=? AND kind='payment'",pid);
+     if(!row)fail(404,'not_found');
+     const a=groupAccess(user,row.group_id);
+     if(a.role!=='coach'&&!(a.role==='assistant'&&a.permissions.managePayments))fail(403,'forbidden');
+     const val=JSON.parse(row.value||'{}');
+     const paidEntries=val.paidEntries&&typeof val.paidEntries==='object'&&!Array.isArray(val.paidEntries)?val.paidEntries:{};
+     if(paid)paidEntries[memberKey]={paid:true,paidAt:new Date().toISOString(),markedBy:user.name};
+     else delete paidEntries[memberKey];
+     val.paidEntries=paidEntries;
+     run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(val),pid);
+     if(paid){
+      const uids=[];
+      if(memberKey.startsWith('child-')){
+       const mid=memberKey.slice(6);
+       for(const r of all("SELECT id,user_id,details FROM memberships WHERE group_id=? AND role='parent'",row.group_id)){
+        let d={};try{d=JSON.parse(r.details||'{}')||{}}catch{}
+        if(r.id===mid||d.linkedFrom===mid){
+         if(r.user_id)uids.push(r.user_id);
+         const rootId=d.sameChildOf||d.linkedFrom||r.id;
+         const cu=get('SELECT id FROM users WHERE email=?','child-'+rootId+'@invite.local')||get('SELECT id FROM users WHERE email=?','child-'+r.id+'@invite.local');
+         if(cu?.id)uids.push(cu.id);
+        }
+       }
+      }else if(memberKey.startsWith('student-')){
+       const sm=get("SELECT user_id FROM memberships WHERE id=? AND group_id=? AND role='student'",memberKey.slice(8),row.group_id);
+       if(sm?.user_id)uids.push(sm.user_id);
+      }
+      const targets=[...new Set(uids)].filter(uid=>uid&&uid!==user.id);
+      if(targets.length){
+       const gName=get('SELECT name FROM groups WHERE id=?',row.group_id)?.name||'';
+       push.sendToUsers(targets,lang=>({title:'✓ '+pushText(lang,'paidConfirmed')+(gName?' · '+gName:''),body:val.title||'',url:'/app/',tag:'paid-'+pid+'-'+memberKey})).catch(()=>{});
+      }
+     }
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    const memberMoveMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/members\/((?:child|student)-[a-zA-Z0-9_-]{1,150})\/move$/);
+    if(memberMoveMatch&&req.method==='POST'){
+     const gid=memberMoveMatch[1],memberKey=memberMoveMatch[2],b=await body(req),targetGroupId=str(b.targetGroupId,150),copy=b.copy===true;
+     if(!targetGroupId||targetGroupId===gid)fail(400,'invalid');
+     if(groupAccess(user,gid).role!=='coach'||groupAccess(user,targetGroupId).role!=='coach')fail(403,'forbidden');
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      if(memberKey.startsWith('child-')){
+       const cid=memberKey.slice(6);
+       const parentRows=all("SELECT id,user_id,child,details FROM memberships WHERE group_id=? AND role='parent'",gid);
+       const groupRows=parentRows.filter(r=>{if(r.id===cid)return true;try{return JSON.parse(r.details||'{}').linkedFrom===cid}catch{return false}});
+       if(!groupRows.length)fail(404,'not_found');
+       const canonical=groupRows.find(r=>r.id===cid)||groupRows[0];
+       let baseDet={};try{baseDet=JSON.parse(canonical.details||'{}')}catch{}
+       delete baseDet.linkedFrom;
+       const rootChildId=baseDet.sameChildOf||cid;
+       const childUser=get('SELECT id FROM users WHERE email=?','child-'+rootChildId+'@invite.local')||get('SELECT id FROM users WHERE email=?','child-'+cid+'@invite.local');
+       if(copy){
+        const alreadyInTarget=all("SELECT id,details FROM memberships WHERE group_id=? AND role='parent'",targetGroupId).some(r=>{if(r.id===rootChildId)return true;try{const d=JSON.parse(r.details||'{}');return d.sameChildOf===rootChildId}catch{return false}});
+        if(!alreadyInTarget){
+         const newCid=id();
+         const copyDet={...baseDet,sameChildOf:rootChildId};
+         run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',newCid,canonical.user_id,targetGroupId,'parent',canonical.child,JSON.stringify(copyDet));
+         for(const r of groupRows){
+          if(r.id===canonical.id)continue;
+          let pd={};try{pd=JSON.parse(r.details||'{}')}catch{}
+          run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),r.user_id,targetGroupId,'parent',r.child,JSON.stringify({...pd,linkedFrom:newCid,sameChildOf:rootChildId}));
+         }
+         if(childUser&&!get("SELECT 1 FROM memberships WHERE user_id=? AND group_id=? AND role='student'",childUser.id,targetGroupId)){
+          run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),childUser.id,targetGroupId,'student','','{}');
+         }
+         const oldPhoto=get('SELECT mime,data,updated_at FROM user_photos WHERE photo_key=?','child-'+cid)||get('SELECT mime,data,updated_at FROM user_photos WHERE photo_key=?','child-'+rootChildId);
+         if(oldPhoto)run('INSERT INTO user_photos(photo_key,mime,data,updated_at) VALUES(?,?,?,?) ON CONFLICT(photo_key) DO UPDATE SET mime=excluded.mime,data=excluded.data,updated_at=excluded.updated_at','child-'+newCid,oldPhoto.mime,oldPhoto.data,Date.now());
+        }
+       }else{
+        for(const r of groupRows)run('UPDATE memberships SET group_id=? WHERE id=?',targetGroupId,r.id);
+        if(childUser)run("UPDATE memberships SET group_id=? WHERE user_id=? AND group_id=? AND role='student'",targetGroupId,childUser.id,gid);
+        run('UPDATE invites SET group_id=? WHERE child_id=?',targetGroupId,cid);
+       }
+      }else if(memberKey.startsWith('student-')){
+       const mid=memberKey.slice(8);
+       const m=get("SELECT id,user_id FROM memberships WHERE id=? AND group_id=? AND role='student'",mid,gid);
+       if(!m)fail(404,'not_found');
+       if(copy){
+        if(!get("SELECT 1 FROM memberships WHERE user_id=? AND group_id=? AND role='student'",m.user_id,targetGroupId)){
+         run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),m.user_id,targetGroupId,'student','','{}');
+        }
+       }else run('UPDATE memberships SET group_id=? WHERE id=?',targetGroupId,m.id);
+      }
+      db.exec('COMMIT');
+     }catch(error){db.exec('ROLLBACK');throw error}
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    const archiveActionMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/archive\/([a-zA-Z0-9_-]{1,150})(?:\/(restore))?$/);
+    if(archiveActionMatch&&(req.method==='POST'||req.method==='DELETE')){
+     const gid=archiveActionMatch[1],aid=archiveActionMatch[2],isRestore=archiveActionMatch[3]==='restore';
+     if(groupAccess(user,gid).role!=='coach')fail(403,'forbidden');
+     const row=get("SELECT id,value FROM annotations WHERE id=? AND group_id=? AND kind='archive'",aid,gid);
+     if(!row)fail(404,'not_found');
+     const arch=JSON.parse(row.value||'{}');
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      if(isRestore&&req.method==='POST'){
+       if(arch.kind==='child'&&Array.isArray(arch.rows)){
+        for(const r of arch.rows)run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',r.id,r.user_id,gid,'parent',r.child,r.details||'{}');
+        if(arch.childUserId)run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),arch.childUserId,gid,'student','','{}');
+       }else if(arch.kind==='student'&&arch.userId){
+        run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',arch.membershipId||id(),arch.userId,gid,'student','','{}');
+       }
+       run('DELETE FROM annotations WHERE id=?',row.id);
+      }else if(!isRestore&&req.method==='DELETE'){
+       if(arch.photoKey&&arch.kind==='child')run('DELETE FROM user_photos WHERE photo_key=?',arch.photoKey);
+       run('DELETE FROM annotations WHERE id=?',row.id);
+      }else fail(405,'method');
+      db.exec('COMMIT');
+     }catch(error){db.exec('ROLLBACK');throw error}
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    const memberRemoveMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/members\/((?:child|student|assistant)-[a-zA-Z0-9_-]{1,150})$/);
+    if(memberRemoveMatch&&req.method==='DELETE'){
+     const gid=memberRemoveMatch[1],memberKey=memberRemoveMatch[2],a=groupAccess(user,gid);
+     if(a.role!=='coach')fail(403,'forbidden');
+     const adminPrefs=JSON.parse(get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value||'{}');
+     const keepArchive=adminPrefs.keepArchiveOnRemove===true;
+     const affectedUsers=new Set();
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      if(memberKey.startsWith('child-')){
+       const cid=memberKey.slice(6);
+       const parentRows=all("SELECT id,user_id,child,details FROM memberships WHERE group_id=? AND role='parent'",gid);
+       const toRemove=parentRows.filter(r=>{if(r.id===cid)return true;try{return JSON.parse(r.details||'{}').linkedFrom===cid}catch{return false}});
+       if(!toRemove.length)fail(404,'not_found');
+       const childUser=get('SELECT id FROM users WHERE email=?','child-'+cid+'@invite.local');
+       if(keepArchive){
+        const canonical=toRemove.find(r=>r.id===cid)||toRemove[0];
+        let det={};try{det=JSON.parse(canonical.details||'{}')}catch{}
+        const displayName=[det.firstName,det.lastName].filter(Boolean).join(' ').trim()||canonical.child;
+        run('INSERT INTO annotations VALUES(?,?,?,?,?)','archive','arch-'+id(),gid,user.id,JSON.stringify({kind:'child',name:displayName,photoKey:'child-'+cid,rows:toRemove,childUserId:childUser?.id||'',archivedAt:new Date().toISOString()}));
+       }
+       for(const r of toRemove){affectedUsers.add(r.user_id);run('DELETE FROM memberships WHERE id=?',r.id)}
+       if(childUser){affectedUsers.add(childUser.id);run('DELETE FROM memberships WHERE user_id=? AND group_id=?',childUser.id,gid)}
+       run('UPDATE invites SET revoked=1 WHERE child_id=?',cid);
+       if(!keepArchive)run('DELETE FROM user_photos WHERE photo_key=?','child-'+cid);
+       for(const n of all("SELECT id,value FROM annotations WHERE group_id=? AND kind='attendance'",gid)){
+        try{const v=JSON.parse(n.value||'{}');if(v.entries&&Object.hasOwn(v.entries,memberKey)){delete v.entries[memberKey];run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(v),n.id)}}catch{}
+       }
+      }else if(memberKey.startsWith('student-')){
+       const mid=memberKey.slice(8);
+       const m=get("SELECT m.id,m.user_id,u.name FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.id=? AND m.group_id=? AND m.role='student'",mid,gid);
+       if(!m)fail(404,'not_found');
+       if(keepArchive){
+        run('INSERT INTO annotations VALUES(?,?,?,?,?)','archive','arch-'+id(),gid,user.id,JSON.stringify({kind:'student',name:m.name,membershipId:m.id,userId:m.user_id,photoKey:'student-'+m.user_id,archivedAt:new Date().toISOString()}));
+       }
+       affectedUsers.add(m.user_id);
+       run('DELETE FROM memberships WHERE id=?',m.id);
+       if(!keepArchive&&!get('SELECT 1 FROM memberships WHERE user_id=?',m.user_id))run('DELETE FROM user_photos WHERE photo_key=?','student-'+m.user_id);
+       for(const n of all("SELECT id,value FROM annotations WHERE group_id=? AND kind='attendance'",gid)){
+        try{const v=JSON.parse(n.value||'{}');if(v.entries&&Object.hasOwn(v.entries,memberKey)){delete v.entries[memberKey];run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(v),n.id)}}catch{}
+       }
+      }else if(memberKey.startsWith('assistant-')){
+       const mid=memberKey.slice(10);
+       const m=get("SELECT id,user_id FROM memberships WHERE id=? AND group_id=? AND role='assistant'",mid,gid);
+       if(!m)fail(404,'not_found');
+       affectedUsers.add(m.user_id);
+       run('DELETE FROM memberships WHERE id=?',m.id);
+      }
+      for(const uid of affectedUsers){
+       const urow=get('SELECT base_role FROM users WHERE id=?',uid);
+       if(urow&&urow.base_role!=='coach'&&!get('SELECT 1 FROM memberships WHERE user_id=?',uid)){
+        run('DELETE FROM sessions WHERE user_id=?',uid);
+       }
+      }
+      run('UPDATE invites SET revoked=1 WHERE group_id=? AND revoked=0',gid);
+      db.exec('COMMIT');
+     }catch(error){db.exec('ROLLBACK');throw error}
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    if(route==='/api/invites'&&req.method==='POST'){
+     const b=await body(req),a=groupAccess(user,b.group),role=b.role;if(!['parent','student','assistant'].includes(role))fail(400,'invalid');if(a.role!=='coach'&&!(a.role==='assistant'&&((role==='parent'&&a.permissions.inviteParents)||(role==='student'&&a.permissions.inviteStudents))))fail(403,'forbidden');
+     if(b.rotate===true)run("UPDATE invites SET revoked=1 WHERE group_id=? AND role=? AND revoked=0 AND child_id=''",b.group,role);
+     const old=role!=='assistant'&&b.rotate!==true?get("SELECT token FROM invites WHERE group_id=? AND role=? AND revoked=0 AND child_id=''",b.group,role):null;
+     const raw=old?.token||token();if(!old)run('INSERT INTO invites(hash,group_id,role,revoked,token) VALUES(?,?,?,0,?)',digest(raw),b.group,role,raw);return response(res,201,{url:origin+'/?invite='+raw,role,group:a.g.name});
+    }
+    if(route==='/api/child-invite'&&req.method==='POST'){
+     const b=await body(req),childId=str(b.childId,150).replace(/^child-/,''),m=get('SELECT * FROM memberships WHERE id=? AND user_id=? AND role=?',childId,user.id,'parent');if(!m)fail(403,'forbidden');
+     if(b.rotate===true)run("UPDATE invites SET revoked=1 WHERE child_id=? AND role='student' AND revoked=0",m.id);
+     const old=b.rotate!==true?get("SELECT token FROM invites WHERE child_id=? AND role='student' AND revoked=0",m.id):null;
+     const raw=old?.token||token();if(!old)run('INSERT INTO invites(hash,group_id,role,revoked,token,child_id) VALUES(?,?,?,0,?,?)',digest(raw),m.group_id,'student',raw,m.id);return response(res,201,{url:origin+'/?invite='+raw,group:get('SELECT name FROM groups WHERE id=?',m.group_id).name,child:m.child});
+    }
+    if(route==='/api/partner-invite'&&req.method==='POST'){
+     const b=await body(req),rows=all("SELECT * FROM memberships WHERE user_id=? AND role='parent'",user.id);
+     if(!rows.length)fail(403,'forbidden');
+     const key='partner:'+user.id;
+     if(b.rotate===true)run("UPDATE invites SET revoked=1 WHERE child_id=? AND role='parent' AND revoked=0",key);
+     const old=b.rotate!==true?get("SELECT token FROM invites WHERE child_id=? AND role='parent' AND revoked=0",key):null;
+     const raw=old?.token||token();
+     if(!old)run('INSERT INTO invites(hash,group_id,role,revoked,token,child_id) VALUES(?,?,?,0,?,?)',digest(raw),rows[0].group_id,'parent',raw,key);
+     return response(res,201,{url:origin+'/?invite='+raw,count:rows.length});
+    }
+    if(route==='/api/join'&&req.method==='POST'){
+     const b=await body(req),invite=get('SELECT * FROM invites WHERE hash=? AND revoked=0',digest(str(b.token,100)));if(!invite)fail(400,'invalid_invite');const child=invite.role==='parent'?str(b.child,100):'';if(invite.role==='parent'&&!child)fail(400,'child_required');run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child) VALUES(?,?,?,?,?)',id(),user.id,invite.group_id,invite.role,child);return response(res,200,{ok:true});
+    }
+    if(route==='/api/events'&&req.method==='POST'){const b=await body(req),a=groupAccess(user,b.group);if(a.role!=='coach'&&!(a.role==='assistant'&&a.permissions.createEvents))fail(403,'forbidden');const e=eventFields(b),eid=id();run('INSERT INTO events(id,group_id,author_id,title,type,date,start,end,details) VALUES(?,?,?,?,?,?,?,?,?)',eid,b.group,user.id,e.title,e.type,e.date,e.start,e.end,JSON.stringify({customType:e.customType}));return response(res,201,{id:eid})}
+    const eventMatch=route.match(/^\/api\/events\/([a-f0-9-]+)$/);
+    if(eventMatch&&req.method==='PUT'){const e=get('SELECT * FROM events WHERE id=?',eventMatch[1]);if(!e)fail(404,'not_found');const a=groupAccess(user,e.group_id);if(a.role!=='coach'&&!(a.role==='assistant'&&(a.permissions.editAll||(a.permissions.editOwn&&own(e.author_id,user.id)))))fail(403,'forbidden');const next=eventFields(await body(req));let det={};try{det=JSON.parse(e.details||'{}')}catch{}det.customType=next.customType;run('UPDATE events SET title=?,type=?,date=?,start=?,end=?,details=? WHERE id=?',next.title,next.type,next.date,next.start,next.end,JSON.stringify(det),e.id);return response(res,200,{ok:true})}
+    const permissionMatch=route.match(/^\/api\/members\/([a-f0-9-]+)$/);
+    if(permissionMatch&&req.method==='PUT'){const m=get('SELECT * FROM memberships WHERE id=?',permissionMatch[1]);if(!m)fail(404,'not_found');const a=groupAccess(user,m.group_id);if(a.role!=='coach'||m.role!=='assistant')fail(403,'forbidden');const b=await body(req),permissions=Object.fromEntries(rights.map(k=>[k,b[k]===true]));run('UPDATE memberships SET permissions=? WHERE id=?',JSON.stringify(permissions),m.id);return response(res,200,{ok:true})}
+    if(route==='/api/messages/read'&&req.method==='PUT'){
+     const b=await body(req),gid=str(b.groupId,150);
+     if(!gid)fail(400,'invalid');
+     groupAccess(user,gid);
+     const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+     const prefs=rawPrefs?JSON.parse(rawPrefs):{};
+     const readMap=prefs.chatReadAt&&typeof prefs.chatReadAt==='object'&&!Array.isArray(prefs.chatReadAt)?prefs.chatReadAt:{};
+     readMap[gid]=Date.now();
+     prefs.chatReadAt=readMap;
+     run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    const chatPolicyMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/chat-policy$/);
+    if(chatPolicyMatch&&req.method==='PUT'){
+     const gid=chatPolicyMatch[1],a=groupAccess(user,gid);
+     if(a.role!=='coach'&&a.role!=='assistant')fail(403,'forbidden');
+     const b=await body(req,65536);
+     const memberRows=all('SELECT DISTINCT user_id,role FROM memberships WHERE group_id=?',gid);
+     const validUids=new Set(memberRows.map(r=>r.user_id));
+     const incoming=normalizeChatPolicy(b,validUids);
+     let rawExisting={};
+     try{rawExisting=JSON.parse(a.g.chat_policy||'{}')}catch{}
+     const existing=normalizeChatPolicy(rawExisting,validUids);
+     let finalPolicy=incoming;
+     if(a.role==='assistant'){
+      const assistantUids=new Set(memberRows.filter(r=>r.role==='assistant').map(r=>r.user_id));
+      const mergedUsers={};
+      for(const [uid,ov]of Object.entries(existing.users))if(assistantUids.has(uid))mergedUsers[uid]=ov;
+      for(const [uid,ov]of Object.entries(incoming.users))if(!assistantUids.has(uid))mergedUsers[uid]=ov;
+      finalPolicy={roles:{assistant:existing.roles.assistant,parent:incoming.roles.parent,student:incoming.roles.student},users:mergedUsers};
+     }
+     run('UPDATE groups SET chat_policy=? WHERE id=?',JSON.stringify(finalPolicy),gid);
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    const groupMediaPostMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/media$/);
+    if(groupMediaPostMatch&&req.method==='POST'){
+     const gid=groupMediaPostMatch[1],a=groupAccess(user,gid);
+     let rawPol={};try{rawPol=JSON.parse(a.g.chat_policy||'{}')}catch{}
+     const caps=effectiveChatCaps(normalizeChatPolicy(rawPol),a.role,user.id);
+     const hdrDec=(name,max=160)=>{try{return str(decodeURIComponent(String(req.headers[name]||'')),max)}catch{return ''}};
+     const rawFilename=hdrDec('x-media-filename',180)||'file.bin';
+     const rawMime=str(req.headers['x-media-mime']||req.headers['content-type']||'',100);
+     const prefKind=str(req.headers['x-media-kind'],20);
+     const resolved=resolveGroupMediaType(rawMime,rawFilename,prefKind);
+     if(!resolved)fail(400,'unsupported_media');
+     if(resolved.kind==='voice'){if(!caps.voice)fail(403,'forbidden')}
+     else if(resolved.mime.startsWith('image/')){if(!caps.photo)fail(403,'forbidden')}
+     else{if(!caps.files)fail(403,'forbidden')}
+     const chunks=[];let total=0;
+     for await(const c of req){
+      total+=c.length;
+      if(total>MAX_MEDIA_BYTES)fail(413,'too_large');
+      chunks.push(c);
+     }
+     if(!total)fail(400,'invalid');
+     const buf=Buffer.concat(chunks,total);
+     const title=hdrDec('x-media-title',120)||rawFilename.replace(/\.[^.]+$/,'')||'Файл';
+     const note=hdrDec('x-media-note',400);
+     const notifyChat=resolved.kind==='voice'||String(req.headers['x-media-notify']||'')==='1';
+     const mid='med-'+id();
+     const storageName=mid+resolved.ext;
+     const safeFilename=path.basename(rawFilename).replace(/[\r\n]/g,'')||storageName;
+     writeFileSync(path.join(mediaDir,storageName),buf);
+     void cloudSync.uploadMedia(storageName,resolved.mime,buf);
+     const nowMs=Date.now();
+     try{
+      run('INSERT INTO group_media(id,group_id,author_id,author_name,kind,title,note,filename,mime,size,storage_name,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',mid,gid,user.id,user.name,resolved.kind,title,note,safeFilename,resolved.mime,buf.length,storageName,nowMs);
+      if(notifyChat){
+       const msgId='message-'+id();
+       const msgVal={title:'',text:title+(note?' — '+note:''),mediaId:mid,author:user.name,from:user.name,createdAt:new Date(nowMs).toISOString(),date:new Date(nowMs).toISOString()};
+       run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',msgId,gid,user.id,JSON.stringify(msgVal));
+       const gName=a.g?.name||'';
+       const pushPrefix=resolved.kind==='voice'?'🎤 ':'🎵 ';
+       push.notifyGroup(gid,user.id,lang=>({title:pushPrefix+pushText(lang,'newMedia')+(gName?' · '+gName:''),body:title,url:'/app/',tag:'med-'+mid})).catch(()=>{});
+      }
+     }catch(err){
+      try{unlinkSync(path.join(mediaDir,storageName))}catch{}
+      throw err;
+     }
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,201,{...state,appearance,mediaId:mid});
+    }
+    const mediaItemMatch=route.match(/^\/api\/media\/([a-zA-Z0-9_-]{1,150})$/);
+    if(mediaItemMatch){
+     const mid=mediaItemMatch[1];
+     const row=get('SELECT * FROM group_media WHERE id=?',mid);
+     if(!row)fail(404,'not_found');
+     const a=groupAccess(user,row.group_id);
+     if(req.method==='GET'||req.method==='HEAD'){
+      const filePath=path.join(mediaDir,path.basename(row.storage_name));
+      let st=statSync(filePath,{throwIfNoEntry:false});
+      if(!st?.isFile()&&cloudSync.enabled){
+       const restored=await cloudSync.downloadMedia(row.storage_name);
+       if(restored){writeFileSync(filePath,restored);st=statSync(filePath,{throwIfNoEntry:false})}
+      }
+      if(!st?.isFile())fail(404,'not_found');
+      const total=st.size;
+      const asciiName=row.filename.replace(/[^\x20-\x7e]/g,'_').replace(/["\\]/g,'_');
+      const isDownload=url.searchParams.get('download')==='1'||row.mime==='application/pdf';
+      const disp=`${isDownload?'attachment':'inline'}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(row.filename)}`;
+      const baseHeaders={'Content-Type':row.mime,'Accept-Ranges':'bytes','Content-Disposition':disp,'Cache-Control':'private, max-age=3600','X-Content-Type-Options':'nosniff'};
+      const rangeHeader=req.headers.range;
+      if(typeof rangeHeader==='string'&&rangeHeader.startsWith('bytes=')){
+       const m=rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
+       if(!m||(m[1]===''&&m[2]==='')){
+        res.writeHead(416,{'Content-Range':`bytes */${total}`});res.end();return;
+       }
+       let start,end;
+       if(m[1]===''){
+        const suffix=Math.min(total,Number(m[2]));
+        start=Math.max(0,total-suffix);
+        end=total-1;
+       }else{
+        start=Number(m[1]);
+        end=m[2]===''?total-1:Math.min(total-1,Number(m[2]));
+       }
+       if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||start>end||end>=total){
+        res.writeHead(416,{'Content-Range':`bytes */${total}`});res.end();return;
+       }
+       res.writeHead(206,{...baseHeaders,'Content-Range':`bytes ${start}-${end}/${total}`,'Content-Length':end-start+1});
+       if(req.method==='HEAD'){res.end();return}
+       const stream=createReadStream(filePath,{start,end});
+       stream.on('error',()=>res.destroy());
+       res.on('close',()=>stream.destroy());
+       stream.pipe(res);
+       return;
+      }
+      res.writeHead(200,{...baseHeaders,'Content-Length':total});
+      if(req.method==='HEAD'){res.end();return}
+      const stream=createReadStream(filePath);
+      stream.on('error',()=>res.destroy());
+      res.on('close',()=>stream.destroy());
+      stream.pipe(res);
+      return;
+     }
+     if(req.method==='DELETE'){
+      if(a.role!=='coach'&&!(a.role==='assistant'&&row.author_id===user.id))fail(403,'forbidden');
+      run('DELETE FROM group_media WHERE id=?',mid);
+      try{unlinkSync(path.join(mediaDir,path.basename(row.storage_name)))}catch{}
+      void cloudSync.deleteMedia(row.storage_name);
+      const state=getWorkspaceState(db,user);
+      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+      return response(res,200,{...state,appearance});
+     }
+    }
+    fail(404,'not_found');
+   }
+   if(req.method!=='GET'&&req.method!=='HEAD')fail(405,'method');
+   if((route==='/download/StepTogether.apk'||route==='/download/steptogether.apk'||route==='/download/our-stage.apk')&&downloadAPK){
+    const file=statSync(downloadAPK,{throwIfNoEntry:false});
+    if(!file?.isFile())fail(404,'not_found');
+    if(req.method==='GET'){recordDownload(db,'apk',req.headers['user-agent']||'');void cloudSync.flush()}
+    res.writeHead(200,{'Content-Type':'application/vnd.android.package-archive','Content-Disposition':'attachment; filename="StepTogether.apk"','Content-Length':file.size,'Cache-Control':'no-store'});
+    if(req.method==='HEAD'){res.end();return}
+    const download=createReadStream(downloadAPK);
+    download.on('error',()=>res.destroy());
+    res.on('close',()=>download.destroy());
+    download.pipe(res);
+    return;
+   }
+   const file=Object.hasOwn(assets,route)?assets[route]:null;if(!file)fail(404,'not_found');
+   const inlineScript=route.startsWith('/app/')?" 'unsafe-inline'":'';
+   const inlineStyle=(route.startsWith('/app/')||route.startsWith('/owner'))?" 'unsafe-inline'":'';
+   const fullPath=path.join(base,'public',file),st=statSync(fullPath);
+   const etag=`"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`;
+   const csp=`default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; script-src 'self'${inlineScript}; style-src 'self'${inlineStyle}; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'`;
+   if(req.headers['if-none-match']===etag){res.writeHead(304,{'ETag':etag,'Cache-Control':'no-cache','Vary':'Accept-Encoding','Content-Security-Policy':csp});res.end();return}
+   const ext=path.extname(file),rawContent=readFileSync(fullPath);
+   const canGzip=['.js','.css','.html','.webmanifest'].includes(ext)&&String(req.headers['accept-encoding']||'').includes('gzip');
+   const payload=canGzip?gzipSync(rawContent):rawContent;
+   const headers={'Content-Type':contentTypes[ext],'Content-Security-Policy':csp,'ETag':etag,'Cache-Control':'no-cache','Vary':'Accept-Encoding','Content-Length':payload.length};
+   if(canGzip)headers['Content-Encoding']='gzip';
+   res.writeHead(200,headers);res.end(req.method==='HEAD'?undefined:payload);
+  }catch(error){if(!res.headersSent)response(res,error.status||500,{error:error.status?error.message:'server_error',...(error.extra||{})});else res.end()}
+ });
+ server.requestTimeout=120000;server.headersTimeout=15000;
+ return{db,server,push,cloudSync,setPublicOrigin(value){const u=new URL(value);if(u.protocol!=='https:'||u.pathname!=='/'||u.username||u.password||u.search||u.hash)throw Error('Invalid public origin');publicOrigin=u.origin},start:async()=>{await cloudSync.bootstrap();return new Promise(resolve=>server.listen(port,host,()=>{push.startScheduler();resolve(server.address())}))},close:async()=>{clearInterval(syncTimer);push.stopScheduler();await cloudSync.flush();return new Promise(resolve=>server.close(()=>{db.close();resolve()}))}};
 }
-const fail = (status, code, extra = null) => { throw new Failure(status, code, extra); };
-const str = (v, max = 200) => typeof v === 'string' ? v.trim().slice(0, max) : '';
-const own = (a, b) => a === b;
-
-async function hashPassword(password, salt) {
-  return (await scrypt(password, salt, 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 })).toString('hex');
-}
-
-export function createHomeServer({
-  directory = path.join(base, 'data'),
-  port = 8790,
-  host = '127.0.0.1',
-  downloadAPK,
-  ownerSecret = process.env.OWNER_SECRET || '',
-  supabaseUrl = process.env.SUPABASE_URL || '',
-  supabaseKey = process.env.SUPABASE_SERVICE_KEY || ''
-} = {}) {
-  let publicOrigin = '';
-  ensureAssetsUnpacked();
-  mkdirSync(directory, { recursive: true });
-  const homeIdentity = loadIdentity(directory);
-  const db = new DatabaseSync(path.join(directory, 'our-stage.sqlite'));
-  db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
-    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,name TEXT NOT NULL,salt TEXT NOT NULL,password_hash TEXT NOT NULL,base_role TEXT NOT NULL DEFAULT 'coach');
-    CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,user_id TEXT REFERENCES users(id),expires INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY,owner_id TEXT REFERENCES users(id),name TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS memberships(id TEXT PRIMARY KEY,user_id TEXT REFERENCES users(id),group_id TEXT REFERENCES groups(id),role TEXT NOT NULL,child TEXT NOT NULL DEFAULT '',permissions TEXT NOT NULL DEFAULT '{}',UNIQUE(user_id,group_id,role,child));
-    CREATE TABLE IF NOT EXISTS invites(hash TEXT PRIMARY KEY,group_id TEXT REFERENCES groups(id),role TEXT NOT NULL,revoked INTEGER NOT NULL DEFAULT 0,token TEXT NOT NULL UNIQUE);
-    CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,group_id TEXT REFERENCES groups(id),author_id TEXT REFERENCES users(id),title TEXT NOT NULL,type TEXT NOT NULL,date TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS user_appearance(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,theme TEXT NOT NULL);
-  `);
-  initWorkspace(db);
-  initCloudSchema(db);
-
-  const cloudSync = createSupabaseSync(db, { supabaseUrl, supabaseKey });
-  const syncTimer = setInterval(() => void cloudSync.flush(), 5000);
-  syncTimer.unref();
-
-  const get = (sql, ...p) => db.prepare(sql).get(...p);
-  const all = (sql, ...p) => db.prepare(sql).all(...p);
-  const run = (sql, ...p) => db.prepare(sql).run(...p);
-
-  const limits = new Map();
-  function limited(req, key, max) {
-    const now = Date.now();
-    const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '';
-    const k = ip + ':' + key;
-    let b = limits.get(k);
-    if (!b || b.until < now) b = { until: now + 600000, count: 0 };
-    b.count++;
-    limits.set(k, b);
-    if (limits.size > 10000) for (const [lk, v] of limits) if (v.until < now) limits.delete(lk);
-    if (b.count > max) fail(429, 'rate_limit');
-  }
-
-  function identity(req) {
-    const raw = (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith('ourstage='))?.slice(9);
-    if (!raw) return null;
-    const row = get('SELECT u.id,u.name,u.email,u.base_role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.hash=? AND s.expires>?', digest(raw), Date.now());
-    return row || null;
-  }
-
-  function signOwnerToken(expMs) {
-    const payload = String(expMs);
-    const sig = createHmac('sha256', ownerSecret).update('owner:' + payload).digest('base64url');
-    return `${payload}.${sig}`;
-  }
-
-  function verifyOwnerCookie(req) {
-    if (!ownerSecret || ownerSecret.length < 8) return false;
-    const raw = (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith('st_owner='))?.slice(9);
-    if (!raw || !raw.includes('.')) return false;
-    const [expStr, sig] = raw.split('.', 2);
-    const exp = Number(expStr);
-    if (!Number.isFinite(exp) || exp <= Date.now()) return false;
-    const expected = createHmac('sha256', ownerSecret).update('owner:' + expStr).digest('base64url');
-    if (sig.length !== expected.length) return false;
-    return timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
-  }
-
-  function requireCoachPaid(user) {
-    const sub = evaluateCoachSubscription(db, user);
-    if (!sub.allowed) {
-      fail(402, 'subscription_required', {
-        status: sub.status,
-        priceLabel: sub.priceLabel,
-        paymentContact: sub.paymentContact,
-        email: user.email
-      });
-    }
-    return sub;
-  }
-
-  function groupAccess(user, group) {
-    const g = get('SELECT * FROM groups WHERE id=?', group);
-    if (!g) fail(404, 'not_found');
-    if (g.owner_id === user.id) return { g, role: 'coach', permissions: Object.fromEntries(rights.map(k => [k, true])) };
-    const members = all('SELECT * FROM memberships WHERE user_id=? AND group_id=?', user.id, group);
-    if (!members.length) fail(403, 'forbidden');
-    const helper = members.find(m => m.role === 'assistant');
-    return { g, role: helper ? 'assistant' : members[0].role, permissions: helper ? JSON.parse(helper.permissions) : {} };
-  }
-
-  const needUser = req => identity(req) || fail(401, 'sign_in');
-
-  function response(res, status, value, extra = {}) {
-    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...extra });
-    res.end(JSON.stringify(value));
-  }
-
-  async function body(req) {
-    if (!req.headers['content-type']?.startsWith('application/json')) fail(415, 'json_required');
-    let text = '';
-    for await (const c of req) {
-      text += c;
-      if (Buffer.byteLength(text) > 32768) fail(413, 'too_large');
-    }
-    try { return JSON.parse(text || '{}'); } catch { fail(400, 'invalid'); }
-  }
-
-  function eventFields(b) {
-    const title = str(b.title), type = b.type, date = str(b.date, 10), start = str(b.start, 5), end = str(b.end, 5);
-    if (!title || !['lesson', 'performance', 'reminder'].includes(type) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date || !/^([01]\d|2[0-3]):[0-5]\d$/.test(start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(end) || end <= start) fail(400, 'invalid_event');
-    return { title, type, date, start, end };
-  }
-
-  function isSecureRequest(req) {
-    if (req.headers['x-forwarded-proto'] === 'https') return true;
-    return Boolean(publicOrigin && (req.headers.origin === publicOrigin || req.headers.host === new URL(publicOrigin).host));
-  }
-
-  function session(req, res, user, days = 30) {
-    const raw = token(), seconds = 86400 * days;
-    run('DELETE FROM sessions WHERE expires<?', Date.now());
-    run('INSERT INTO sessions VALUES(?,?,?)', digest(raw), user.id, Date.now() + seconds * 1000);
-    void cloudSync.flush();
-    const secure = isSecureRequest(req);
-    response(res, 200, { user }, { 'Set-Cookie': `ourstage=${raw}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure ? '; Secure' : ''}` });
-  }
-
-  const server = http.createServer(async (req, res) => {
-    try {
-      const proto = req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
-      const localOrigin = proto + '://' + req.headers.host;
-      const origin = publicOrigin || localOrigin;
-      const url = new URL(req.url, origin);
-      const route = url.pathname;
-
-      if (req.headers.host && !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host) && req.headers.host !== (publicOrigin ? new URL(publicOrigin).host : '') && host === '127.0.0.1') {
-        fail(403, 'host_not_allowed');
-      }
-
-      res.setHeader('Referrer-Policy', 'no-referrer');
-      res.setHeader('X-Frame-Options', 'DENY');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-
-      if (route === '/api/health' && req.method === 'GET') {
-        return response(res, 200, {
-          ok: true,
-          scope: publicOrigin ? 'internet' : host === '127.0.0.1' ? 'this-computer' : 'network',
-          publicOrigin,
-          supabase: cloudSync.enabled
-        });
-      }
-
-      if (route === '/api/app-link' && req.method === 'GET') {
-        const invite = str(url.searchParams.get('invite'), 100);
-        if (invite && !get('SELECT hash FROM invites WHERE hash=? AND revoked=0', digest(invite))) fail(400, 'invalid_invite');
-        return response(res, 200, { url: homeIdentity.appLink(publicOrigin || origin, invite) });
-      }
-
-      if (route === '/api/invite-info' && req.method === 'GET') {
-        const i = get('SELECT i.role,g.name FROM invites i JOIN groups g ON i.group_id=g.id WHERE i.hash=? AND i.revoked=0', digest(str(url.searchParams.get('token'), 100)));
-        if (!i) fail(400, 'invalid_invite');
-        return response(res, 200, i);
-      }
-
-      if (!['GET', 'HEAD'].includes(req.method)) {
-        if (req.headers.origin && req.headers.origin !== origin && req.headers.origin !== localOrigin) fail(403, 'origin_not_allowed');
-        if (req.headers['x-our-stage'] !== '1') fail(403, 'request_not_allowed');
-        limited(req, 'api', 180);
-      }
-
-      if (route === '/api/install-event' && req.method === 'POST') {
-        limited(req, 'install', 15);
-        recordDownload(db, 'pwa', req.headers['user-agent'] || '');
-        void cloudSync.flush();
-        return response(res, 200, { ok: true });
-      }
-
-      if (route.startsWith('/api/owner/')) {
-        if (!ownerSecret || ownerSecret.length < 8) fail(503, 'owner_not_configured');
-        if (route === '/api/owner/login' && req.method === 'POST') {
-          limited(req, 'owner_auth', 12);
-          const b = await body(req);
-          const candidate = typeof b.secret === 'string' ? b.secret : '';
-          const aBuf = createHash('sha256').update(candidate).digest();
-          const bBuf = createHash('sha256').update(ownerSecret).digest();
-          if (!timingSafeEqual(aBuf, bBuf)) fail(401, 'wrong_secret');
-          const seconds = 86400 * 14;
-          const tok = signOwnerToken(Date.now() + seconds * 1000);
-          const secure = isSecureRequest(req);
-          return response(res, 200, { ok: true }, { 'Set-Cookie': `st_owner=${tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure ? '; Secure' : ''}` });
-        }
-        if (route === '/api/owner/logout' && req.method === 'POST') {
-          return response(res, 200, { ok: true }, { 'Set-Cookie': 'st_owner=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
-        }
-        if (!verifyOwnerCookie(req)) fail(401, 'owner_sign_in');
-        if (route === '/api/owner/dashboard' && req.method === 'GET') {
-          return response(res, 200, getOwnerDashboardData(db));
-        }
-        if (route === '/api/owner/settings' && req.method === 'POST') {
-          const b = await body(req);
-          const days = Math.max(0, Math.min(365, Math.floor(Number(b.defaultTrialDays ?? 14))));
-          const price = str(b.priceLabel, 80) || '9,99 € / месяц';
-          const contact = str(b.paymentContact, 600);
-          run('INSERT OR REPLACE INTO platform_settings(key, value) VALUES (?, ?)', 'default_trial_days', String(days));
-          run('INSERT OR REPLACE INTO platform_settings(key, value) VALUES (?, ?)', 'price_label', price);
-          run('INSERT OR REPLACE INTO platform_settings(key, value) VALUES (?, ?)', 'payment_contact', contact);
-          await cloudSync.flush();
-          return response(res, 200, { ok: true });
-        }
-        if (route === '/api/owner/subscription' && req.method === 'POST') {
-          const b = await body(req);
-          const uid = str(b.userId, 100);
-          const action = str(b.action, 30);
-          const coach = get("SELECT id FROM users WHERE id = ? AND base_role = 'coach'", uid);
-          if (!coach) fail(404, 'not_found');
-          const cur = get('SELECT * FROM coach_subscriptions WHERE user_id = ?', uid);
-          const now = Date.now();
-          const baseTime = cur?.expires_at && cur.expires_at > now ? cur.expires_at : now;
-          if (action === 'month') {
-            run('INSERT OR REPLACE INTO coach_subscriptions(user_id, status, expires_at, note, updated_at) VALUES (?, ?, ?, ?, ?)', uid, 'active', baseTime + 30 * 86400 * 1000, 'Оплачено (+30 дн.)', now);
-          } else if (action === 'year') {
-            run('INSERT OR REPLACE INTO coach_subscriptions(user_id, status, expires_at, note, updated_at) VALUES (?, ?, ?, ?, ?)', uid, 'active', baseTime + 365 * 86400 * 1000, 'Оплачено (+1 год)', now);
-          } else if (action === 'lifetime') {
-            run('INSERT OR REPLACE INTO coach_subscriptions(user_id, status, expires_at, note, updated_at) VALUES (?, ?, ?, ?, ?)', uid, 'lifetime', null, 'Бессрочный доступ', now);
-          } else if (action === 'block') {
-            run('INSERT OR REPLACE INTO coach_subscriptions(user_id, status, expires_at, note, updated_at) VALUES (?, ?, ?, ?, ?)', uid, 'blocked', now, 'Отключён владельцем', now);
-          } else {
-            fail(400, 'invalid');
-          }
-          await cloudSync.flush();
-          return response(res, 200, { ok: true });
-        }
-        fail(404, 'not_found');
-      }
-
-      if (route === '/api/register' && req.method === 'POST') {
-        limited(req, 'auth', 20);
-        const b = await body(req), email = str(b.email, 254).toLowerCase(), name = str(b.name, 100), password = b.password;
-        if (!name || !/^\S+@\S+\.\S+$/.test(email) || typeof password !== 'string' || password.length < 8 || password.length > 128) fail(400, 'invalid_registration');
-        const invitation = b.invite ? get('SELECT * FROM invites WHERE hash=? AND revoked=0', digest(str(b.invite, 100))) : null;
-        if (b.invite && !invitation) fail(400, 'invalid_invite');
-        const salt = randomBytes(16).toString('hex'), hash = await hashPassword(password, salt), uid = id();
-        const role = invitation ? 'member' : 'coach';
-        try {
-          run('INSERT INTO users(id, email, name, salt, password_hash, base_role, created_at) VALUES(?,?,?,?,?,?,?)', uid, email, name, salt, hash, role, Date.now());
-        } catch {
-          fail(409, 'account_unavailable');
-        }
-        if (role === 'coach') {
-          createInitialCoachSubscription(db, uid);
-        }
-        return session(req, res, { id: uid, email, name });
-      }
-
-      if (route === '/api/login' && req.method === 'POST') {
-        limited(req, 'auth', 20);
-        const b = await body(req), email = str(b.email, 254).toLowerCase(), u = get('SELECT * FROM users WHERE email=?', email);
-        const password = typeof b.password === 'string' && b.password.length <= 128 ? b.password : '';
-        const candidate = await hashPassword(password, u?.salt || 'missing-account-salt');
-        if (!u || !timingSafeEqual(Buffer.from(candidate, 'hex'), Buffer.from(u.password_hash, 'hex'))) fail(401, 'wrong_login');
-        return session(req, res, { id: u.id, email: u.email, name: u.name });
-      }
-
-      if (route === '/api/join-link' && req.method === 'POST') {
-        limited(req, 'auth', 20);
-        const b = await body(req), i = get('SELECT * FROM invites WHERE hash=? AND revoked=0', digest(str(b.token, 100)));
-        if (!i || i.role !== b.role) fail(400, 'invalid_invite');
-        const linkedChild = i.child_id ? get('SELECT child FROM memberships WHERE id=?', i.child_id) : null;
-        const name = linkedChild?.child || str(b.name, 100), child = i.role === 'parent' ? str(b.child, 100) : '';
-        if (!name || i.role === 'parent' && !child) fail(400, 'invalid');
-        let user = identity(req);
-        if (!user || user.base_role === 'coach') {
-          const uid = id(), salt = token();
-          const hash = await hashPassword(token(), salt);
-          run('INSERT INTO users(id, email, name, salt, password_hash, base_role, created_at) VALUES(?,?,?,?,?,?,?)', uid, uid + '@invite.local', name, salt, hash, 'member', Date.now());
-          user = { id: uid, name, email: uid + '@invite.local', base_role: 'member' };
-        }
-        run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child) VALUES(?,?,?,?,?)', id(), user.id, i.group_id, i.role, child);
-        return session(req, res, user, 30);
-      }
-
-      if (route === '/api/logout' && req.method === 'POST') {
-        const raw = (req.headers.cookie || '').match(/(?:^|;\s*)ourstage=([^;]+)/)?.[1];
-        if (raw) {
-          run('DELETE FROM sessions WHERE hash=?', digest(raw));
-          void cloudSync.flush();
-        }
-        return response(res, 200, { ok: true }, { 'Set-Cookie': 'ourstage=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
-      }
-
-      if (route.startsWith('/api/')) {
-        const user = needUser(req);
-        const sub = requireCoachPaid(user);
-
-        if (route === '/api/state' && req.method === 'GET') {
-          const state = getWorkspaceState(db, user);
-          const appearance = get('SELECT theme FROM user_appearance WHERE user_id=?', user.id)?.theme ?? null;
-          return response(res, 200, { ...state, appearance, subscription: sub });
-        }
-        if (route === '/api/appearance' && req.method === 'PUT') {
-          const appearance = (await body(req))?.theme;
-          if (!themes.has(appearance)) fail(400, 'invalid');
-          run('INSERT INTO user_appearance(user_id,theme) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET theme=excluded.theme', user.id, appearance);
-          void cloudSync.flush();
-          return response(res, 200, { appearance });
-        }
-        if (route === '/api/state' && req.method === 'PUT') {
-          const updated = saveWorkspaceState(db, user, await body(req), groupAccess);
-          void cloudSync.flush();
-          return response(res, 200, updated);
-        }
-        if (route === '/api/workspace' && req.method === 'GET') {
-          const groups = all(`SELECT DISTINCT g.id,g.name,g.owner_id,u.name as coach FROM groups g JOIN users u ON u.id=g.owner_id LEFT JOIN memberships m ON m.group_id=g.id WHERE g.owner_id=? OR m.user_id=?`, user.id, user.id).map(g => ({ ...g, role: g.owner_id === user.id ? 'coach' : groupAccess(user, g.id).role, permissions: groupAccess(user, g.id).permissions }));
-          const events = groups.flatMap(g => all('SELECT * FROM events WHERE group_id=? ORDER BY date,start', g.id));
-          const members = groups.filter(g => g.role === 'coach').flatMap(g => all('SELECT m.id,m.group_id,m.role,m.child,m.permissions,u.name FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.group_id=?', g.id).map(m => ({ ...m, permissions: JSON.parse(m.permissions) })));
-          const children = all('SELECT group_id,child FROM memberships WHERE user_id=? AND role=?', user.id, 'parent');
-          return response(res, 200, { user, groups, events, members, children });
-        }
-        if (route === '/api/groups' && req.method === 'POST') {
-          if (user.base_role !== 'coach') fail(403, 'forbidden');
-          const b = await body(req), name = str(b.name, 100);
-          if (!name) fail(400, 'invalid');
-          const gid = id();
-          run('INSERT INTO groups VALUES(?,?,?)', gid, user.id, name);
-          void cloudSync.flush();
-          return response(res, 201, { id: gid, name });
-        }
-        if (route === '/api/invites' && req.method === 'POST') {
-          const b = await body(req), a = groupAccess(user, b.group), role = b.role;
-          if (!['parent', 'student', 'assistant'].includes(role)) fail(400, 'invalid');
-          if (a.role !== 'coach' && !(a.role === 'assistant' && ((role === 'parent' && a.permissions.inviteParents) || (role === 'student' && a.permissions.inviteStudents)))) fail(403, 'forbidden');
-          const old = role !== 'assistant' ? get("SELECT token FROM invites WHERE group_id=? AND role=? AND revoked=0 AND child_id=''", b.group, role) : null;
-          const raw = old?.token || token();
-          if (!old) {
-            run('INSERT INTO invites(hash,group_id,role,revoked,token) VALUES(?,?,?,0,?)', digest(raw), b.group, role, raw);
-            void cloudSync.flush();
-          }
-          return response(res, 201, { url: origin + '/?invite=' + raw, role, group: a.g.name });
-        }
-        if (route === '/api/child-invite' && req.method === 'POST') {
-          const b = await body(req), childId = str(b.childId, 150).replace(/^child-/, ''), m = get('SELECT * FROM memberships WHERE id=? AND user_id=? AND role=?', childId, user.id, 'parent');
-          if (!m) fail(403, 'forbidden');
-          const old = get("SELECT token FROM invites WHERE child_id=? AND role='student' AND revoked=0", m.id), raw = old?.token || token();
-          if (!old) {
-            run('INSERT INTO invites(hash,group_id,role,revoked,token,child_id) VALUES(?,?,?,0,?,?)', digest(raw), m.group_id, 'student', raw, m.id);
-            void cloudSync.flush();
-          }
-          return response(res, 201, { url: origin + '/?invite=' + raw, group: get('SELECT name FROM groups WHERE id=?', m.group_id).name, child: m.child });
-        }
-        if (route === '/api/join' && req.method === 'POST') {
-          const b = await body(req), invite = get('SELECT * FROM invites WHERE hash=? AND revoked=0', digest(str(b.token, 100)));
-          if (!invite) fail(400, 'invalid_invite');
-          const child = invite.role === 'parent' ? str(b.child, 100) : '';
-          if (invite.role === 'parent' && !child) fail(400, 'child_required');
-          run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child) VALUES(?,?,?,?,?)', id(), user.id, invite.group_id, invite.role, child);
-          void cloudSync.flush();
-          return response(res, 200, { ok: true });
-        }
-        if (route === '/api/events' && req.method === 'POST') {
-          const b = await body(req), a = groupAccess(user, b.group);
-          if (a.role !== 'coach' && !(a.role === 'assistant' && a.permissions.createEvents)) fail(403, 'forbidden');
-          const e = eventFields(b), eid = id();
-          run('INSERT INTO events(id,group_id,author_id,title,type,date,start,end) VALUES(?,?,?,?,?,?,?,?)', eid, b.group, user.id, e.title, e.type, e.date, e.start, e.end);
-          void cloudSync.flush();
-          return response(res, 201, { id: eid });
-        }
-        const eventMatch = route.match(/^\/api\/events\/([a-f0-9-]+)$/);
-        if (eventMatch && req.method === 'PUT') {
-          const e = get('SELECT * FROM events WHERE id=?', eventMatch[1]);
-          if (!e) fail(404, 'not_found');
-          const a = groupAccess(user, e.group_id);
-          if (a.role !== 'coach' && !(a.role === 'assistant' && (a.permissions.editAll || (a.permissions.editOwn && own(e.author_id, user.id))))) fail(403, 'forbidden');
-          const next = eventFields(await body(req));
-          run('UPDATE events SET title=?,type=?,date=?,start=?,end=? WHERE id=?', next.title, next.type, next.date, next.start, next.end, e.id);
-          void cloudSync.flush();
-          return response(res, 200, { ok: true });
-        }
-        const permissionMatch = route.match(/^\/api\/members\/([a-f0-9-]+)$/);
-        if (permissionMatch && req.method === 'PUT') {
-          const m = get('SELECT * FROM memberships WHERE id=?', permissionMatch[1]);
-          if (!m) fail(404, 'not_found');
-          const a = groupAccess(user, m.group_id);
-          if (a.role !== 'coach' || m.role !== 'assistant') fail(403, 'forbidden');
-          const b = await body(req), permissions = Object.fromEntries(rights.map(k => [k, b[k] === true]));
-          run('UPDATE memberships SET permissions=? WHERE id=?', JSON.stringify(permissions), m.id);
-          void cloudSync.flush();
-          return response(res, 200, { ok: true });
-        }
-        fail(404, 'not_found');
-      }
-
-      if (req.method !== 'GET' && req.method !== 'HEAD') fail(405, 'method');
-
-      if ((route === '/download/our-stage.apk' || route === '/download/steptogether.apk') && downloadAPK) {
-        const file = statSync(downloadAPK, { throwIfNoEntry: false });
-        if (!file?.isFile()) fail(404, 'not_found');
-        if (req.method === 'GET') {
-          recordDownload(db, 'apk', req.headers['user-agent'] || '');
-          void cloudSync.flush();
-        }
-        res.writeHead(200, {
-          'Content-Type': 'application/vnd.android.package-archive',
-          'Content-Disposition': 'attachment; filename="StepTogether.apk"',
-          'Content-Length': file.size,
-          'Cache-Control': 'no-store'
-        });
-        if (req.method === 'HEAD') { res.end(); return; }
-        const download = createReadStream(downloadAPK);
-        download.on('error', () => res.destroy());
-        res.on('close', () => download.destroy());
-        download.pipe(res);
-        return;
-      }
-
-      const file = Object.hasOwn(assets, route) ? assets[route] : null;
-      if (!file) fail(404, 'not_found');
-      const inlineScript = route.startsWith('/app/') ? " 'unsafe-inline'" : '';
-      const inlineStyle = (route.startsWith('/app/') || route.startsWith('/owner')) ? " 'unsafe-inline'" : '';
-      const content = readFileSync(path.join(base, 'public', file));
-      res.writeHead(200, {
-        'Content-Type': contentTypes[path.extname(file)],
-        'Content-Security-Policy': `default-src 'self'; script-src 'self'${inlineScript}; style-src 'self'${inlineStyle}; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'`,
-        'Cache-Control': 'no-store'
-      });
-      res.end(req.method === 'HEAD' ? undefined : content);
-    } catch (error) {
-      if (!res.headersSent) {
-        const payload = { error: error.status ? error.message : 'server_error', ...(error.extra || {}) };
-        response(res, error.status || 500, payload);
-      } else {
-        res.end();
-      }
-    }
-  });
-
-  server.requestTimeout = 15000;
-  server.headersTimeout = 10000;
-
-  return {
-    db,
-    server,
-    cloudSync,
-    setPublicOrigin(value) {
-      const u = new URL(value);
-      if (u.protocol !== 'https:' || u.pathname !== '/' || u.username || u.password || u.search || u.hash) throw Error('Invalid public origin');
-      publicOrigin = u.origin;
-    },
-    start: async () => {
-      await cloudSync.bootstrap();
-      return new Promise(resolve => server.listen(port, host, () => resolve(server.address())));
-    },
-    close: async () => {
-      clearInterval(syncTimer);
-      await cloudSync.flush();
-      return new Promise(resolve => server.close(() => { db.close(); resolve(); }));
-    }
-  };
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const port = Number(process.env.PORT) || 8790;
-  const host = process.env.PORT ? '0.0.0.0' : (process.env.HOST || '127.0.0.1');
-  const apkPath = path.join(base, 'StepTogether.apk');
-  const app = createHomeServer({
-    port,
-    host,
-    downloadAPK: existsSync(apkPath) ? apkPath : undefined
-  });
-  const extOrigin = (process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_ORIGIN || '').trim();
-  if (extOrigin) {
-    try { app.setPublicOrigin(extOrigin.replace(/\/+$/, '')); } catch {}
-  }
-  const address = await app.start();
-  console.log(`StepTogether server listening on http://${host}:${address.port}/ (Supabase sync: ${app.cloudSync.enabled})`);
+if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
+ const port=Number(process.env.PORT)||8790;
+ const host=process.env.PORT?'0.0.0.0':(process.env.HOST||'127.0.0.1');
+ const apkPath=path.join(base,'StepTogether.apk');
+ const app=createHomeServer({port,host,downloadAPK:existsSync(apkPath)?apkPath:undefined});
+ const extOrigin=(process.env.RENDER_EXTERNAL_URL||process.env.PUBLIC_ORIGIN||'').trim();
+ if(extOrigin){try{app.setPublicOrigin(extOrigin.replace(/\/+$/,''))}catch{}}
+ const address=await app.start();
+ console.log(`StepTogether cloud server: http://${host}:${address.port}/ (Supabase sync: ${app.cloudSync.enabled})`);
 }

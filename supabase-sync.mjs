@@ -2,20 +2,46 @@ import {randomUUID} from 'node:crypto';
 
 const TABLES = [
   { local: 'platform_settings', remote: 'st_platform_settings', pk: 'key', cols: ['key', 'value'] },
+  { local: 'push_config', remote: 'st_push_config', pk: 'key', cols: ['key', 'value'] },
+  { local: 'push_sent_log', remote: 'st_push_sent_log', pk: 'dedup_key', cols: ['dedup_key', 'sent_at'] },
   { local: 'users', remote: 'st_users', pk: 'id', cols: ['id', 'email', 'name', 'salt', 'password_hash', 'base_role', 'created_at'] },
   { local: 'coach_subscriptions', remote: 'st_coach_subscriptions', pk: 'user_id', cols: ['user_id', 'status', 'expires_at', 'note', 'updated_at'] },
   { local: 'sessions', remote: 'st_sessions', pk: 'hash', cols: ['hash', 'user_id', 'expires'] },
-  { local: 'groups', remote: 'st_groups', pk: 'id', cols: ['id', 'owner_id', 'name'] },
+  { local: 'password_resets', remote: 'st_password_resets', pk: 'hash', cols: ['hash', 'user_id', 'expires', 'used'] },
+  { local: 'native_bio_tokens', remote: 'st_native_bio_tokens', pk: 'hash', cols: ['hash', 'user_id', 'created_at'] },
+  { local: 'passkeys', remote: 'st_passkeys', pk: 'id', cols: ['id', 'user_id', 'rp_id', 'public_key', 'alg', 'counter', 'label', 'created_at'] },
+  { local: 'push_subscriptions', remote: 'st_push_subscriptions', pk: 'endpoint', cols: ['endpoint', 'user_id', 'p256dh', 'auth', 'lang', 'user_agent', 'updated_at'] },
+  { local: 'groups', remote: 'st_groups', pk: 'id', cols: ['id', 'owner_id', 'name', 'chat_policy'] },
   { local: 'memberships', remote: 'st_memberships', pk: 'id', cols: ['id', 'user_id', 'group_id', 'role', 'child', 'permissions', 'details'] },
   { local: 'invites', remote: 'st_invites', pk: 'hash', cols: ['hash', 'group_id', 'role', 'revoked', 'token', 'child_id'] },
   { local: 'events', remote: 'st_events', pk: 'id', cols: ['id', 'group_id', 'author_id', 'title', 'type', 'date', 'start', 'end', 'details'] },
   { local: 'annotations', remote: 'st_annotations', pk: 'id', cols: ['id', 'kind', 'group_id', 'author_id', 'value'] },
+  { local: 'group_media', remote: 'st_group_media', pk: 'id', cols: ['id', 'group_id', 'author_id', 'author_name', 'kind', 'title', 'note', 'filename', 'mime', 'size', 'storage_name', 'created_at'] },
   { local: 'preferences', remote: 'st_preferences', pk: 'user_id', cols: ['user_id', 'value'] },
   { local: 'user_appearance', remote: 'st_user_appearance', pk: 'user_id', cols: ['user_id', 'theme'] },
+  {
+    local: 'user_photos',
+    remote: 'st_user_photos',
+    pk: 'photo_key',
+    cols: ['photo_key', 'mime', 'data', 'updated_at'],
+    toRemote: (row) => ({
+      photo_key: row.photo_key,
+      mime: row.mime,
+      data_b64: Buffer.from(row.data).toString('base64'),
+      updated_at: row.updated_at
+    }),
+    fromRemote: (row) => [
+      row.photo_key,
+      row.mime,
+      Buffer.from(row.data_b64 || '', 'base64'),
+      row.updated_at ?? 0
+    ]
+  },
   { local: 'downloads', remote: 'st_downloads', pk: 'id', cols: ['id', 'kind', 'user_agent', 'created_at'] }
 ];
 
 const TABLE_MAP = new Map(TABLES.map((t, idx) => [t.local, { ...t, order: idx }]));
+const MEDIA_BUCKET = 'steptogether-media';
 
 export function initCloudSchema(db) {
   if (!db.prepare('PRAGMA table_info(users)').all().some(x => x.name === 'created_at')) {
@@ -72,10 +98,7 @@ export function installSyncTriggers(db) {
 }
 
 function makeHeaders(supabaseKey, extra = {}) {
-  const h = {
-    apikey: supabaseKey,
-    ...extra
-  };
+  const h = { apikey: supabaseKey, ...extra };
   if (supabaseKey.startsWith('eyJ')) {
     h.Authorization = `Bearer ${supabaseKey}`;
   }
@@ -102,7 +125,7 @@ export function createSupabaseSync(db, {
       for (const t of TABLES) {
         const res = await fetch(`${supabaseUrl}/rest/v1/${t.remote}?select=*&limit=10000`, {
           headers: makeHeaders(supabaseKey, { Accept: 'application/json' }),
-          signal: AbortSignal.timeout(15000)
+          signal: AbortSignal.timeout(20000)
         });
         if (!res.ok) {
           const errText = await res.text().catch(() => '');
@@ -116,7 +139,8 @@ export function createSupabaseSync(db, {
           db.exec('BEGIN IMMEDIATE');
           try {
             for (const r of rows) {
-              insert.run(...t.cols.map(c => r[c] ?? null));
+              const vals = t.fromRemote ? t.fromRemote(r) : t.cols.map(c => r[c] ?? null);
+              insert.run(...vals);
             }
             db.exec('COMMIT');
           } catch (e) {
@@ -163,8 +187,13 @@ export function createSupabaseSync(db, {
           const row = db.prepare(`SELECT * FROM ${meta.local} WHERE "${meta.pk}" = ?`).get(e.pk);
           if (row) {
             if (!upsertsByTable.has(meta.local)) upsertsByTable.set(meta.local, { meta, rows: [] });
-            const clean = {};
-            for (const c of meta.cols) clean[c] = row[c] ?? null;
+            let clean;
+            if (meta.toRemote) {
+              clean = meta.toRemote(row);
+            } else {
+              clean = {};
+              for (const c of meta.cols) clean[c] = row[c] ?? null;
+            }
             upsertsByTable.get(meta.local).rows.push(clean);
           } else {
             deletes.push({ meta, pk: e.pk });
@@ -181,7 +210,7 @@ export function createSupabaseSync(db, {
             'Prefer': 'resolution=merge-duplicates,return=minimal'
           }),
           body: JSON.stringify(group.rows),
-          signal: AbortSignal.timeout(12000)
+          signal: AbortSignal.timeout(15000)
         });
         if (!res.ok) {
           const errText = await res.text().catch(() => '');
@@ -210,7 +239,52 @@ export function createSupabaseSync(db, {
     }
   }
 
-  return { enabled, bootstrap, flush };
+  async function uploadMedia(storageName, mime, buf) {
+    if (!enabled || !storageName || !buf) return;
+    try {
+      await fetch(`${supabaseUrl}/storage/v1/object/${MEDIA_BUCKET}/${encodeURIComponent(storageName)}`, {
+        method: 'POST',
+        headers: makeHeaders(supabaseKey, {
+          'Content-Type': mime || 'application/octet-stream',
+          'x-upsert': 'true'
+        }),
+        body: buf,
+        signal: AbortSignal.timeout(30000)
+      });
+    } catch (err) {
+      console.error('Media cloud backup warning:', err.message);
+    }
+  }
+
+  async function downloadMedia(storageName) {
+    if (!enabled || !storageName) return null;
+    try {
+      const res = await fetch(`${supabaseUrl}/storage/v1/object/${MEDIA_BUCKET}/${encodeURIComponent(storageName)}`, {
+        headers: makeHeaders(supabaseKey),
+        signal: AbortSignal.timeout(30000)
+      });
+      if (!res.ok) return null;
+      return Buffer.from(await res.arrayBuffer());
+    } catch {
+      return null;
+    }
+  }
+
+  async function deleteMedia(storageNames) {
+    if (!enabled) return;
+    const list = (Array.isArray(storageNames) ? storageNames : [storageNames]).filter(Boolean);
+    for (const name of list) {
+      try {
+        await fetch(`${supabaseUrl}/storage/v1/object/${MEDIA_BUCKET}/${encodeURIComponent(name)}`, {
+          method: 'DELETE',
+          headers: makeHeaders(supabaseKey),
+          signal: AbortSignal.timeout(10000)
+        });
+      } catch {}
+    }
+  }
+
+  return { enabled, bootstrap, flush, uploadMedia, downloadMedia, deleteMedia };
 }
 
 export function getSetting(db, key, fallback = '') {

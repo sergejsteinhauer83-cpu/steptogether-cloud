@@ -49,10 +49,10 @@ export async function deliverRegistrationMail(db, transport, sender, now = Math.
   }
   try {
     await transport.sendMail({
-      from: { name: 'Our Stage', address: sender },
+      from: { name: 'StepTogether', address: sender },
       to: { address: user.email },
-      subject: 'Добро пожаловать в Our Stage!',
-      text: 'Вы успешно зарегистрировались в Our Stage. Ваш кабинет готов.\n\nВойдите с почтой и паролем, которые указали при регистрации.'
+      subject: 'Добро пожаловать в StepTogether!',
+      text: 'Вы успешно зарегистрировались в StepTogether. Ваш кабинет готов.\n\nВойдите с почтой и паролем, которые указали при регистрации.'
     });
   } catch {
     return 'retry';
@@ -73,6 +73,26 @@ async function createMailTransport(sender, password) {
     greetingTimeout: 10000,
     socketTimeout: 15000
   });
+}
+
+export async function sendConfiguredMail({ directory = path.join(root, 'data'), to, subject, text }) {
+  if (!addressPattern.test(String(to || ''))) throw new Error('Invalid recipient');
+  const configPath = path.join(directory, 'registration-mail.local.json');
+  let raw;
+  try { raw = readFileSync(configPath, 'utf8'); }
+  catch (error) {
+    if (error.code === 'ENOENT') return { configured: false, sent: false };
+    throw error;
+  }
+  const config = JSON.parse(raw.replace(/^\uFEFF/, ''));
+  const transport = await createMailTransport(config.sender, decryptPassword(config.secret));
+  await transport.sendMail({
+    from: { name: 'StepTogether', address: config.sender },
+    to: { address: to },
+    subject,
+    text
+  });
+  return { configured: true, sent: true };
 }
 
 function decryptPassword(value) {
