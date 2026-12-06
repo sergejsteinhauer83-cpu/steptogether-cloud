@@ -1,0 +1,1 @@
+{"name":"steptogether-cloud-server","version":"1.0.0","private":true,"type":"module","scripts":{"build":"node unpack-assets.mjs","start":"node server.mjs","test":"node test.mjs"},"engines":{"node":">=22.13.0"},"dependencies":{"nodemailer":"10.6.1"}}
