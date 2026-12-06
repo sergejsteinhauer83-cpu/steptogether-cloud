@@ -305,6 +305,14 @@ export function createInitialCoachSubscription(db, userId) {
   }
 }
 
+export function getPublicSubscriptionPlan(db) {
+  const daysRaw = Number(getSetting(db, 'default_trial_days', '14'));
+  return {
+    trialDays: Number.isFinite(daysRaw) && daysRaw >= 0 ? daysRaw : 14,
+    priceLabel: getSetting(db, 'price_label', '9,99 € / месяц')
+  };
+}
+
 export function evaluateCoachSubscription(db, user) {
   if (!user || user.base_role !== 'coach') {
     return { allowed: true, status: 'free_member', expiresAt: null };
@@ -315,16 +323,19 @@ export function evaluateCoachSubscription(db, user) {
     sub = db.prepare('SELECT * FROM coach_subscriptions WHERE user_id = ?').get(user.id);
   }
   const now = Date.now();
+  const priceLabel = getSetting(db, 'price_label', '9,99 € / месяц');
+  const paymentContact = getSetting(db, 'payment_contact', '');
   if (sub.status === 'lifetime') {
-    return { allowed: true, status: 'lifetime', expiresAt: null };
+    return { allowed: true, status: 'lifetime', expiresAt: null, daysLeft: null, priceLabel, paymentContact };
   }
   if (sub.status === 'blocked') {
     return {
       allowed: false,
       status: 'blocked',
       expiresAt: sub.expires_at,
-      priceLabel: getSetting(db, 'price_label', '9,99 € / месяц'),
-      paymentContact: getSetting(db, 'payment_contact', '')
+      daysLeft: 0,
+      priceLabel,
+      paymentContact
     };
   }
   if (sub.expires_at && sub.expires_at <= now) {
@@ -332,11 +343,13 @@ export function evaluateCoachSubscription(db, user) {
       allowed: false,
       status: 'expired',
       expiresAt: sub.expires_at,
-      priceLabel: getSetting(db, 'price_label', '9,99 € / месяц'),
-      paymentContact: getSetting(db, 'payment_contact', '')
+      daysLeft: 0,
+      priceLabel,
+      paymentContact
     };
   }
-  return { allowed: true, status: sub.status, expiresAt: sub.expires_at };
+  const daysLeft = sub.expires_at ? Math.max(1, Math.ceil((sub.expires_at - now) / 86400000)) : null;
+  return { allowed: true, status: sub.status, expiresAt: sub.expires_at, daysLeft, priceLabel, paymentContact };
 }
 
 export function recordDownload(db, kind, userAgent = '') {

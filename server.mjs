@@ -12,7 +12,7 @@ import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {sendConfiguredMail} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
-import {createInitialCoachSubscription,createSupabaseSync,evaluateCoachSubscription,getOwnerDashboardData,initCloudSchema,recordDownload} from './supabase-sync.mjs';
+import {createInitialCoachSubscription,createSupabaseSync,evaluateCoachSubscription,getOwnerDashboardData,getPublicSubscriptionPlan,initCloudSchema,recordDownload} from './supabase-sync.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
 const digest=v=>createHash('sha256').update(v).digest('hex'),id=()=>randomUUID(),token=()=>randomBytes(32).toString('base64url');
 const rights=['createEvents','editOwn','editAll','inviteParents','inviteStudents','managePayments','manageAttendance','viewParentPhones','deleteGroups'];
@@ -43,7 +43,7 @@ const themes=new Set(['nordic-light','aurora-glass','sage-olive','rose-ballet','
 const assets={
  '/':'auth.html','/client.js':'client.js','/style.css':'style.css','/auth.css':'auth.css',
  '/auth.js':'auth.js','/auth-locales.js':'auth-locales.js',
- '/owner':'owner.html','/owner/':'owner.html','/owner.js':'owner.js',
+ '/owner':'owner.html','/owner/':'owner.html','/owner.js':'owner.js','/owner-manifest.webmanifest':'owner-manifest.webmanifest',
  '/manifest.webmanifest':'manifest.webmanifest','/favicon.ico':'app/steptogether-favicon.png',
  '/app/':'app/index.html','/app/i18n.js':'app/i18n.js','/app/style.css':'app/style.css',
  '/app/app.js':'app/app.js','/app/bridge.js':'app/bridge.js','/app/boot.js':'app/boot.js',
@@ -145,6 +145,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    if(req.headers.host&&!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host)&&req.headers.host!==(publicOrigin?new URL(publicOrigin).host:'')&&host==='127.0.0.1')fail(403,'host_not_allowed');
    res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');res.setHeader('X-Content-Type-Options','nosniff');
    if(route==='/api/health'&&req.method==='GET')return response(res,200,{ok:true,scope:publicOrigin?'internet':host==='127.0.0.1'?'this-computer':'network',publicOrigin,supabase:cloudSync.enabled});
+   if(route==='/api/subscription-plan'&&req.method==='GET')return response(res,200,getPublicSubscriptionPlan(db));
    if(route==='/api/app-link'&&req.method==='GET'){const invite=str(url.searchParams.get('invite'),100);if(invite&&!get('SELECT hash FROM invites WHERE hash=? AND revoked=0',digest(invite)))fail(400,'invalid_invite');return response(res,200,{url:homeIdentity.appLink(publicOrigin||origin,invite)})}
    if(route==='/api/invite-info'&&req.method==='GET'){const i=get('SELECT i.role,i.child_id,g.name FROM invites i JOIN groups g ON i.group_id=g.id WHERE i.hash=? AND i.revoked=0',digest(str(url.searchParams.get('token'),100)));if(!i)fail(400,'invalid_invite');const isPartner=String(i.child_id||'').startsWith('partner:');const linked=!isPartner&&i.child_id?get('SELECT child,details FROM memberships WHERE id=?',i.child_id):null;let childFirstName='',childLastName='';if(linked){try{const d=JSON.parse(linked.details||'{}');childFirstName=d.firstName||'';childLastName=d.lastName||''}catch{}if(!childFirstName&&linked.child){const parts=linked.child.trim().split(/\s+/);childFirstName=parts[0]||'';childLastName=parts.slice(1).join(' ')}}return response(res,200,{role:i.role,name:i.name,linkedChild:Boolean(linked),partnerInvite:isPartner,childFirstName,childLastName})}
    if(!['GET','HEAD'].includes(req.method)){
@@ -156,7 +157,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    if(route.startsWith('/api/owner/')){
     if(!ownerSecret||ownerSecret.length<8)fail(503,'owner_not_configured');
     if(route==='/api/owner/login'&&req.method==='POST'){
-     limited(req,'owner_auth',12);const b=await body(req),cand=typeof b.secret==='string'?b.secret:'';
+     limited(req,'owner_auth',12);const b=await body(req),cand=typeof b.secret==='string'?b.secret.trim():'';
      if(!timingSafeEqual(createHash('sha256').update(cand).digest(),createHash('sha256').update(ownerSecret).digest()))fail(401,'wrong_secret');
      const seconds=86400*14,tok=signOwnerToken(Date.now()+seconds*1000),secure=isSecureReq(req);
      return response(res,200,{ok:true},{'Set-Cookie':`st_owner=${tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure?'; Secure':''}`});
@@ -334,7 +335,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     if(route==='/api/state'&&req.method==='GET'){
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
-     return response(res,200,{...state,appearance});
+     const coachSubscription=user.base_role==='coach'?evaluateCoachSubscription(db,user):null;
+     return response(res,200,{...state,appearance,coachSubscription});
     }
     if(route==='/api/appearance'&&req.method==='PUT'){
      const appearance=(await body(req))?.theme;
