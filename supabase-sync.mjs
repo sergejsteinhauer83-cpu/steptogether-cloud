@@ -120,9 +120,8 @@ export function createSupabaseSync(db, {
       return { enabled: false };
     }
 
-    db.exec('PRAGMA foreign_keys = OFF');
-    try {
-      for (const t of TABLES) {
+    const fetched = await Promise.all(
+      TABLES.map(async (t) => {
         const res = await fetch(`${supabaseUrl}/rest/v1/${t.remote}?select=*&limit=10000`, {
           headers: makeHeaders(supabaseKey, { Accept: 'application/json' }),
           signal: AbortSignal.timeout(20000)
@@ -132,22 +131,29 @@ export function createSupabaseSync(db, {
           throw new Error(`Supabase bootstrap failed on ${t.remote}: HTTP ${res.status} ${errText}`);
         }
         const rows = await res.json();
-        if (Array.isArray(rows) && rows.length > 0) {
-          const colsSql = t.cols.map(c => `"${c}"`).join(',');
-          const placeholders = t.cols.map(() => '?').join(',');
-          const insert = db.prepare(`INSERT OR REPLACE INTO ${t.local}(${colsSql}) VALUES (${placeholders})`);
-          db.exec('BEGIN IMMEDIATE');
-          try {
+        return { t, rows: Array.isArray(rows) ? rows : [] };
+      })
+    );
+
+    db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const { t, rows } of fetched) {
+          if (rows.length > 0) {
+            const colsSql = t.cols.map(c => `"${c}"`).join(',');
+            const placeholders = t.cols.map(() => '?').join(',');
+            const insert = db.prepare(`INSERT OR REPLACE INTO ${t.local}(${colsSql}) VALUES (${placeholders})`);
             for (const r of rows) {
               const vals = t.fromRemote ? t.fromRemote(r) : t.cols.map(c => r[c] ?? null);
               insert.run(...vals);
             }
-            db.exec('COMMIT');
-          } catch (e) {
-            db.exec('ROLLBACK');
-            throw e;
           }
         }
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
       }
     } finally {
       db.exec('PRAGMA foreign_keys = ON');

@@ -144,7 +144,16 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    const proto=req.headers['x-forwarded-proto']==='https'?'https':'http',localOrigin=proto+'://'+req.headers.host,origin=publicOrigin||localOrigin,url=new URL(req.url,origin),route=url.pathname;
    if(req.headers.host&&!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host)&&req.headers.host!==(publicOrigin?new URL(publicOrigin).host:'')&&host==='127.0.0.1')fail(403,'host_not_allowed');
    res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');res.setHeader('X-Content-Type-Options','nosniff');
-   if(route==='/api/health'&&req.method==='GET')return response(res,200,{ok:true,scope:publicOrigin?'internet':host==='127.0.0.1'?'this-computer':'network',publicOrigin,supabase:cloudSync.enabled});
+   if(route==='/api/health'&&req.method==='GET'){
+    if(cloudSync.enabled&&url.searchParams.get('ping')==='supabase'){
+     const lastHb=Number(get("SELECT value FROM platform_settings WHERE key='last_heartbeat'")?.value||0);
+     if(!Number.isFinite(lastHb)||Date.now()-lastHb>6*3600*1000){
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('last_heartbeat',?)",String(Date.now()));
+      void cloudSync.flush();
+     }
+    }
+    return response(res,200,{ok:true,scope:publicOrigin?'internet':host==='127.0.0.1'?'this-computer':'network',publicOrigin,supabase:cloudSync.enabled});
+   }
    if(route==='/api/subscription-plan'&&req.method==='GET')return response(res,200,getPublicSubscriptionPlan(db));
    if(route==='/api/app-link'&&req.method==='GET'){const invite=str(url.searchParams.get('invite'),100);if(invite&&!get('SELECT hash FROM invites WHERE hash=? AND revoked=0',digest(invite)))fail(400,'invalid_invite');return response(res,200,{url:homeIdentity.appLink(publicOrigin||origin,invite)})}
    if(route==='/api/invite-info'&&req.method==='GET'){const i=get('SELECT i.role,i.child_id,g.name FROM invites i JOIN groups g ON i.group_id=g.id WHERE i.hash=? AND i.revoked=0',digest(str(url.searchParams.get('token'),100)));if(!i)fail(400,'invalid_invite');const isPartner=String(i.child_id||'').startsWith('partner:');const linked=!isPartner&&i.child_id?get('SELECT child,details FROM memberships WHERE id=?',i.child_id):null;let childFirstName='',childLastName='';if(linked){try{const d=JSON.parse(linked.details||'{}');childFirstName=d.firstName||'';childLastName=d.lastName||''}catch{}if(!childFirstName&&linked.child){const parts=linked.child.trim().split(/\s+/);childFirstName=parts[0]||'';childLastName=parts.slice(1).join(' ')}}return response(res,200,{role:i.role,name:i.name,linkedChild:Boolean(linked),partnerInvite:isPartner,childFirstName,childLastName})}
@@ -950,11 +959,13 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    const fullPath=path.join(base,'public',file),st=statSync(fullPath);
    const etag=`"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`;
    const csp=`default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; script-src 'self'${inlineScript}; style-src 'self'${inlineStyle}; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'`;
-   if(req.headers['if-none-match']===etag){res.writeHead(304,{'ETag':etag,'Cache-Control':'no-cache','Vary':'Accept-Encoding','Content-Security-Policy':csp});res.end();return}
-   const ext=path.extname(file),rawContent=readFileSync(fullPath);
+   const ext=path.extname(file);
+   const cacheHeader=ext==='.png'?'public, max-age=86400':'no-cache';
+   if(req.headers['if-none-match']===etag){res.writeHead(304,{'ETag':etag,'Cache-Control':cacheHeader,'Vary':'Accept-Encoding','Content-Security-Policy':csp});res.end();return}
+   const rawContent=readFileSync(fullPath);
    const canGzip=['.js','.css','.html','.webmanifest'].includes(ext)&&String(req.headers['accept-encoding']||'').includes('gzip');
    const payload=canGzip?gzipSync(rawContent):rawContent;
-   const headers={'Content-Type':contentTypes[ext],'Content-Security-Policy':csp,'ETag':etag,'Cache-Control':'no-cache','Vary':'Accept-Encoding','Content-Length':payload.length};
+   const headers={'Content-Type':contentTypes[ext],'Content-Security-Policy':csp,'ETag':etag,'Cache-Control':cacheHeader,'Vary':'Accept-Encoding','Content-Length':payload.length};
    if(canGzip)headers['Content-Encoding']='gzip';
    res.writeHead(200,headers);res.end(req.method==='HEAD'?undefined:payload);
   }catch(error){if(!res.headersSent)response(res,error.status||500,{error:error.status?error.message:'server_error',...(error.extra||{})});else res.end()}
