@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
 const base = path.dirname(fileURLToPath(import.meta.url));
@@ -31,7 +31,7 @@ export function ensureAssetsUnpacked(force = false) {
   writeFileSync(stampPath, packHash);
 }
 
-if (process.argv[1] && import.meta.url === new URL('file:///' + path.resolve(process.argv[1]).replace(/\\/g, '/')).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   ensureAssetsUnpacked(true);
   console.log('Assets unpacked successfully.');
 }

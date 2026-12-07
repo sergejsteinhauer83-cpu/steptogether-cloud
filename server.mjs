@@ -974,6 +974,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  return{db,server,push,cloudSync,setPublicOrigin(value){const u=new URL(value);if(u.protocol!=='https:'||u.pathname!=='/'||u.username||u.password||u.search||u.hash)throw Error('Invalid public origin');publicOrigin=u.origin},start:async()=>{await cloudSync.bootstrap();return new Promise(resolve=>server.listen(port,host,()=>{push.startScheduler();resolve(server.address())}))},close:async()=>{clearInterval(syncTimer);push.stopScheduler();await cloudSync.flush();return new Promise(resolve=>server.close(()=>{db.close();resolve()}))}};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
+ ensureAssetsUnpacked();
  const port=Number(process.env.PORT)||8790;
  const host=process.env.PORT?'0.0.0.0':(process.env.HOST||'127.0.0.1');
  const apkPath=path.join(base,'StepTogether.apk');
