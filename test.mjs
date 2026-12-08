@@ -79,6 +79,23 @@ try{
  await request('owner/subscription',{cookie:ownerLogin.cookie,body:{userId:coach1Id,action:'month'}});
  assert.equal((await request('state',{cookie:login.cookie})).status,200);
 
+ const appHtml=await (await fetch(base+'/app/',{headers:{cookie:login.cookie}})).text();
+ assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
+ assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
+ assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
+ const appCss=await (await fetch(base+'/app/server.css')).text();
+ assert.ok(appCss.includes('.choice-card-list')&&appCss.includes('.time-keypad-grid'),'themed select & keypad styles present');
+ const themesCss=await (await fetch(base+'/app/themes.css')).text();
+ for(const th of ['neo-studio','stage-glow','warm-family','nordic-light','aurora-glass','sage-olive','rose-ballet','soft-clay','emerald-lounge']){
+  assert.ok(themesCss.includes(`html[data-stage-theme="${th}"] select option`),`theme option styled for ${th}`);
+ }
+
+ const curCoachState=(await request('state',{cookie:login.cookie})).json;
+ const seriesOps=Array.from({length:52},(_,k)=>({entity:'event',value:{id:`evt-rec-${k}`,seriesId:'series-rec-1',group,title:'Еженедельная репетиция',type:'lesson',date:`2027-01-${String((k%28)+1).padStart(2,'0')}`,time:'17:30',endTime:'18:45',gather:'17:20'}}));
+ const saveSeries=await request('state',{cookie:login.cookie,method:'PUT',body:{version:curCoachState.version,ops:seriesOps}});
+ assert.equal(saveSeries.status,200,'52-event recurring series saved cleanly');
+ assert.equal(saveSeries.json.data.events.filter(e=>e.seriesId==='series-rec-1').length,52);
+
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
- console.log('PASS Dec 6 latest StepTogether + Cloud Sync + Subscriptions + Owner Dashboard + Mac/iOS!');
+ console.log('PASS Dec 8 StepTogether + Calendar Repeat V3 + Hybrid Time Keypad + 9-Theme Choice Pickers!');
 }finally{await app.close()}

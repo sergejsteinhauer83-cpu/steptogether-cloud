@@ -427,7 +427,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      return response(res,200,{...state,appearance});
     }
     if(route==='/api/state'&&req.method==='PUT'){
-     const reqBody=await body(req,131072);
+     const reqBody=await body(req,262144);
      const ops=Array.isArray(reqBody?.ops)?reqBody.ops:[];
      const prevEvents=new Map(),prevAtt=new Map(),prevPay=new Map(),prevNotice=new Map(),prevMsg=new Map();
      for(const op of ops){
