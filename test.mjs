@@ -83,7 +83,12 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
+ assert.ok(appHtml.includes('server.css?v=20261208c'),'cache-busting version query present');
+ const appJs=await (await fetch(base+'/app/app.js')).text();
+ assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
+ assert.ok(appJs.includes('msg-tab-top')&&appJs.includes('msg-tab-label'),'even message tabs markup present');
  const appCss=await (await fetch(base+'/app/server.css')).text();
+ assert.ok(appCss.includes('#accountUserName')&&appCss.includes('.msg-tab-label'),'header name & msg-tab-label styles present');
  assert.ok(appCss.includes('.choice-card-list')&&appCss.includes('.time-keypad-grid'),'themed select & keypad styles present');
  const themesCss=await (await fetch(base+'/app/themes.css')).text();
  for(const th of ['neo-studio','stage-glow','warm-family','nordic-light','aurora-glass','sage-olive','rose-ballet','soft-clay','emerald-lounge']){
