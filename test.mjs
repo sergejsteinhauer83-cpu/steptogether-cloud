@@ -83,12 +83,17 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261208f'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261208g'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
  assert.ok(appJs.includes('msg-tab-top')&&appJs.includes('msg-tab-label'),'even message tabs markup present');
+ assert.ok(appJs.includes("const serKey='ser:'+sk")&&appJs.includes('key:serKey'),'one-click series alert dismissal present');
  const appCss=await (await fetch(base+'/app/server.css')).text();
  assert.ok(appCss.includes('#accountUserName')&&appCss.includes('color: var(--theme-accent) !important')&&appCss.includes('select#pickerYear')&&appCss.includes('.msg-tab-label'),'theme-colored header name, widened year frame & msg-tab-label styles present');
+
+ const dismissRes=await request('reminder-settings',{cookie:parent,method:'PUT',body:{dismissKey:`ser:${group}:series-rec-1`}});
+ assert.equal(dismissRes.status,200);
+ assert.ok(dismissRes.json.data.seenEventAlerts[`ser:${group}:series-rec-1`],'series dismissKey persisted for parent');
  assert.ok(appCss.includes('.choice-card-list')&&appCss.includes('.time-keypad-grid'),'themed select & keypad styles present');
  const themesCss=await (await fetch(base+'/app/themes.css')).text();
  for(const th of ['neo-studio','stage-glow','warm-family','nordic-light','aurora-glass','sage-olive','rose-ballet','soft-clay','emerald-lounge']){
