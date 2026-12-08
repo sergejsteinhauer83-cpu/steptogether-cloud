@@ -42,6 +42,7 @@ function resolveGroupMediaType(rawMime,filename,prefKind){
 const themes=new Set(['nordic-light','aurora-glass','sage-olive','rose-ballet','soft-clay','emerald-lounge','neo-studio','stage-glow','warm-family','original','blue','peach','mint','rose','sand','lemon','sky','lilac','coral','snow']);
 const assets={
  '/':'auth.html','/client.js':'client.js','/style.css':'style.css','/auth.css':'auth.css',
+ '/splash.css':'splash.css','/splash.js':'splash.js',
  '/auth.js':'auth.js','/auth-locales.js':'auth-locales.js',
  '/owner':'owner.html','/owner/':'owner.html','/owner.js':'owner.js','/owner-manifest.webmanifest':'owner-manifest.webmanifest',
  '/manifest.webmanifest':'manifest.webmanifest','/favicon.ico':'app/steptogether-favicon.png',
