@@ -83,7 +83,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261209h'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261209i'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -92,8 +92,9 @@ try{
  assert.ok(appJs.includes('patchLiveMessagesDOM')&&appJs.includes('sendInstantChatMessage'),'in-place live chat DOM patching present');
  assert.ok(appJs.includes('mobileRailToggle')&&appJs.includes('toggleMobileRail'),'mobile left rail expand/collapse toggle present');
  assert.ok(appJs.includes('renderPayPalSettingsCard')&&appJs.includes('payTimestamp')&&appJs.includes('buildPayPalCheckoutUrl')&&appJs.includes('rejectAdminPayClaim')&&appJs.includes('approveAdminPayClaim'),'PayPal settings, timestamp & multi-child payment flow JS present');
+ assert.ok(appJs.includes('occupiedChildColorsMap')&&appJs.includes('renderEventAbsenceBox')&&appJs.includes('renderCoachAbsencesSummary')&&appJs.includes('submitEventAbsenceReason'),'unique child color lock & sliding absence switch with reason JS present');
  const bridgeJs=await (await fetch(base+'/app/bridge.js')).text();
- assert.ok(bridgeJs.includes("new EventSource('/api/stream')")&&bridgeJs.includes('sendInstantChatMessage')&&bridgeJs.includes('saveGroupPayPalUrl')&&bridgeJs.includes('claimPaymentSent')&&bridgeJs.includes('serverInviteQuickShare'),'live SSE stream, instant message sender, PayPal bridge & quick invite share present');
+ assert.ok(bridgeJs.includes("new EventSource('/api/stream')")&&bridgeJs.includes('sendInstantChatMessage')&&bridgeJs.includes('saveGroupPayPalUrl')&&bridgeJs.includes('claimPaymentSent')&&bridgeJs.includes('serverInviteQuickShare')&&bridgeJs.includes('saveEventAbsence'),'live SSE stream, instant message sender, PayPal bridge, quick invite share & event absence bridge present');
  const appCss=await (await fetch(base+'/app/server.css')).text();
  assert.ok(appCss.includes('#accountUserName')&&appCss.includes('color: var(--theme-accent) !important')&&appCss.includes('select#pickerYear')&&appCss.includes('.msg-tab-label'),'theme-colored header name, widened year frame & msg-tab-label styles present');
  assert.ok(appCss.includes('themeSheetSlideUp')&&appCss.includes('scroll-snap-type: x mandatory')&&appCss.includes('#themeDialog::backdrop'),'swipeable bottom theme sheet CSS without blur present');
@@ -240,6 +241,50 @@ try{
  assert.equal(pupilPayRec.paypalUrl,'https://paypal.me/CoachGroupPayPal','standalone participant receives PayPal.Me button');
  const pupilClaim=await request('payments/payment-real-test/claim',{cookie:pupil,method:'PUT',body:{memberKeys:[pupilPayRec.myTargets[0].memberKey],action:'claim',totalText:'25 €'}});
  assert.equal(pupilClaim.status,200,'standalone participant CAN pay and notify admin via PayPal');
+
+ // Тест пропуска занятия («Придёт / Не придёт» + обязательная причина -> уведомление Администратору и Коучу):
+ assert.equal((await request(`events/${eid}/absence`,{cookie:parent,method:'PUT',body:{memberKey:bothKidKeys[0],absent:true,reason:'   '}})).status,400,'empty reason rejected when marking absent');
+ assert.equal((await request(`events/${eid}/absence`,{cookie:joinedChild.cookie,method:'PUT',body:{memberKey:bothKidKeys[0],absent:true,reason:'Сам не пойду'}})).status,403,'linked child phone account cannot submit absence');
+ assert.equal((await request(`events/${eid}/absence`,{cookie:second,method:'PUT',body:{memberKey:bothKidKeys[0],absent:true,reason:'Чужой'}})).status,403,'other group coach cannot submit absence');
+
+ const coachAbsStream=await openSseCollector(assistant);
+ const adminAbsStream=await openSseCollector(login.cookie);
+ try{
+  const repAbs=await request(`events/${eid}/absence`,{cookie:parent,method:'PUT',body:{memberKey:bothKidKeys[0],absent:true,reason:'Болеет, приём у врача'}});
+  assert.equal(repAbs.status,200,'parent reported child absence with reason');
+  const pEv=repAbs.json.data.events.find(e=>e.id===eid);
+  const pTarget0=pEv.myAbsenceTargets.find(t=>t.memberKey===bothKidKeys[0]);
+  const pTarget1=pEv.myAbsenceTargets.find(t=>t.memberKey===bothKidKeys[1]);
+  assert.equal(pTarget0.absent,true,'first child marked absent for parent');
+  assert.equal(pTarget0.reason,'Болеет, приём у врача','reason returned to parent');
+  assert.equal(pTarget1.absent,false,'second child remains attending');
+
+  for(let attempt=0;attempt<25&&(coachAbsStream.events.length===0||adminAbsStream.events.length===0);attempt++){
+   await new Promise(r=>setTimeout(r,20));
+  }
+  assert.ok(adminAbsStream.events.some(e=>e.kind==='event-absence'&&e.eventId===eid),'Administrator received live SSE event-absence notification');
+  assert.ok(coachAbsStream.events.some(e=>e.kind==='event-absence'&&e.eventId===eid),'Coach received live SSE event-absence notification');
+
+  const adminEv=(await request('state',{cookie:login.cookie})).json.data.events.find(e=>e.id===eid);
+  const coachEv=(await request('state',{cookie:assistant})).json.data.events.find(e=>e.id===eid);
+  assert.equal(adminEv.absences[bothKidKeys[0]]?.reason,'Болеет, приём у врача','Administrator sees child absence & reason');
+  assert.ok(adminEv.absences[bothKidKeys[0]]?.updatedAt,'Administrator sees absence timestamp');
+  assert.equal(coachEv.absences[bothKidKeys[0]]?.reason,'Болеет, приём у врача','Coach sees child absence & reason');
+
+  const pupilEvBefore=(await request('state',{cookie:pupil})).json.data.events.find(e=>e.id===eid);
+  assert.equal(pupilEvBefore.absences,undefined,'other participants do NOT see other families absences');
+  assert.equal(pupilEvBefore.myAbsenceTargets.length,1,'standalone participant sees own absence switch target');
+  const pupilOwnKey=pupilEvBefore.myAbsenceTargets[0].memberKey;
+  const pupilAbs=await request(`events/${eid}/absence`,{cookie:pupil,method:'PUT',body:{memberKey:pupilOwnKey,absent:true,reason:'Экзамен в школе'}});
+  assert.equal(pupilAbs.status,200,'standalone 16+ participant can report own absence with reason');
+  assert.equal((await request('state',{cookie:login.cookie})).json.data.events.find(e=>e.id===eid).absences[pupilOwnKey]?.reason,'Экзамен в школе');
+
+  const clearAbs=await request(`events/${eid}/absence`,{cookie:parent,method:'PUT',body:{memberKey:bothKidKeys[0],absent:false}});
+  assert.equal(clearAbs.status,200,'parent switched child back to Will attend');
+  assert.equal((await request('state',{cookie:login.cookie})).json.data.events.find(e=>e.id===eid).absences[bothKidKeys[0]],undefined,'absence cleared for Administrator');
+ }finally{
+  await Promise.all([coachAbsStream.close(),adminAbsStream.close()]);
+ }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');

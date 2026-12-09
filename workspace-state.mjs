@@ -190,7 +190,7 @@ export function getWorkspaceState(db,user){
  const ownerProfile=json(db.prepare('SELECT value FROM preferences WHERE user_id=?').get(coachId)?.value).coachProfile||{};
  const baseCoachProfile=role==='teacher'?(prefs.coachProfile||{firstName:user.name,lastName:''}):ownerProfile.shareBirthday?ownerProfile:{firstName:db.prepare('SELECT name FROM users WHERE id=?').get(coachId)?.name||''};
  const coachProfile={...baseCoachProfile,photoKey:coachPhotoKey,photoUrl:coachPhotoUrl};
- const events=groups.flatMap(g=>db.prepare('SELECT * FROM events WHERE group_id=? ORDER BY date,start').all(g.id)).map(e=>({...json(e.details),id:e.id,group:e.group_id,title:e.title,type:e.type,date:e.date,time:e.start,endTime:e.end,gather:json(e.details).gather||e.start,createdByAssistantId:assistants.find(a=>a.userId===e.author_id&&a.groupId===e.group_id)?.id,serverAuthorId:e.author_id}));
+ const rawEvents=groups.flatMap(g=>db.prepare('SELECT * FROM events WHERE group_id=? ORDER BY date,start').all(g.id));
  const notes=groups.flatMap(g=>db.prepare('SELECT * FROM annotations WHERE group_id=?').all(g.id));
  const attendanceAllowedGroups=role==='teacher'?allowedIds:role==='assistant'?new Set(assistants.filter(a=>a.userId===user.id&&a.permissions?.manageAttendance).map(a=>a.groupId)):new Set();
  const attendanceRecords=attendanceAllowedGroups.size?notes.filter(n=>n.kind==='attendance'&&attendanceAllowedGroups.has(n.group_id)).map(n=>({...json(n.value),id:n.id,group:n.group_id})):[];
@@ -246,6 +246,32 @@ export function getWorkspaceState(db,user){
    }
   }
  }
+ const isLinkedChildAccount=role==='student'&&/^child-([a-zA-Z0-9_-]+)@invite\.local$/.test(String(user.email||''));
+ const events=rawEvents.map(e=>{
+  const det=json(e.details);
+  const absMap=det.absences&&typeof det.absences==='object'&&!Array.isArray(det.absences)?det.absences:{};
+  const {absences:_omitAbs,...cleanDet}=det;
+  const baseEv={...cleanDet,id:e.id,group:e.group_id,title:e.title,type:e.type,date:e.date,time:e.start,endTime:e.end,gather:det.gather||e.start,createdByAssistantId:assistants.find(a=>a.userId===e.author_id&&a.groupId===e.group_id)?.id,serverAuthorId:e.author_id};
+  if(role==='teacher'||role==='assistant')return{...baseEv,absences:absMap};
+  let myAbsenceTargets=[];
+  if(role==='parent'){
+   const matchingKids=parentMergedMeta.filter(r=>(r.groupIds||[r.group]).includes(e.group_id));
+   myAbsenceTargets=matchingKids.map(r=>{
+    const k=r.canonicalByGroup?.[e.group_id]||r.canonicalKey;
+    const info=absMap[k]||null;
+    const fullChildName=[r.firstName,r.lastName].filter(Boolean).join(' ').trim()||r.name;
+    return{memberKey:k,childId:r.id,name:fullChildName,absent:info?.status==='absent',reason:info?.reason||'',updatedAt:info?.updatedAt||'',reportedBy:info?.reportedBy||''};
+   });
+  }else if(role==='student'&&typeof stuKeysByGroup!=='undefined'){
+   const keys=stuKeysByGroup.get(e.group_id)||[];
+   const hitKey=keys.find(k=>absMap[k]?.status==='absent')||keys[0]||'';
+   if(hitKey){
+    const info=absMap[hitKey]||null;
+    myAbsenceTargets=[{memberKey:hitKey,childId:user.id,name:user.name,readonly:isLinkedChildAccount,absent:info?.status==='absent',reason:info?.reason||'',updatedAt:info?.updatedAt||'',reportedBy:info?.reportedBy||''}];
+   }
+  }
+  return{...baseEv,myAbsenceTargets};
+ });
  const groupStaff=Object.fromEntries(groups.map(g=>{
   const ownerRow=db.prepare('SELECT id,name FROM users WHERE id=?').get(g.owner_id);
   const ownerP=json(db.prepare('SELECT value FROM preferences WHERE user_id=?').get(g.owner_id)?.value).coachProfile||{};
@@ -388,7 +414,7 @@ export function saveWorkspaceState(db,user,{version,ops},groupAccess){
     if(!title||(!isStdType&&!isCustomType)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||!/^([01]\d|2[0-3]):[0-5]\d$/.test(start)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(end)||end<=start)deny('invalid_event',400);
     const oldDet=old?json(old.details):{};
     const nowIso=new Date().toISOString();
-    const extra=JSON.stringify({customType:isCustomType,place:text(v.place,500),outfit:text(v.outfit,500),bring:text(v.bring,500),gather:/^([01]\d|2[0-3]):[0-5]\d$/.test(v.gather)?v.gather:start,seriesId:text(v.seriesId,100)||oldDet.seriesId||'',cancelled:old?Boolean(oldDet.cancelled):false,cancelledAt:old?text(oldDet.cancelledAt,40):'',cancelledBy:old?text(oldDet.cancelledBy,120):'',cancelReason:old?text(oldDet.cancelReason,200):'',createdAt:oldDet.createdAt||nowIso,updatedAt:nowIso,isUpdated:Boolean(old),updatedByName:user.name,updatedById:user.id});
+    const extra=JSON.stringify({customType:isCustomType,place:text(v.place,500),outfit:text(v.outfit,500),bring:text(v.bring,500),gather:/^([01]\d|2[0-3]):[0-5]\d$/.test(v.gather)?v.gather:start,seriesId:text(v.seriesId,100)||oldDet.seriesId||'',cancelled:old?Boolean(oldDet.cancelled):false,cancelledAt:old?text(oldDet.cancelledAt,40):'',cancelledBy:old?text(oldDet.cancelledBy,120):'',cancelReason:old?text(oldDet.cancelReason,200):'',absences:(old&&oldDet.absences&&typeof oldDet.absences==='object'&&!Array.isArray(oldDet.absences))?oldDet.absences:{},createdAt:oldDet.createdAt||nowIso,updatedAt:nowIso,isUpdated:Boolean(old),updatedByName:user.name,updatedById:user.id});
     if(old)run('UPDATE events SET group_id=?,title=?,type=?,date=?,start=?,end=?,details=? WHERE id=?',v.group,title,type,date,start,end,extra,id);else run('INSERT INTO events(id,group_id,author_id,title,type,date,start,end,details) VALUES(?,?,?,?,?,?,?,?,?)',id,v.group,user.id,title,type,date,start,end,extra);
    }else if(['notice','message','payment'].includes(entity)){
     const a=groupAccess(user,v.group),old=get('SELECT * FROM annotations WHERE id=?',id);if(old&&(old.group_id!==v.group||old.kind!==entity))deny();

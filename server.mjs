@@ -509,6 +509,71 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{...state,appearance});
     }
+    const eventAbsenceMatch=route.match(/^\/api\/events\/([a-zA-Z0-9_-]{1,150})\/absence$/);
+    if(eventAbsenceMatch&&req.method==='PUT'){
+     const eid=eventAbsenceMatch[1];
+     const ev=get('SELECT * FROM events WHERE id=?',eid);
+     if(!ev)fail(404,'not_found');
+     const a=groupAccess(user,ev.group_id);
+     if(a.role!=='parent'&&a.role!=='student')fail(403,'forbidden');
+     if(a.role==='student'&&/^child-([a-zA-Z0-9_-]+)@invite\.local$/.test(String(user.email||'')))fail(403,'forbidden');
+     const b=await body(req),memberKey=str(b.memberKey,150),absent=b.absent===true,reason=str(b.reason,240);
+     if(absent&&!reason)fail(400,'reason_required');
+     const ownedKeys=new Map();
+     if(a.role==='parent'){
+      for(const m of all("SELECT id,child,details FROM memberships WHERE user_id=? AND group_id=? AND role='parent'",user.id,ev.group_id)){
+       let d={};try{d=JSON.parse(m.details||'{}')||{}}catch{}
+       const canonId=d.linkedFrom||m.id;
+       const canonRow=d.linkedFrom?get('SELECT child,details FROM memberships WHERE id=?',d.linkedFrom):m;
+       let cd=d;if(canonRow&&canonRow!==m){try{cd=JSON.parse(canonRow.details||'{}')||{}}catch{}}
+       const childFull=[cd.firstName,cd.lastName].filter(Boolean).join(' ').trim()||canonRow?.child||m.child;
+       ownedKeys.set('child-'+canonId,childFull);
+      }
+     }else{
+      for(const sm of all("SELECT id FROM memberships WHERE user_id=? AND group_id=? AND role='student'",user.id,ev.group_id)){
+       ownedKeys.set('student-'+sm.id,user.name);
+      }
+     }
+     if(!memberKey||!ownedKeys.has(memberKey))fail(403,'forbidden');
+     const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+     const prefs=rawPrefs?JSON.parse(rawPrefs):{};
+     const pp=prefs.parentProfile||{};
+     const senderName=[pp.firstName,pp.lastName].filter(Boolean).join(' ').trim()||user.name;
+     const childName=ownedKeys.get(memberKey)||senderName;
+     let det={};try{det=JSON.parse(ev.details||'{}')||{}}catch{}
+     const absences=det.absences&&typeof det.absences==='object'&&!Array.isArray(det.absences)?{...det.absences}:{};
+     const nowIso=new Date().toISOString();
+     if(absent){
+      absences[memberKey]={status:'absent',reason,childName,reportedBy:a.role==='parent'?senderName:'',reportedById:user.id,updatedAt:nowIso};
+     }else{
+      delete absences[memberKey];
+     }
+     det.absences=absences;
+     run('UPDATE events SET details=? WHERE id=?',JSON.stringify(det),ev.id);
+     broadcastToGroup(ev.group_id,{kind:'event-absence',groupId:ev.group_id,eventId:ev.id,actorId:user.id,ts:Date.now()},user.id);
+     const staffUids=[a.g?.owner_id];
+     for(const ar of all("SELECT user_id FROM memberships WHERE group_id=? AND role='assistant'",ev.group_id)){
+      if(ar.user_id)staffUids.push(ar.user_id);
+     }
+     const notifyTargets=[...new Set(staffUids)].filter(uid=>uid&&uid!==user.id);
+     if(notifyTargets.length){
+      const gName=a.g?.name||'';
+      const whoText=a.role==='parent'&&senderName&&senderName!==childName?`${childName} (${senderName})`:childName;
+      push.sendToUsers(notifyTargets,lang=>{
+       let ts='';
+       try{ts=new Intl.DateTimeFormat(lang||'ru',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Europe/Berlin'}).format(new Date(nowIso))}catch{}
+       return{
+        title:(absent?'✕ '+pushText(lang,'absenceReported'):'✓ '+pushText(lang,'absenceCleared'))+(gName?' · '+gName:''),
+        body:`${whoText} · ${ev.title} (${ev.date} ${ev.start})${absent&&reason?' — '+reason:''}${ts?' · '+ts:''}`,
+        url:'/app/',
+        tag:`evt-abs-${ev.id}-${memberKey}`
+       };
+      }).catch(()=>{});
+     }
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
     if(route==='/api/state'&&req.method==='PUT'){
      const reqBody=await body(req,262144);
      const ops=Array.isArray(reqBody?.ops)?reqBody.ops:[];
