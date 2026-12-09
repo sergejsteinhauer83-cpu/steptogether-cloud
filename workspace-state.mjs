@@ -279,7 +279,8 @@ export function getWorkspaceState(db,user){
  }
  const groupPayPalUrls=(role==='teacher'||role==='assistant')?resolvedGroupPayPal:{};
  const defaultPayPalUrl=role==='teacher'?sanitizePayPalUrl(getOwnerPrefs(user.id).defaultPayPalUrl||''):(role==='assistant'?(resolvedGroupPayPal[groups[0]?.id]||''):'');
- const paymentReminders=notes.filter(n=>n.kind==='payment').map(n=>{
+ const isLinkedChildStudent=role==='student'&&/^child-([a-zA-Z0-9_-]+)@invite\.local$/.test(String(user.email||''));
+ const paymentReminders=isLinkedChildStudent?[]:notes.filter(n=>n.kind==='payment').map(n=>{
   const val=json(n.value);
   const paidEntries=val.paidEntries&&typeof val.paidEntries==='object'&&!Array.isArray(val.paidEntries)?val.paidEntries:{};
   const claimedEntries=val.claimedEntries&&typeof val.claimedEntries==='object'&&!Array.isArray(val.claimedEntries)?val.claimedEntries:{};
@@ -360,7 +361,7 @@ export function getWorkspaceState(db,user){
  if(role==='student'){
   const linkedMatch=String(user.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/);
   const studentPhotoKey=linkedMatch?'child-'+linkedMatch[1]:'student-'+user.id;
-  data.studentProfile={id:user.id,name:user.name,group:groups[0]?.id||'',groupIds:groups.map(g=>g.id),groupList:groups.map(g=>({id:g.id,name:g.name})),groupName:groups.map(g=>g.name).join(' · '),photoKey:studentPhotoKey,photoUrl:photoUrlFor(studentPhotoKey)};
+  data.studentProfile={id:user.id,name:user.name,linkedChild:Boolean(linkedMatch),group:groups[0]?.id||'',groupIds:groups.map(g=>g.id),groupList:groups.map(g=>({id:g.id,name:g.name})),groupName:groups.map(g=>g.name).join(' · '),photoKey:studentPhotoKey,photoUrl:photoUrlFor(studentPhotoKey)};
  }
  if(prefs.selectedChildId&&children.some(c=>c.id===prefs.selectedChildId))data.selectedChildId=prefs.selectedChildId;
  const state={role,data,user:{id:user.id,name:user.name,email:user.email},needsInvitation:user.base_role==='member'&&!groups.length};

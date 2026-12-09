@@ -83,7 +83,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261209e'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261209f'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -226,6 +226,20 @@ try{
  assert.equal(parentAfterApprove.paidForMe,true);
  assert.equal(parentAfterApprove.claimStatusForMe,'paid');
  assert.ok(parentAfterApprove.myTargets.every(t=>t.paid),'both children marked paid');
+
+ // Ребёнок родителя (по ссылке для телефона ребёнка) НЕ видит платежи и НЕ может платить, а самостоятельный участник («Добавить участников») — ВИДИТ и МОЖЕТ платить за себя!
+ const childPayState=(await request('state',{cookie:joinedChild.cookie})).json;
+ assert.equal(childPayState.data.studentProfile.linkedChild,true,'child phone account flagged as linkedChild');
+ assert.equal(childPayState.data.paymentReminders.length,0,'child phone account receives zero payment reminders');
+ assert.equal((await request('payments/payment-real-test/claim',{cookie:joinedChild.cookie,method:'PUT',body:{memberKeys:bothKidKeys,action:'claim',totalText:'25 €'}})).status,403,'child phone account forbidden from claiming payment');
+
+ const pupilPayState=(await request('state',{cookie:pupil})).json;
+ assert.equal(pupilPayState.data.studentProfile.linkedChild,false,'standalone participant (Добавить участников) is NOT a child account');
+ const pupilPayRec=pupilPayState.data.paymentReminders.find(p=>p.id==='payment-real-test');
+ assert.ok(pupilPayRec&&pupilPayRec.myTargets.length===1,'standalone participant sees own payment target');
+ assert.equal(pupilPayRec.paypalUrl,'https://paypal.me/CoachGroupPayPal','standalone participant receives PayPal.Me button');
+ const pupilClaim=await request('payments/payment-real-test/claim',{cookie:pupil,method:'PUT',body:{memberKeys:[pupilPayRec.myTargets[0].memberKey],action:'claim',totalText:'25 €'}});
+ assert.equal(pupilClaim.status,200,'standalone participant CAN pay and notify admin via PayPal');
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');

@@ -574,7 +574,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
         await push.notifyGroup(v.group,user.id,lang=>({title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${v.text||''}`,url:'/app/',tag:'msg-'+v.id}));
        }else if(op.entity==='payment'&&!prevPay.get(v.id)){
         const gName=groupNameOf(v.group);
-        const recIds=all("SELECT DISTINCT user_id FROM memberships WHERE group_id=? AND role IN ('parent','student')",v.group).map(r=>r.user_id).filter(uid=>uid&&uid!==user.id);
+        const recIds=[...new Set(all("SELECT DISTINCT m.user_id,u.email,m.role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.group_id=? AND m.role IN ('parent','student')",v.group).filter(r=>!(r.role==='student'&&/^child-[a-zA-Z0-9_-]+@invite\.local$/.test(String(r.email||'')))).map(r=>r.user_id).filter(uid=>uid&&uid!==user.id))];
         if(recIds.length)await push.sendToUsers(recIds,lang=>({title:'€ '+pushText(lang,'newPayment')+(gName?' · '+gName:''),body:`${v.title}${v.amount?' · '+v.amount:''} · ${v.dueDate}`,url:'/app/',tag:'pay-'+v.id}));
        }else if(op.entity==='attendance'){
         let oldEntries={};try{oldEntries=JSON.parse(prevAtt.get(v.id)||'{}')?.entries||{}}catch{}
@@ -738,7 +738,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
         if(r.id===mid||d.linkedFrom===mid){
          if(r.user_id)uids.push(r.user_id);
          const rootId=d.sameChildOf||d.linkedFrom||r.id;
-         const cu=get('SELECT id FROM users WHERE email=?','child-'+rootId+'@invite.local')||get('SELECT id FROM users WHERE email=?','child-'+r.id+'@invite.local');
+         const cu=null;
          if(cu?.id)uids.push(cu.id);
         }
        }
@@ -788,7 +788,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        ownedKeys.set('child-'+canonId,childFull);
       }
      }else{
-      const linkedMatch=String(user.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/);
+      const linkedMatch=String(user.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/);if(linkedMatch)fail(403,'forbidden');
       if(linkedMatch){
        const rootId=linkedMatch[1];
        ownedKeys.set('child-'+rootId,user.name);
