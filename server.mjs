@@ -715,7 +715,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const nowIso=new Date().toISOString();
      for(const mk of targetKeys){
       if(paid){
-       paidEntries[mk]={paid:true,paidAt:nowIso,markedBy:user.name};
+       paidEntries[mk]={paid:true,paidAt:nowIso,claimedAt:claimedEntries[mk]?.claimedAt||'',markedBy:user.name};
        delete claimedEntries[mk];
       }else if(rejectClaim){
        delete paidEntries[mk];
@@ -833,7 +833,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       const notifyTargets=[...new Set(staffUids)].filter(uid=>uid&&uid!==user.id);
       if(notifyTargets.length){
        const gName=a.g?.name||'';
-       push.sendToUsers(notifyTargets,lang=>({title:'💳 '+pushText(lang,'payClaimed')+(gName?' · '+gName:''),body:`${kidsNames.join(', ')} (${senderName}) · ${val.title||''}${totalText?' · '+totalText:''}`,url:'/app/',tag:'payclm-'+pid+'-'+user.id})).catch(()=>{});
+       push.sendToUsers(notifyTargets,lang=>{let ts='';try{ts=new Intl.DateTimeFormat(lang||'ru',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Europe/Berlin'}).format(new Date(nowIso))}catch{}return{title:'💳 '+pushText(lang,'payClaimed')+(gName?' · '+gName:''),body:`${kidsNames.join(', ')} (${senderName}) · ${val.title||''}${totalText?' · '+totalText:''}${ts?' · '+ts:''}`,url:'/app/',tag:'payclm-'+pid+'-'+user.id}}).catch(()=>{});
       }
      }
      const state=getWorkspaceState(db,user);
