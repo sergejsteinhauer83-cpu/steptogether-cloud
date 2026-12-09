@@ -83,13 +83,16 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261208g'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261209a'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
  assert.ok(appJs.includes('msg-tab-top')&&appJs.includes('msg-tab-label'),'even message tabs markup present');
  assert.ok(appJs.includes("const serKey='ser:'+sk")&&appJs.includes('key:serKey'),'one-click series alert dismissal present');
  const appCss=await (await fetch(base+'/app/server.css')).text();
  assert.ok(appCss.includes('#accountUserName')&&appCss.includes('color: var(--theme-accent) !important')&&appCss.includes('select#pickerYear')&&appCss.includes('.msg-tab-label'),'theme-colored header name, widened year frame & msg-tab-label styles present');
+ assert.ok(appCss.includes('themeSheetSlideUp')&&appCss.includes('scroll-snap-type: x mandatory')&&appCss.includes('#themeDialog::backdrop'),'swipeable bottom theme sheet CSS without blur present');
+ const themesJs=await (await fetch(base+'/app/themes.js')).text();
+ assert.ok(themesJs.includes('theme-bottom-sheet')&&themesJs.includes('themePrev')&&themesJs.includes('themeNext')&&themesJs.includes('stepTheme')&&themesJs.includes('dialog.show()'),'swipeable bottom theme picker JS present');
 
  const dismissRes=await request('reminder-settings',{cookie:parent,method:'PUT',body:{dismissKey:`ser:${group}:series-rec-1`}});
  assert.equal(dismissRes.status,200);
