@@ -83,19 +83,20 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261209c'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261209d'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
  assert.ok(appJs.includes('msg-tab-top')&&appJs.includes('msg-tab-label'),'even message tabs markup present');
  assert.ok(appJs.includes("const serKey='ser:'+sk")&&appJs.includes('key:serKey'),'one-click series alert dismissal present');
  assert.ok(appJs.includes('patchLiveMessagesDOM')&&appJs.includes('sendInstantChatMessage'),'in-place live chat DOM patching present');
  assert.ok(appJs.includes('mobileRailToggle')&&appJs.includes('toggleMobileRail'),'mobile left rail expand/collapse toggle present');
+ assert.ok(appJs.includes('renderPayPalSettingsCard')&&appJs.includes('buildPayPalCheckoutUrl')&&appJs.includes('rejectAdminPayClaim')&&appJs.includes('approveAdminPayClaim'),'PayPal settings & multi-child payment flow JS present');
  const bridgeJs=await (await fetch(base+'/app/bridge.js')).text();
- assert.ok(bridgeJs.includes("new EventSource('/api/stream')")&&bridgeJs.includes('sendInstantChatMessage'),'live SSE stream and instant message sender present');
+ assert.ok(bridgeJs.includes("new EventSource('/api/stream')")&&bridgeJs.includes('sendInstantChatMessage')&&bridgeJs.includes('saveGroupPayPalUrl')&&bridgeJs.includes('claimPaymentSent'),'live SSE stream, instant message sender & PayPal bridge present');
  const appCss=await (await fetch(base+'/app/server.css')).text();
  assert.ok(appCss.includes('#accountUserName')&&appCss.includes('color: var(--theme-accent) !important')&&appCss.includes('select#pickerYear')&&appCss.includes('.msg-tab-label'),'theme-colored header name, widened year frame & msg-tab-label styles present');
  assert.ok(appCss.includes('themeSheetSlideUp')&&appCss.includes('scroll-snap-type: x mandatory')&&appCss.includes('#themeDialog::backdrop'),'swipeable bottom theme sheet CSS without blur present');
- assert.ok(appCss.includes('body > aside.is-rail-expanded')&&appCss.includes('#mobileRailToggle'),'mobile-only left rail CSS present');
+ assert.ok(appCss.includes('body > aside.is-rail-expanded')&&appCss.includes('#mobileRailToggle')&&appCss.includes('.settings-pp-form')&&appCss.includes('.pay-reject-btn'),'mobile-only left rail & PayPal verification CSS present');
  const themesJs=await (await fetch(base+'/app/themes.js')).text();
  assert.ok(themesJs.includes('theme-bottom-sheet')&&themesJs.includes('themePrev')&&themesJs.includes('themeNext')&&themesJs.includes('stepTheme')&&themesJs.includes('dialog.show()'),'swipeable bottom theme picker JS present');
 
@@ -177,6 +178,54 @@ try{
  assert.equal(saveSeries.status,200,'52-event recurring series saved cleanly');
  assert.equal(saveSeries.json.data.events.filter(e=>e.seriesId==='series-rec-1').length,52);
 
+ // Тест групповых платежей PayPal: настройки Администратора и Коуча, изоляция групп, выбор 2 детей семьи, «Не пришло» и «Получил»
+ assert.equal((await request('group-paypal',{cookie:parent,method:'PUT',body:{groupId:group,paypalUrl:'paypal.me/ParentHack'}})).status,403,'parent cannot change group PayPal');
+ assert.equal((await request('group-paypal',{cookie:second,method:'PUT',body:{groupId:group,paypalUrl:'paypal.me/OtherCoach'}})).status,403,'other group admin cannot change group PayPal');
+ assert.equal((await request('group-paypal',{cookie:login.cookie,method:'PUT',body:{groupId:group,paypalUrl:'https://evil.example/pay'}})).status,400,'non-PayPal URL rejected');
+
+ const setAdminPP=await request('group-paypal',{cookie:login.cookie,method:'PUT',body:{groupId:group,paypalUrl:'paypal.me/StepTogetherAdmin'}});
+ assert.equal(setAdminPP.status,200,'admin saved group PayPal.Me in Settings');
+ assert.equal(setAdminPP.json.data.groupPayPalUrls[group],'https://paypal.me/StepTogetherAdmin');
+
+ const setCoachPP=await request('group-paypal',{cookie:assistant,method:'PUT',body:{groupId:group,paypalUrl:'@CoachGroupPayPal'}});
+ assert.equal(setCoachPP.status,200,'coach saved group PayPal.Me in Settings');
+ assert.equal(setCoachPP.json.data.groupPayPalUrls[group],'https://paypal.me/CoachGroupPayPal');
+
+ const setSecondPP=await request('group-paypal',{cookie:second,method:'PUT',body:{groupId:otherGroup,paypalUrl:'paypal.me/SecondStudioDE'}});
+ assert.equal(setSecondPP.status,200,'second admin saved independent PayPal.Me');
+ assert.equal(setSecondPP.json.data.groupPayPalUrls[otherGroup],'https://paypal.me/SecondStudioDE');
+ assert.equal((await request('state',{cookie:login.cookie})).json.data.groupPayPalUrls[group],'https://paypal.me/CoachGroupPayPal','first group PayPal stays isolated');
+
+ const parentPayBefore=(await request('state',{cookie:parent})).json.data.paymentReminders.find(p=>p.id==='payment-real-test');
+ assert.ok(parentPayBefore,'parent sees active group payment');
+ assert.equal(parentPayBefore.paypalUrl,'https://paypal.me/CoachGroupPayPal','existing group payment received updated PayPal.Me link');
+ assert.equal(parentPayBefore.myTargets.length,2,'parent sees both children (Маша & Артём) for multi-child family selection');
+ const bothKidKeys=parentPayBefore.myTargets.map(t=>t.memberKey);
+
+ const claimRes=await request('payments/payment-real-test/claim',{cookie:parent,method:'PUT',body:{memberKeys:bothKidKeys,action:'claim',totalText:'50 €'}});
+ assert.equal(claimRes.status,200,'parent claimed PayPal payment for both children together');
+ const claimedPayParent=claimRes.json.data.paymentReminders.find(p=>p.id==='payment-real-test');
+ assert.equal(claimedPayParent.claimStatusForMe,'claimed');
+
+ const adminSeesClaim=(await request('state',{cookie:login.cookie})).json.data.paymentReminders.find(p=>p.id==='payment-real-test');
+ assert.equal(adminSeesClaim.claimedEntries[bothKidKeys[0]]?.status,'claimed');
+ assert.equal(adminSeesClaim.claimedEntries[bothKidKeys[1]]?.status,'claimed');
+ assert.equal(adminSeesClaim.claimedEntries[bothKidKeys[0]]?.totalText,'50 €');
+
+ const rejectRes=await request('payments/payment-real-test/paid',{cookie:login.cookie,method:'PUT',body:{memberKeys:bothKidKeys,paid:false,rejectClaim:true}});
+ assert.equal(rejectRes.status,200,'admin rejected unreceived PayPal claim (Не пришло)');
+ const parentAfterReject=(await request('state',{cookie:parent})).json.data.paymentReminders.find(p=>p.id==='payment-real-test');
+ assert.equal(parentAfterReject.claimStatusForMe,'rejected');
+ assert.equal(parentAfterReject.paidForMe,false);
+
+ await request('payments/payment-real-test/claim',{cookie:parent,method:'PUT',body:{memberKeys:bothKidKeys,action:'claim',totalText:'50 €'}});
+ const approveRes=await request('payments/payment-real-test/paid',{cookie:login.cookie,method:'PUT',body:{memberKeys:bothKidKeys,paid:true}});
+ assert.equal(approveRes.status,200,'admin confirmed received PayPal payment for both children (Получил)');
+ const parentAfterApprove=(await request('state',{cookie:parent})).json.data.paymentReminders.find(p=>p.id==='payment-real-test');
+ assert.equal(parentAfterApprove.paidForMe,true);
+ assert.equal(parentAfterApprove.claimStatusForMe,'paid');
+ assert.ok(parentAfterApprove.myTargets.every(t=>t.paid),'both children marked paid');
+
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
- console.log('PASS Dec 8 StepTogether + Calendar Repeat V3 + Hybrid Time Keypad + 9-Theme Choice Pickers!');
+ console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
 }finally{await app.close()}

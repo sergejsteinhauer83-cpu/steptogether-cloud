@@ -6,7 +6,7 @@ import {createReadStream,existsSync,mkdirSync,readFileSync,statSync,unlinkSync,w
 import {gzipSync} from 'node:zlib';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps} from './workspace-state.mjs';
+import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl} from './workspace-state.mjs';
 import {initPush,createPushService,pushText} from './web-push.mjs';
 import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
@@ -640,6 +640,45 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{...state,appearance});
     }
+    if(route==='/api/group-paypal'&&req.method==='PUT'){
+     const b=await body(req),gid=str(b.groupId,150);
+     const rawPP=typeof b.paypalUrl==='string'?b.paypalUrl.trim().slice(0,300):'';
+     const cleanPP=rawPP?sanitizePayPalUrl(rawPP):'';
+     if(rawPP&&!cleanPP)fail(400,'invalid');
+     if(gid){
+      const a=groupAccess(user,gid);
+      if(a.role!=='coach'&&a.role!=='assistant')fail(403,'forbidden');
+      const gOwnerId=a.g?.owner_id||user.id;
+      const rawOp=get('SELECT value FROM preferences WHERE user_id=?',gOwnerId)?.value;
+      const opPrefs=rawOp?JSON.parse(rawOp):{};
+      const urlMap=opPrefs.groupPayPalUrls&&typeof opPrefs.groupPayPalUrls==='object'&&!Array.isArray(opPrefs.groupPayPalUrls)?opPrefs.groupPayPalUrls:{};
+      const prevPP=sanitizePayPalUrl(Object.hasOwn(urlMap,gid)?urlMap[gid]:(opPrefs.defaultPayPalUrl||''));
+      urlMap[gid]=cleanPP;
+      if(cleanPP&&user.id===gOwnerId)opPrefs.defaultPayPalUrl=cleanPP;
+      opPrefs.groupPayPalUrls=urlMap;
+      run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',gOwnerId,JSON.stringify(opPrefs));
+      for(const pRow of all("SELECT id,value FROM annotations WHERE group_id=? AND kind='payment'",gid)){
+       try{
+        const pv=JSON.parse(pRow.value||'{}');
+        const curPP=sanitizePayPalUrl(pv.paypalUrl||'');
+        if(!curPP||curPP===prevPP){
+         pv.paypalUrl=cleanPP;
+         run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(pv),pRow.id);
+        }
+       }catch{}
+      }
+      broadcastToGroup(gid,{kind:'payment-paypal',groupId:gid,actorId:user.id,ts:Date.now()},user.id);
+     }else{
+      if(user.base_role!=='coach')fail(403,'forbidden');
+      const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+      const prefs=rawPrefs?JSON.parse(rawPrefs):{};
+      prefs.defaultPayPalUrl=cleanPP;
+      run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
+     }
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
     if(route==='/api/reminder-settings'&&req.method==='PUT'){
      const b=await body(req);
      const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
@@ -662,23 +701,39 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     }
     const paymentPaidMatch=route.match(/^\/api\/payments\/([a-zA-Z0-9_-]{1,150})\/paid$/);
     if(paymentPaidMatch&&req.method==='PUT'){
-     const pid=paymentPaidMatch[1],b=await body(req),memberKey=str(b.memberKey,150),paid=b.paid===true;
-     if(!/^(?:child|student)-[a-zA-Z0-9_-]{1,140}$/.test(memberKey))fail(400,'invalid');
+     const pid=paymentPaidMatch[1],b=await body(req),paid=b.paid===true,rejectClaim=b.rejectClaim===true;
+     const rawKeys=Array.isArray(b.memberKeys)&&b.memberKeys.length?b.memberKeys:[b.memberKey];
+     const targetKeys=[...new Set(rawKeys.map(k=>str(k,150)).filter(Boolean))];
+     if(!targetKeys.length||targetKeys.some(mk=>!/^(?:child|student)-[a-zA-Z0-9_-]{1,140}$/.test(mk)))fail(400,'invalid');
      const row=get("SELECT * FROM annotations WHERE id=? AND kind='payment'",pid);
      if(!row)fail(404,'not_found');
      const a=groupAccess(user,row.group_id);
      if(a.role!=='coach'&&!(a.role==='assistant'&&a.permissions.managePayments))fail(403,'forbidden');
      const val=JSON.parse(row.value||'{}');
      const paidEntries=val.paidEntries&&typeof val.paidEntries==='object'&&!Array.isArray(val.paidEntries)?val.paidEntries:{};
-     if(paid)paidEntries[memberKey]={paid:true,paidAt:new Date().toISOString(),markedBy:user.name};
-     else delete paidEntries[memberKey];
+     const claimedEntries=val.claimedEntries&&typeof val.claimedEntries==='object'&&!Array.isArray(val.claimedEntries)?val.claimedEntries:{};
+     const nowIso=new Date().toISOString();
+     for(const mk of targetKeys){
+      if(paid){
+       paidEntries[mk]={paid:true,paidAt:nowIso,markedBy:user.name};
+       delete claimedEntries[mk];
+      }else if(rejectClaim){
+       delete paidEntries[mk];
+       claimedEntries[mk]={status:'rejected',rejectedAt:nowIso,rejectedBy:user.name};
+      }else{
+       delete paidEntries[mk];
+       delete claimedEntries[mk];
+      }
+     }
      val.paidEntries=paidEntries;
+     val.claimedEntries=claimedEntries;
      run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(val),pid);
-     if(paid){
-      const uids=[];
-      if(memberKey.startsWith('child-')){
-       const mid=memberKey.slice(6);
-       for(const r of all("SELECT id,user_id,details FROM memberships WHERE group_id=? AND role='parent'",row.group_id)){
+     const uids=[],memberLabels=[];
+     const pRows=all("SELECT id,user_id,child,details FROM memberships WHERE group_id=? AND role='parent'",row.group_id);
+     for(const mk of targetKeys){
+      if(mk.startsWith('child-')){
+       const mid=mk.slice(6);
+       for(const r of pRows){
         let d={};try{d=JSON.parse(r.details||'{}')||{}}catch{}
         if(r.id===mid||d.linkedFrom===mid){
          if(r.user_id)uids.push(r.user_id);
@@ -687,15 +742,98 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
          if(cu?.id)uids.push(cu.id);
         }
        }
-      }else if(memberKey.startsWith('student-')){
-       const sm=get("SELECT user_id FROM memberships WHERE id=? AND group_id=? AND role='student'",memberKey.slice(8),row.group_id);
+       const cRow=pRows.find(r=>r.id===mid);
+       if(cRow){
+        let cd={};try{cd=JSON.parse(cRow.details||'{}')||{}}catch{}
+        const fullLbl=[cd.firstName,cd.lastName].filter(Boolean).join(' ').trim()||cRow.child;
+        if(fullLbl&&!memberLabels.includes(fullLbl))memberLabels.push(fullLbl);
+       }
+      }else if(mk.startsWith('student-')){
+       const sm=get("SELECT m.user_id,u.name FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.id=? AND m.group_id=? AND m.role='student'",mk.slice(8),row.group_id);
        if(sm?.user_id)uids.push(sm.user_id);
+       if(sm?.name&&!memberLabels.includes(sm.name))memberLabels.push(sm.name);
       }
-      const targets=[...new Set(uids)].filter(uid=>uid&&uid!==user.id);
-      if(targets.length){
-       broadcastToUsers(targets,{kind:'payment-paid',groupId:row.group_id,actorId:user.id,ts:Date.now()});
-       const gName=get('SELECT name FROM groups WHERE id=?',row.group_id)?.name||'';
-       push.sendToUsers(targets,lang=>({title:'✓ '+pushText(lang,'paidConfirmed')+(gName?' · '+gName:''),body:val.title||'',url:'/app/',tag:'paid-'+pid+'-'+memberKey})).catch(()=>{});
+     }
+     broadcastToGroup(row.group_id,{kind:rejectClaim?'payment-rejected':'payment-paid',groupId:row.group_id,paymentId:pid,actorId:user.id,ts:Date.now()},user.id);
+     const targets=[...new Set(uids)].filter(uid=>uid&&uid!==user.id);
+     if(targets.length&&(paid||rejectClaim)){
+      const gName=get('SELECT name FROM groups WHERE id=?',row.group_id)?.name||'';
+      const whoSuffix=memberLabels.length?' · '+memberLabels.join(', '):'';
+      if(paid){
+       push.sendToUsers(targets,lang=>({title:'✓ '+pushText(lang,'paidConfirmed')+(gName?' · '+gName:''),body:(val.title||'')+whoSuffix,url:'/app/',tag:'paid-'+pid+'-'+targetKeys[0]})).catch(()=>{});
+      }else if(rejectClaim){
+       push.sendToUsers(targets,lang=>({title:'✕ '+pushText(lang,'payRejected')+(gName?' · '+gName:''),body:(val.title||'')+whoSuffix,url:'/app/',tag:'payrej-'+pid+'-'+targetKeys[0]})).catch(()=>{});
+      }
+     }
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    const paymentClaimMatch=route.match(/^\/api\/payments\/([a-zA-Z0-9_-]{1,150})\/claim$/);
+    if(paymentClaimMatch&&req.method==='PUT'){
+     const pid=paymentClaimMatch[1],b=await body(req),action=b.action==='unclaim'?'unclaim':'claim';
+     const row=get("SELECT * FROM annotations WHERE id=? AND kind='payment'",pid);
+     if(!row)fail(404,'not_found');
+     const a=groupAccess(user,row.group_id);
+     if(a.role!=='parent'&&a.role!=='student')fail(403,'forbidden');
+     const ownedKeys=new Map();
+     if(a.role==='parent'){
+      const myRows=all("SELECT id,child,details FROM memberships WHERE user_id=? AND group_id=? AND role='parent'",user.id,row.group_id);
+      for(const m of myRows){
+       let d={};try{d=JSON.parse(m.details||'{}')||{}}catch{}
+       const canonId=d.linkedFrom||m.id;
+       const canonRow=d.linkedFrom?get('SELECT child,details FROM memberships WHERE id=?',d.linkedFrom):m;
+       let cd=d;if(canonRow&&canonRow!==m){try{cd=JSON.parse(canonRow.details||'{}')||{}}catch{}}
+       const childFull=[cd.firstName,cd.lastName].filter(Boolean).join(' ').trim()||canonRow?.child||m.child;
+       ownedKeys.set('child-'+canonId,childFull);
+      }
+     }else{
+      const linkedMatch=String(user.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/);
+      if(linkedMatch){
+       const rootId=linkedMatch[1];
+       ownedKeys.set('child-'+rootId,user.name);
+       for(const pm of all("SELECT id,details FROM memberships WHERE group_id=? AND role='parent'",row.group_id)){
+        let pd={};try{pd=JSON.parse(pm.details||'{}')||{}}catch{}
+        if(pm.id===rootId||pd.sameChildOf===rootId)ownedKeys.set('child-'+(pd.linkedFrom||pm.id),user.name);
+       }
+      }else{
+       for(const sm of all("SELECT id FROM memberships WHERE user_id=? AND group_id=? AND role='student'",user.id,row.group_id)){
+        ownedKeys.set('student-'+sm.id,user.name);
+       }
+      }
+     }
+     const rawKeys=Array.isArray(b.memberKeys)&&b.memberKeys.length?b.memberKeys:[b.memberKey];
+     const reqKeys=[...new Set(rawKeys.map(k=>str(k,150)).filter(Boolean))];
+     if(!reqKeys.length||reqKeys.some(k=>!ownedKeys.has(k)))fail(403,'forbidden');
+     const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+     const prefs=rawPrefs?JSON.parse(rawPrefs):{};
+     const pp=prefs.parentProfile||{};
+     const senderName=[pp.firstName,pp.lastName].filter(Boolean).join(' ').trim()||user.name;
+     const val=JSON.parse(row.value||'{}');
+     const paidEntries=val.paidEntries&&typeof val.paidEntries==='object'&&!Array.isArray(val.paidEntries)?val.paidEntries:{};
+     const claimedEntries=val.claimedEntries&&typeof val.claimedEntries==='object'&&!Array.isArray(val.claimedEntries)?val.claimedEntries:{};
+     const nowIso=new Date().toISOString(),batchId='clm-'+Date.now();
+     const kidsNames=[...new Set(reqKeys.map(k=>ownedKeys.get(k)).filter(Boolean))];
+     const totalText=str(b.totalText,40);
+     for(const mk of reqKeys){
+      if(action==='unclaim'){
+       delete claimedEntries[mk];
+      }else if(!paidEntries[mk]?.paid){
+       claimedEntries[mk]={status:'claimed',batchId,claimedAt:nowIso,claimedBy:senderName,claimedById:user.id,childName:ownedKeys.get(mk)||'',kidsLabel:kidsNames.join(', '),totalText};
+      }
+     }
+     val.claimedEntries=claimedEntries;
+     run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(val),pid);
+     broadcastToGroup(row.group_id,{kind:'payment-claimed',groupId:row.group_id,paymentId:pid,actorId:user.id,ts:Date.now()},user.id);
+     if(action==='claim'){
+      const staffUids=[a.g?.owner_id];
+      for(const ar of all("SELECT user_id,permissions FROM memberships WHERE group_id=? AND role='assistant'",row.group_id)){
+       try{if(JSON.parse(ar.permissions||'{}')?.managePayments)staffUids.push(ar.user_id)}catch{}
+      }
+      const notifyTargets=[...new Set(staffUids)].filter(uid=>uid&&uid!==user.id);
+      if(notifyTargets.length){
+       const gName=a.g?.name||'';
+       push.sendToUsers(notifyTargets,lang=>({title:'💳 '+pushText(lang,'payClaimed')+(gName?' · '+gName:''),body:`${kidsNames.join(', ')} (${senderName}) · ${val.title||''}${totalText?' · '+totalText:''}`,url:'/app/',tag:'payclm-'+pid+'-'+user.id})).catch(()=>{});
       }
      }
      const state=getWorkspaceState(db,user);
