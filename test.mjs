@@ -83,16 +83,82 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261209a'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261209b'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
  assert.ok(appJs.includes('msg-tab-top')&&appJs.includes('msg-tab-label'),'even message tabs markup present');
  assert.ok(appJs.includes("const serKey='ser:'+sk")&&appJs.includes('key:serKey'),'one-click series alert dismissal present');
+ assert.ok(appJs.includes('patchLiveMessagesDOM')&&appJs.includes('sendInstantChatMessage'),'in-place live chat DOM patching present');
+ const bridgeJs=await (await fetch(base+'/app/bridge.js')).text();
+ assert.ok(bridgeJs.includes("new EventSource('/api/stream')")&&bridgeJs.includes('sendInstantChatMessage'),'live SSE stream and instant message sender present');
  const appCss=await (await fetch(base+'/app/server.css')).text();
  assert.ok(appCss.includes('#accountUserName')&&appCss.includes('color: var(--theme-accent) !important')&&appCss.includes('select#pickerYear')&&appCss.includes('.msg-tab-label'),'theme-colored header name, widened year frame & msg-tab-label styles present');
  assert.ok(appCss.includes('themeSheetSlideUp')&&appCss.includes('scroll-snap-type: x mandatory')&&appCss.includes('#themeDialog::backdrop'),'swipeable bottom theme sheet CSS without blur present');
  const themesJs=await (await fetch(base+'/app/themes.js')).text();
  assert.ok(themesJs.includes('theme-bottom-sheet')&&themesJs.includes('themePrev')&&themesJs.includes('themeNext')&&themesJs.includes('stepTheme')&&themesJs.includes('dialog.show()'),'swipeable bottom theme picker JS present');
+
+ // Тест мгновенной доставки в группу по SSE всем участникам и отсутствия само-уведомлений/дублей у отправителя
+ const openSseCollector=async(cookie)=>{
+  const ac=new AbortController();
+  const resp=await fetch(base+'/api/stream',{headers:{cookie},signal:ac.signal});
+  assert.equal(resp.status,200);
+  const events=[];
+  const reader=resp.body.getReader();
+  const dec=new TextDecoder();
+  let buf='';
+  const pump=(async()=>{
+   try{
+    while(true){
+     const {done,value}=await reader.read();
+     if(done)break;
+     buf+=dec.decode(value,{stream:true});
+     let idx;
+     while((idx=buf.indexOf('\n\n'))>=0){
+      const chunk=buf.slice(0,idx);
+      buf=buf.slice(idx+2);
+      const dataLine=chunk.split('\n').find(l=>l.startsWith('data: '));
+      if(dataLine)events.push(JSON.parse(dataLine.slice(6)));
+     }
+    }
+   }catch{}
+  })();
+  return{events,close:()=>{ac.abort();return pump}};
+ };
+ const parentStream=await openSseCollector(parent);
+ const pupilStream=await openSseCollector(pupil);
+ const outsiderStream=await openSseCollector(second);
+ try{
+  const send1=await request('messages',{cookie:login.cookie,body:{id:'message-live-1',groupId:group,text:'Всем привет на репетиции!'}});
+  assert.equal(send1.status,201,'coach instant message created');
+  // Повторная отправка с тем же id не создаёт дубликат
+  const send1Dup=await request('messages',{cookie:login.cookie,body:{id:'message-live-1',groupId:group,text:'Всем привет на репетиции!'}});
+  assert.equal(send1Dup.status,200,'idempotent retry creates no duplicate');
+  assert.equal(send1Dup.json.data.messages.filter(m=>m.id==='message-live-1').length,1,'strictly 1 message in history');
+
+  for(let attempt=0;attempt<25&&(parentStream.events.length===0||pupilStream.events.length===0);attempt++){
+   await new Promise(r=>setTimeout(r,20));
+  }
+  assert.ok(parentStream.events.some(e=>e.msgId==='message-live-1'),'parent received instant SSE message event');
+  assert.ok(pupilStream.events.some(e=>e.msgId==='message-live-1'),'student received instant SSE message event');
+  assert.equal(outsiderStream.events.length,0,'outsider group received zero SSE events');
+
+  // Android SyncJob отправителя НЕ получает своё собственное сообщение как входящее уведомление, а получатели получают
+  const syncJobHeaders=(cookie)=>({cookie,'User-Agent':'OurStageNative/15 SyncJob'});
+  const coachSyncJob=await (await fetch(base+'/api/state',{headers:syncJobHeaders(login.cookie)})).json();
+  assert.equal(coachSyncJob.data.messages.some(m=>m.id==='message-live-1'),false,'coach SyncJob does NOT self-notify own message');
+  const parentSyncJob=await (await fetch(base+'/api/state',{headers:syncJobHeaders(parent)})).json();
+  assert.equal(parentSyncJob.data.messages.some(m=>m.id==='message-live-1'),true,'parent SyncJob DOES receive coach message');
+
+  // Теперь родитель отвечает в группу: коуч и ученик получают, а сам родитель в SyncJob — нет
+  const send2=await request('messages',{cookie:parent,body:{id:'message-live-2',groupId:group,text:'Спасибо, будем вовремя!'}});
+  assert.equal(send2.status,201,'parent reply created');
+  const parentSyncJobAfter=await (await fetch(base+'/api/state',{headers:syncJobHeaders(parent)})).json();
+  assert.equal(parentSyncJobAfter.data.messages.some(m=>m.id==='message-live-2'),false,'parent SyncJob does NOT self-notify own message');
+  const coachSyncJobAfter=await (await fetch(base+'/api/state',{headers:syncJobHeaders(login.cookie)})).json();
+  assert.equal(coachSyncJobAfter.data.messages.some(m=>m.id==='message-live-2'),true,'coach SyncJob DOES receive parent reply');
+ }finally{
+  await Promise.all([parentStream.close(),pupilStream.close(),outsiderStream.close()]);
+ }
 
  const dismissRes=await request('reminder-settings',{cookie:parent,method:'PUT',body:{dismissKey:`ser:${group}:series-rec-1`}});
  assert.equal(dismissRes.status,200);

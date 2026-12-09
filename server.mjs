@@ -139,6 +139,24 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  function eventFields(b){const title=str(b.title),type=str(b.type,100),date=str(b.date,10),start=str(b.start,5),end=str(b.end,5),isStd=['lesson','performance','reminder','other'].includes(type),customType=b.customType===true&&!isStd&&type.length>0;if(!title||(!isStd&&!customType)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||!/^([01]\d|2[0-3]):[0-5]\d$/.test(start)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(end)||end<=start)fail(400,'invalid_event');return{title,type,customType,date,start,end}}
  function isSecureReq(req){return req.headers['x-forwarded-proto']==='https'||Boolean(publicOrigin&&(req.headers.origin===publicOrigin||req.headers.host===new URL(publicOrigin).host))}
  function session(req,res,user,days=30){const raw=token(),seconds=86400*days;run('DELETE FROM sessions WHERE expires<?',Date.now());run('INSERT INTO sessions VALUES(?,?,?)',digest(raw),user.id,Date.now()+seconds*1000);void cloudSync.flush();const secure=isSecureReq(req);response(res,200,{user},{'Set-Cookie':`ourstage=${raw}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure?'; Secure':''}`})}
+ const sseClients=new Set();
+ const ssePingTimer=setInterval(()=>{for(const c of sseClients){try{c.res.write(': ping\n\n')}catch{sseClients.delete(c)}}},20000);
+ if(typeof ssePingTimer.unref==='function')ssePingTimer.unref();
+ function broadcastToUsers(userIds,payload,excludeUserId=''){
+  if(!sseClients.size)return;
+  const targets=new Set((userIds||[]).filter(uid=>uid&&uid!==excludeUserId));
+  if(!targets.size)return;
+  const frame=`event: sync\ndata: ${JSON.stringify(payload)}\n\n`;
+  for(const c of sseClients){
+   if(targets.has(c.userId)){
+    try{c.res.write(frame)}catch{sseClients.delete(c)}
+   }
+  }
+ }
+ function broadcastToGroup(groupId,payload,excludeUserId=''){
+  if(!groupId||!sseClients.size)return;
+  broadcastToUsers(push.getGroupMemberUserIds(groupId),payload,excludeUserId);
+ }
  const server=http.createServer(async(req,res)=>{
   res.on('finish',()=>{if(res.statusCode<400&&req.method!=='GET'&&req.method!=='HEAD')void cloudSync.flush()});
   try{
@@ -325,10 +343,29 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     run('DELETE FROM sessions WHERE user_id=?',row.id);
     return session(req,res,{id:row.id,email:row.email,name:row.name},30);
    }
-   if(route==='/api/logout'&&req.method==='POST'){const raw=(req.headers.cookie||'').match(/(?:^|;\s*)ourstage=([^;]+)/)?.[1];if(raw)run('DELETE FROM sessions WHERE hash=?',digest(raw));return response(res,200,{ok:true},{'Set-Cookie':'ourstage=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'})}
+   if(route==='/api/logout'&&req.method==='POST'){
+    const b=req.headers['content-type']?.startsWith('application/json')?await body(req).catch(()=>({})):{};
+    const ep=str(b?.pushEndpoint,600);
+    if(ep)try{run('DELETE FROM push_subscriptions WHERE endpoint=?',ep)}catch{}
+    const raw=(req.headers.cookie||'').match(/(?:^|;\s*)ourstage=([^;]+)/)?.[1];
+    if(raw)run('DELETE FROM sessions WHERE hash=?',digest(raw));
+    return response(res,200,{ok:true},{'Set-Cookie':'ourstage=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'});
+   }
    if(route.startsWith('/api/')){
     const user=needUser(req);
     requireCoachPaid(user);
+    if(route==='/api/stream'&&req.method==='GET'){
+     try{req.socket?.setTimeout?.(0);req.socket?.setNoDelay?.(true);req.socket?.setKeepAlive?.(true)}catch{}
+     res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no'});
+     res.write(`retry: 2500\n: connected ${Date.now()}\n\n`);
+     const client={res,userId:user.id};
+     sseClients.add(client);
+     const cleanup=()=>{sseClients.delete(client)};
+     req.on('close',cleanup);
+     res.on('close',cleanup);
+     res.on('error',cleanup);
+     return;
+    }
     if(route==='/api/webauthn/status'&&req.method==='GET')return response(res,200,webauthn.status(req,publicOrigin,user));
     if(route==='/api/webauthn/register/options'&&req.method==='POST')return response(res,200,webauthn.registerOptions(req,publicOrigin,user));
     if(route==='/api/webauthn/register/verify'&&req.method==='POST')return response(res,200,webauthn.registerVerify(req,publicOrigin,user,await body(req)));
@@ -346,7 +383,52 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      const coachSubscription=user.base_role==='coach'?evaluateCoachSubscription(db,user):null;
+     const ua=String(req.headers['user-agent']||'');
+     if(ua.includes('SyncJob')&&state?.data){
+      const myId=user.id,myName=user.name;
+      const notMine=item=>item?.authorId?item.authorId!==myId:(item?.author&&myName?item.author!==myName:true);
+      const filteredData={...state.data,messages:(state.data.messages||[]).filter(notMine),notices:(state.data.notices||[]).filter(notMine)};
+      return response(res,200,{...state,data:filteredData,appearance,coachSubscription});
+     }
      return response(res,200,{...state,appearance,coachSubscription});
+    }
+    if(route==='/api/messages'&&req.method==='POST'){
+     const b=await body(req,32768);
+     const gid=str(b?.groupId,150),msgText=str(b?.text,4000);
+     if(!gid||!msgText)fail(400,'invalid');
+     const rawId=str(b?.id,150);
+     const msgId=/^[a-zA-Z0-9_-]{4,150}$/.test(rawId)?rawId:('message-'+id());
+     const a=groupAccess(user,gid);
+     let rawPol={};try{rawPol=JSON.parse(a.g?.chat_policy||'{}')||{}}catch{}
+     const caps=effectiveChatCaps(normalizeChatPolicy(rawPol),a.role,user.id);
+     if(!caps.chat)fail(403,'forbidden');
+     const existing=get('SELECT id,group_id,kind FROM annotations WHERE id=?',msgId);
+     if(existing&&(existing.group_id!==gid||existing.kind!=='message'))fail(409,'conflict');
+     const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
+     let createdNew=false;
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      if(!existing){
+       const val={title:'',text:msgText,author:user.name,from:user.name,createdAt:nowIso,date:nowIso};
+       run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',msgId,gid,user.id,JSON.stringify(val));
+       createdNew=true;
+      }
+      const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+      const prefs=rawPrefs?JSON.parse(rawPrefs):{};
+      const readMap=prefs.chatReadAt&&typeof prefs.chatReadAt==='object'&&!Array.isArray(prefs.chatReadAt)?prefs.chatReadAt:{};
+      readMap[gid]=Math.max(Number(readMap[gid]||0),nowMs);
+      prefs.chatReadAt=readMap;
+      run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
+      db.exec('COMMIT');
+     }catch(err){db.exec('ROLLBACK');throw err}
+     if(createdNew){
+      broadcastToGroup(gid,{kind:'message',groupId:gid,msgId,actorId:user.id,ts:nowMs});
+      const gName=a.g?.name||'';
+      push.notifyGroup(gid,user.id,lang=>({title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${msgText}`,url:'/app/',tag:'msg-'+msgId})).catch(()=>{});
+     }
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,createdNew?201:200,{...state,appearance,messageId:msgId});
     }
     if(route==='/api/appearance'&&req.method==='PUT'){
      const appearance=(await body(req))?.theme;
@@ -415,6 +497,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      let det={};try{det=JSON.parse(ev.details||'{}')||{}}catch{}
      const nextDet={...det,cancelled,cancelledAt:cancelled?nowIso:'',cancelledBy:cancelled?user.name:'',cancelReason:reason,updatedAt:nowIso,updatedByName:user.name,updatedById:user.id,isUpdated:true};
      run('UPDATE events SET details=? WHERE id=?',JSON.stringify(nextDet),ev.id);
+     broadcastToGroup(ev.group_id,{kind:'event-cancel',groupId:ev.group_id,actorId:user.id,ts:Date.now()});
      const gName=a.g?.name||'';
      push.notifyGroup(ev.group_id,user.id,lang=>({
       title:(cancelled?'✕ '+pushText(lang,'cancelledEvent'):'↩ '+pushText(lang,'restoredEvent'))+(gName?' · '+gName:''),
@@ -439,6 +522,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       else if(op.entity==='message')prevMsg.set(idVal,Boolean(get("SELECT 1 FROM annotations WHERE id=? AND kind='message'",idVal)));
      }
      const nextState=saveWorkspaceState(db,user,reqBody,groupAccess);
+     const touchedGroups=new Set(ops.map(op=>str(op?.value?.group||op?.value?.groupId,150)).filter(Boolean));
+     for(const tGid of touchedGroups)broadcastToGroup(tGid,{kind:'state',groupId:tGid,actorId:user.id,ts:Date.now()});
      const resolveMemberUsers=(groupId,memberKey)=>{
       const uids=[];
       if(memberKey.startsWith('child-')){
@@ -608,6 +693,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       }
       const targets=[...new Set(uids)].filter(uid=>uid&&uid!==user.id);
       if(targets.length){
+       broadcastToUsers(targets,{kind:'payment-paid',groupId:row.group_id,actorId:user.id,ts:Date.now()});
        const gName=get('SELECT name FROM groups WHERE id=?',row.group_id)?.name||'';
        push.sendToUsers(targets,lang=>({title:'✓ '+pushText(lang,'paidConfirmed')+(gName?' · '+gName:''),body:val.title||'',url:'/app/',tag:'paid-'+pid+'-'+memberKey})).catch(()=>{});
       }
@@ -823,6 +909,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       finalPolicy={roles:{assistant:existing.roles.assistant,parent:incoming.roles.parent,student:incoming.roles.student},users:mergedUsers};
      }
      run('UPDATE groups SET chat_policy=? WHERE id=?',JSON.stringify(finalPolicy),gid);
+     broadcastToGroup(gid,{kind:'chat-policy',groupId:gid,actorId:user.id,ts:Date.now()});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{...state,appearance});
@@ -860,14 +947,16 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const nowMs=Date.now();
      try{
       run('INSERT INTO group_media(id,group_id,author_id,author_name,kind,title,note,filename,mime,size,storage_name,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',mid,gid,user.id,user.name,resolved.kind,title,note,safeFilename,resolved.mime,buf.length,storageName,nowMs);
+      let msgId='';
       if(notifyChat){
-       const msgId='message-'+id();
+       msgId='message-'+id();
        const msgVal={title:'',text:title+(note?' — '+note:''),mediaId:mid,author:user.name,from:user.name,createdAt:new Date(nowMs).toISOString(),date:new Date(nowMs).toISOString()};
        run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',msgId,gid,user.id,JSON.stringify(msgVal));
        const gName=a.g?.name||'';
        const pushPrefix=resolved.kind==='voice'?'🎤 ':'🎵 ';
        push.notifyGroup(gid,user.id,lang=>({title:pushPrefix+pushText(lang,'newMedia')+(gName?' · '+gName:''),body:title,url:'/app/',tag:'med-'+mid})).catch(()=>{});
       }
+      broadcastToGroup(gid,{kind:'media',groupId:gid,mediaId:mid,msgId,actorId:user.id,ts:nowMs});
      }catch(err){
       try{unlinkSync(path.join(mediaDir,storageName))}catch{}
       throw err;
@@ -934,6 +1023,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       run('DELETE FROM group_media WHERE id=?',mid);
       try{unlinkSync(path.join(mediaDir,path.basename(row.storage_name)))}catch{}
       void cloudSync.deleteMedia(row.storage_name);
+      broadcastToGroup(row.group_id,{kind:'media-delete',groupId:row.group_id,mediaId:mid,actorId:user.id,ts:Date.now()});
       const state=getWorkspaceState(db,user);
       const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
       return response(res,200,{...state,appearance});
@@ -972,7 +1062,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
   }catch(error){if(!res.headersSent)response(res,error.status||500,{error:error.status?error.message:'server_error',...(error.extra||{})});else res.end()}
  });
  server.requestTimeout=120000;server.headersTimeout=15000;
- return{db,server,push,cloudSync,setPublicOrigin(value){const u=new URL(value);if(u.protocol!=='https:'||u.pathname!=='/'||u.username||u.password||u.search||u.hash)throw Error('Invalid public origin');publicOrigin=u.origin},start:async()=>{await cloudSync.bootstrap();return new Promise(resolve=>server.listen(port,host,()=>{push.startScheduler();resolve(server.address())}))},close:async()=>{clearInterval(syncTimer);push.stopScheduler();await cloudSync.flush();return new Promise(resolve=>server.close(()=>{db.close();resolve()}))}};
+ return{db,server,push,cloudSync,setPublicOrigin(value){const u=new URL(value);if(u.protocol!=='https:'||u.pathname!=='/'||u.username||u.password||u.search||u.hash)throw Error('Invalid public origin');publicOrigin=u.origin},start:async()=>{await cloudSync.bootstrap();return new Promise(resolve=>server.listen(port,host,()=>{push.startScheduler();resolve(server.address())}))},close:async()=>{clearInterval(syncTimer);clearInterval(ssePingTimer);for(const c of sseClients){try{c.res.end()}catch{}}sseClients.clear();push.stopScheduler();await cloudSync.flush();return new Promise(resolve=>server.close(()=>{db.close();resolve()}))}};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
  ensureAssetsUnpacked();
