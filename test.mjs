@@ -83,7 +83,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261210h'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261210i'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -92,13 +92,13 @@ try{
  assert.ok(appJs.includes('patchLiveMessagesDOM')&&appJs.includes('sendInstantChatMessage'),'in-place live chat DOM patching present');
  assert.ok(appJs.includes('mobileRailToggle')&&appJs.includes('toggleMobileRail'),'mobile left rail expand/collapse toggle present');
  assert.ok(appJs.includes('renderPayPalSettingsCard')&&appJs.includes('payTimestamp')&&appJs.includes('buildPayPalCheckoutUrl')&&appJs.includes('rejectAdminPayClaim')&&appJs.includes('approveAdminPayClaim'),'PayPal settings, timestamp & multi-child payment flow JS present');
- assert.ok(appJs.includes('occupiedChildColorsMap')&&appJs.includes('renderEventAbsenceBox')&&!appJs.includes('${renderCoachAbsencesSummary(e)}')&&appJs.includes('groupReportedAbsencesOnDate')&&appJs.includes('attendanceSortedGroups')&&appJs.includes('staffPaymentGroupsSummary')&&appJs.includes('openPaymentsGroup')&&appJs.includes('closePaymentsGroup')&&appJs.includes('is-fullscreen-chat')&&appJs.includes('openChatRoomModal')&&appJs.includes('renderGroupSubChatsPane')&&appJs.includes('openChatRoom')&&appJs.includes('closeChatRoom')&&appJs.includes('toggleChatAttachMenu')&&appJs.includes('onChatCameraClick')&&appJs.includes('wa-camera-btn')&&appJs.includes('requestFilesPermission')&&appJs.includes('requestCameraPermission')&&appJs.includes('requestMicPermission')&&appJs.includes('onVoiceBtnPointerDown')&&appJs.includes('onGlobalVoicePointerMove')&&appJs.includes('eraseVoiceRecording')&&appJs.includes('startLiveWaveformLoop')&&appJs.includes('wa-rec-wave')&&appJs.includes('wa-lock-track')&&appJs.includes('wa-attach-sheet')&&appJs.includes('showPhonePermissionDialog')&&appJs.includes("sensitivity:'base',numeric:true")&&appJs.includes('att-back-arrow-btn')&&!appJs.includes('att-date-pills')&&appJs.includes('currentMonthYearLabel')&&appJs.includes('stat-month-badge')&&appJs.includes('<textarea id=')&&appJs.includes('att-abs-reason-block')&&appJs.includes("startCopyApp('absSentNote')")&&!appJs.includes('absSentToast'),'admin multi-chats, camera next to paperclip, 3 independent permissions, hold/slide-left/slide-up voice recording with live waveform, emoji tray below & two-step directories JS present');
+ assert.ok(appJs.includes('occupiedChildColorsMap')&&appJs.includes('renderEventAbsenceBox')&&!appJs.includes('${renderCoachAbsencesSummary(e)}')&&appJs.includes('groupReportedAbsencesOnDate')&&appJs.includes('attendanceSortedGroups')&&appJs.includes('staffPaymentGroupsSummary')&&appJs.includes('openPaymentsGroup')&&appJs.includes('closePaymentsGroup')&&appJs.includes('is-fullscreen-chat')&&appJs.includes('SVG_TAB_ONE_PLUS')&&appJs.includes('SVG_TAB_TWO_PLUS')&&appJs.includes('SVG_TAB_MUSIC')&&appJs.includes('SVG_TAB_CLIP')&&appJs.includes('SVG_TAB_FOLDER')&&appJs.includes('is-icon-tabs-v1')&&appJs.includes('openDirectPersonModal')&&appJs.includes('openGroupNoticeForm')&&appJs.includes('media-origin-pill')&&appJs.includes('notice-aud-badge')&&appJs.includes('openChatRoomModal')&&appJs.includes('renderGroupSubChatsPane')&&appJs.includes('openChatRoom')&&appJs.includes('closeChatRoom')&&appJs.includes('toggleChatAttachMenu')&&appJs.includes('onChatCameraClick')&&appJs.includes('wa-camera-btn')&&appJs.includes('requestFilesPermission')&&appJs.includes('requestCameraPermission')&&appJs.includes('requestMicPermission')&&appJs.includes('onVoiceBtnPointerDown')&&appJs.includes('onGlobalVoicePointerMove')&&appJs.includes('eraseVoiceRecording')&&appJs.includes('startLiveWaveformLoop')&&appJs.includes('wa-rec-wave')&&appJs.includes('wa-lock-track')&&appJs.includes('wa-attach-sheet')&&appJs.includes('showPhonePermissionDialog')&&appJs.includes("sensitivity:'base',numeric:true")&&appJs.includes('att-back-arrow-btn')&&!appJs.includes('att-date-pills')&&appJs.includes('currentMonthYearLabel')&&appJs.includes('stat-month-badge')&&appJs.includes('<textarea id=')&&appJs.includes('att-abs-reason-block')&&appJs.includes("startCopyApp('absSentNote')")&&!appJs.includes('absSentToast'),'Variant 1 icon tabs, 1-on-1 DM picker, unified media vault with chat origin, targeted notices, voice waveform & permissions JS present');
  const bridgeJs=await (await fetch(base+'/app/bridge.js')).text();
- assert.ok(bridgeJs.includes("new EventSource('/api/stream')")&&bridgeJs.includes('sendInstantChatMessage')&&bridgeJs.includes('saveGroupPayPalUrl')&&bridgeJs.includes('claimPaymentSent')&&bridgeJs.includes('serverInviteQuickShare')&&bridgeJs.includes('saveEventAbsence'),'live SSE stream, instant message sender, PayPal bridge, quick invite share & event absence bridge present');
+ assert.ok(bridgeJs.includes("new EventSource('/api/stream')")&&bridgeJs.includes('sendInstantChatMessage')&&bridgeJs.includes('saveGroupPayPalUrl')&&bridgeJs.includes('claimPaymentSent')&&bridgeJs.includes('serverInviteQuickShare')&&bridgeJs.includes('saveEventAbsence')&&bridgeJs.includes('createGroupNoticeTargeted')&&bridgeJs.includes('deleteGroupNoticeTargeted')&&bridgeJs.includes('addSpecs'),'live SSE stream, instant message sender, PayPal bridge, quick invite share, event absence & targeted notices bridge present');
  const appCss=await (await fetch(base+'/app/server.css')).text();
  assert.ok(appCss.includes('#accountUserName')&&appCss.includes('color: var(--theme-accent) !important')&&appCss.includes('select#pickerYear')&&appCss.includes('.msg-tab-label'),'theme-colored header name, widened year frame & msg-tab-label styles present');
  assert.ok(appCss.includes('themeSheetSlideUp')&&appCss.includes('scroll-snap-type: x mandatory')&&appCss.includes('#themeDialog::backdrop'),'swipeable bottom theme sheet CSS without blur present');
- assert.ok(appCss.includes('body > aside.is-rail-expanded')&&appCss.includes('#mobileRailToggle')&&appCss.includes('.settings-pp-form')&&appCss.includes('.pay-reject-btn')&&appCss.includes('.msg-chat-scroll .msg-bubble.mine')&&appCss.includes('align-self: flex-end !important')&&appCss.includes('align-self: flex-start !important')&&appCss.includes('.subchat-row'),'mobile-only left rail, right/left chat bubble alignment, subchats & PayPal verification CSS present');
+ assert.ok(appCss.includes('body > aside.is-rail-expanded')&&appCss.includes('#mobileRailToggle')&&appCss.includes('.settings-pp-form')&&appCss.includes('.pay-reject-btn')&&appCss.includes('.msg-chat-scroll .msg-bubble.mine')&&appCss.includes('align-self: flex-end !important')&&appCss.includes('align-self: flex-start !important')&&appCss.includes('.subchat-row')&&appCss.includes('.msg-tabs.is-icon-tabs-v1')&&appCss.includes('.msg-top-person-btn')&&appCss.includes('.msg-vault-trio')&&appCss.includes('.media-origin-pill')&&appCss.includes('.notice-aud-badge'),'Variant 1 icon tabs, media origin pill, notice audience badge, right/left chat bubble alignment & subchats CSS present');
  const themesJs=await (await fetch(base+'/app/themes.js')).text();
  assert.ok(themesJs.includes('theme-bottom-sheet')&&themesJs.includes('themePrev')&&themesJs.includes('themeNext')&&themesJs.includes('stepTheme')&&themesJs.includes('dialog.show()'),'swipeable bottom theme picker JS present');
 
@@ -287,7 +287,7 @@ try{
   await Promise.all([coachAbsStream.close(),adminAbsStream.close()]);
  }
 
- // Тест отдельных под-чатов внутри группы (чистый лист -> создание чатов строго Администратором -> изоляция групп и участников):
+ // Тест отдельных под-чатов, личных диалогов 1-на-1, матрицы ролей (дети не видят родителей), источника файлов в медиатеке и адресных объявлений:
  const adminInitChats=(await request('state',{cookie:login.cookie})).json.data;
  assert.equal(adminInitChats.groupChats.filter(c=>c.group===group).length,0,'clean slate: 0 sub-chats initially');
  const groupCands=adminInitChats.groupChatCandidates[group]||[];
@@ -297,12 +297,41 @@ try{
   assert.equal(groupCands.some(gc=>gc.spec===oc.spec),false,'zero cross-group candidate leakage');
  }
 
- for(const nonAdminCookie of [parent,assistant,pupil,joinedChild.cookie,second]){
-  assert.equal((await request(`groups/${group}/chats`,{cookie:nonAdminCookie,body:{title:'Взлом',memberSpecs:[]}})).status,403,'only group administrator can create chats');
- }
+ // Чужой администратор другой группы не имеет доступа к созданию чатов в нашей группе
+ assert.equal((await request(`groups/${group}/chats`,{cookie:second,body:{title:'Взлом',memberSpecs:[]}})).status,403,'outsider forbidden from creating chats in group');
+
+ // Матрица приватности кандидатов: ребёнок и участник НЕ видят родителей в списке выбора (только детей/участников и коучей/админа), а родитель НЕ видит чужих маленьких детей
+ const childCands=(await request('state',{cookie:joinedChild.cookie})).json.data.groupChatCandidates[group]||[];
+ assert.equal(childCands.some(c=>c.category==='parent'),false,'child account sees ZERO parents in candidate list');
+ assert.ok(childCands.some(c=>c.category==='child')&&childCands.some(c=>c.category==='assistant'),'child sees peer kids & coaches/admin');
+ const pupilCands=(await request('state',{cookie:pupil})).json.data.groupChatCandidates[group]||[];
+ assert.equal(pupilCands.some(c=>c.category==='parent'),false,'participant sees ZERO parents in candidate list');
+ const parentCands=(await request('state',{cookie:parent})).json.data.groupChatCandidates[group]||[];
+ assert.equal(parentCands.some(c=>c.category==='child'),false,'parent sees ZERO children in candidate list');
+ assert.ok(parentCands.some(c=>c.category==='assistant'),'parent sees coaches & administrator');
 
  const kidSpecs=groupCands.filter(c=>c.category==='child').map(c=>c.spec);
  const parentSpecs=groupCands.filter(c=>c.category==='parent').map(c=>c.spec);
+ const coachSpecs=childCands.filter(c=>c.category==='assistant').map(c=>c.spec);
+
+ // Попытка ребёнка написать напрямую родителю блокируется на сервере (403)
+ assert.equal((await request(`groups/${group}/chats`,{cookie:joinedChild.cookie,body:{isDirect:true,autoTitle:true,memberSpecs:[parentSpecs[0]]}})).status,403,'child blocked from starting direct chat with parent');
+
+ // Ребёнок создаёт личный диалог 1-на-1 с участником (pupil), повторное нажатие открывает тот же диалог без дублей (200), а кнопка «+ Добавить» добавляет коуча, но запрещает добавить родителя
+ const pupilSpec=childCands.find(c=>c.category==='child'&&c.spec.startsWith('user:'))?.spec;
+ assert.ok(pupilSpec,'child sees standalone participant spec');
+ const dmRes1=await request(`groups/${group}/chats`,{cookie:joinedChild.cookie,body:{isDirect:true,autoTitle:true,memberSpecs:[pupilSpec]}});
+ assert.equal(dmRes1.status,201,'child started 1-on-1 direct dialogue with peer');
+ const dmChatId=dmRes1.json.chatId;
+ const dmResDup=await request(`groups/${group}/chats`,{cookie:joinedChild.cookie,body:{isDirect:true,autoTitle:true,memberSpecs:[pupilSpec]}});
+ assert.equal(dmResDup.status,200,'repeat 1-on-1 pick reuses existing dialogue');
+ assert.equal(dmResDup.json.chatId,dmChatId,'same 1-on-1 chatId returned');
+ assert.equal((await request('state',{cookie:parent})).json.data.groupChats.some(c=>c.id===dmChatId),false,'parent does NOT see private peer 1-on-1 dialogue');
+ assert.equal((await request(`groups/${group}/chats/${dmChatId}`,{cookie:joinedChild.cookie,method:'PUT',body:{addSpecs:[parentSpecs[0]]}})).status,403,'child blocked from adding parent to existing dialogue');
+ const addCoachToDm=await request(`groups/${group}/chats/${dmChatId}`,{cookie:joinedChild.cookie,method:'PUT',body:{addSpecs:[coachSpecs[0]]}});
+ assert.equal(addCoachToDm.status,200,'child added coach into existing dialogue via + Add button');
+ await request(`groups/${group}/chats/${dmChatId}`,{cookie:joinedChild.cookie,method:'DELETE',body:{}});
+
  const createKidsChat=await request(`groups/${group}/chats`,{cookie:login.cookie,body:{title:'Только дети',memberSpecs:[...kidSpecs,'user:forged-other-group-user','child:forged-other-child']}});
  assert.equal(createKidsChat.status,201,'admin created kids-only chat');
  const kidsChatId=createKidsChat.json.chatId;
@@ -328,6 +357,34 @@ try{
  assert.equal((await request('state',{cookie:joinedChild.cookie})).json.data.messages.some(m=>m.id==='msg-kids-subchat-1'),true,'child receives kids-chat message');
  assert.equal((await request('state',{cookie:parent})).json.data.messages.some(m=>m.id==='msg-kids-subchat-1'),false,'parent does NOT receive kids-chat message');
 
+ // Единая вкладка файлов (♪ 📎 📁): файл из детского чата хранит chatId + chatTitle («Только дети») и НЕ виден родителям (ни в списке, ни по прямому URL)
+ const fakePdf=Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n');
+ const upKidsFile=await fetch(`${base}/api/groups/${group}/media`,{
+  method:'POST',
+  headers:{
+   cookie:login.cookie,
+   'X-Our-Stage':'1',
+   'Content-Type':'application/pdf',
+   'X-Media-Mime':'application/pdf',
+   'X-Media-Kind':'doc',
+   'X-Media-Filename':encodeURIComponent('raspisanie.pdf'),
+   'X-Media-Title':encodeURIComponent('Расписание детей'),
+   'X-Media-Chat':encodeURIComponent(kidsChatId),
+   'X-Media-Notify':'1'
+  },
+  body:fakePdf
+ });
+ assert.equal(upKidsFile.status,201,'uploaded PDF into kids-only chat');
+ const upKidsJson=await upKidsFile.json();
+ const kidsMediaId=upKidsJson.mediaId;
+ const childMediaHit=(await request('state',{cookie:joinedChild.cookie})).json.data.groupMedia.find(m=>m.id===kidsMediaId);
+ assert.ok(childMediaHit,'child sees file uploaded in kids chat');
+ assert.equal(childMediaHit.chatId,kidsChatId,'media item exposes origin chatId');
+ assert.equal(childMediaHit.chatTitle,'Только дети','media item exposes origin chatTitle');
+ assert.equal((await request('state',{cookie:parent})).json.data.groupMedia.some(m=>m.id===kidsMediaId),false,'parent does NOT see file uploaded in kids-only chat');
+ assert.equal((await fetch(`${base}/api/media/${kidsMediaId}`,{headers:{cookie:parent}})).status,403,'direct media download blocked for non-member of private chat');
+ assert.equal((await fetch(`${base}/api/media/${kidsMediaId}`,{headers:{cookie:joinedChild.cookie}})).status,200,'direct media download allowed for member of chat');
+
  const updParentsChat=await request(`groups/${group}/chats/${parentsChatId}`,{cookie:login.cookie,method:'PUT',body:{title:'Родительский комитет',memberSpecs:parentSpecs}});
  assert.equal(updParentsChat.status,200,'admin renamed parents chat');
  assert.equal((await request('state',{cookie:parent})).json.data.groupChats[0].title,'Родительский комитет');
@@ -336,6 +393,30 @@ try{
  assert.equal(delKidsChat.status,200,'admin deleted chat room');
  assert.equal((await request('state',{cookie:joinedChild.cookie})).json.data.groupChats.length,0,'deleted chat vanished for child');
  assert.equal((await request('state',{cookie:joinedChild.cookie})).json.data.messages.some(m=>m.id==='msg-kids-subchat-1'),false,'deleted chat messages cleaned up');
+
+ // Адресные объявления («Детям», «Родителям», «Участникам», «Коучам», «Всем»): каждый видит строго свои объявления
+ assert.equal((await request(`groups/${group}/notices`,{cookie:parent,body:{title:'Взлом',text:'От родителя',audiences:['all']}})).status,403,'parent cannot post group announcement');
+ assert.equal((await request(`groups/${group}/notices`,{cookie:pupil,body:{title:'Взлом',text:'От ученика',audiences:['all']}})).status,403,'student cannot post group announcement');
+
+ const nKids=await request(`groups/${group}/notices`,{cookie:login.cookie,body:{title:'Форма для детей',text:'Белые футболки',audiences:['kids']}});
+ assert.equal(nKids.status,201,'admin posted kids-only notice');
+ const nParents=await request(`groups/${group}/notices`,{cookie:assistant,body:{title:'Собрание родителей',text:'В пятницу в 19:00',audiences:['parents']}});
+ assert.equal(nParents.status,201,'coach posted parents-only notice');
+ const nParticipants=await request(`groups/${group}/notices`,{cookie:login.cookie,body:{title:'Сбор старшей группы',text:'Зал №2',audiences:['participants']}});
+ assert.equal(nParticipants.status,201,'admin posted participants-only notice');
+
+ const childNotices=(await request('state',{cookie:joinedChild.cookie})).json.data.notices.map(n=>n.id);
+ assert.ok(childNotices.includes(nKids.json.noticeId)&&!childNotices.includes(nParents.json.noticeId)&&!childNotices.includes(nParticipants.json.noticeId),'child sees ONLY kids announcement');
+ const parentNotices=(await request('state',{cookie:parent})).json.data.notices.map(n=>n.id);
+ assert.ok(parentNotices.includes(nParents.json.noticeId)&&!parentNotices.includes(nKids.json.noticeId)&&!parentNotices.includes(nParticipants.json.noticeId),'parent sees ONLY parents announcement');
+ const pupilNotices=(await request('state',{cookie:pupil})).json.data.notices.map(n=>n.id);
+ assert.ok(pupilNotices.includes(nParticipants.json.noticeId)&&!pupilNotices.includes(nKids.json.noticeId)&&!pupilNotices.includes(nParents.json.noticeId),'participant sees ONLY participants announcement');
+ const adminNotices=(await request('state',{cookie:login.cookie})).json.data.notices.map(n=>n.id);
+ assert.ok(adminNotices.includes(nKids.json.noticeId)&&adminNotices.includes(nParents.json.noticeId)&&adminNotices.includes(nParticipants.json.noticeId),'admin sees all group announcements');
+
+ assert.equal((await request(`groups/${group}/notices/${nKids.json.noticeId}`,{cookie:assistant,method:'DELETE',body:{}})).status,403,'coach cannot delete admin notice');
+ assert.equal((await request(`groups/${group}/notices/${nParents.json.noticeId}`,{cookie:assistant,method:'DELETE',body:{}})).status,200,'coach can delete own notice');
+ assert.equal((await request(`groups/${group}/notices/${nKids.json.noticeId}`,{cookie:login.cookie,method:'DELETE',body:{}})).status,200,'admin deleted kids notice');
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');

@@ -6,7 +6,7 @@ import {createReadStream,existsSync,mkdirSync,readFileSync,statSync,unlinkSync,w
 import {gzipSync} from 'node:zlib';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds} from './workspace-state.mjs';
+import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,normalizeNoticeAudiences,resolveNoticeTargetUserIds} from './workspace-state.mjs';
 import {initPush,createPushService,pushText} from './web-push.mjs';
 import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
@@ -433,7 +433,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(createdNew){
       const gName=a.g?.name||'';
       if(chatId&&roomVal){
-       const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs);
+       const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
        broadcastToUsers(targetUids,{kind:'message',groupId:gid,chatId,msgId,actorId:user.id,ts:nowMs});
        const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
        if(pushTargets.length){
@@ -1116,16 +1116,43 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     const groupChatsCreateMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/chats$/);
     if(groupChatsCreateMatch&&req.method==='POST'){
      const gid=groupChatsCreateMatch[1],a=groupAccess(user,gid);
-     if(a.role!=='coach')fail(403,'forbidden');
      const b=await body(req,32768);
-     const title=str(b?.title,100);
-     if(!title)fail(400,'invalid');
-     const memberSpecs=sanitizeChatMemberSpecs(db,gid,a.g?.owner_id,b?.memberSpecs);
+     const isDirect=b?.isDirect===true;
+     const autoTitle=b?.autoTitle===true||isDirect;
+     const rawTitle=str(b?.title,100);
+     if(!rawTitle&&!autoTitle)fail(400,'invalid');
+     const mySpecs=viewerOwnChatSpecs(db,gid,user);
+     const myPrimarySpec=mySpecs[0]||('user:'+user.id);
+     const cleanedChosen=sanitizeChatMemberSpecs(db,gid,a.g?.owner_id,b?.memberSpecs,{actorRole:a.role,includeOwner:a.role!=='coach'||isDirect});
+     if((isDirect||a.role!=='coach')&&Array.isArray(b?.memberSpecs)&&b.memberSpecs.length>0&&cleanedChosen.filter(s=>!mySpecs.includes(s)).length===0){
+      fail(403,'forbidden');
+     }
+     let memberSpecs=cleanedChosen;
+     if(isDirect||a.role!=='coach'){
+      if(!memberSpecs.includes(myPrimarySpec))memberSpecs=[myPrimarySpec,...memberSpecs];
+     }
+     if(isDirect){
+      const peers=memberSpecs.filter(s=>!mySpecs.includes(s));
+      if(peers.length!==1)fail(400,'invalid');
+      const pairSet=new Set([myPrimarySpec,peers[0]]);
+      for(const rRow of all("SELECT id,value FROM annotations WHERE group_id=? AND kind='chatroom'",gid)){
+       let rv={};try{rv=JSON.parse(rRow.value||'{}')||{}}catch{}
+       if(!rv.isDirect)continue;
+       const cRow=rv.createdBy?get('SELECT id,email FROM users WHERE id=?',rv.createdBy):null;
+       const cSpecs=cRow?viewerOwnChatSpecs(db,gid,cRow):[];
+       const rSpecs=new Set([...(Array.isArray(rv.memberSpecs)?rv.memberSpecs:[]),...cSpecs]);
+       if(rSpecs.size===pairSet.size&&[...pairSet].every(x=>rSpecs.has(x))){
+        const state=getWorkspaceState(db,user);
+        const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+        return response(res,200,{...state,appearance,chatId:rRow.id});
+       }
+      }
+     }
      const chatId='chat-'+id();
      const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
-     const val={title,memberSpecs,createdAt:nowIso,updatedAt:nowIso};
+     const val={title:rawTitle||'Диалог',memberSpecs,isDirect,autoTitle,createdBy:user.id,createdAt:nowIso,updatedAt:nowIso};
      run('INSERT INTO annotations VALUES(?,?,?,?,?)','chatroom',chatId,gid,user.id,JSON.stringify(val));
-     const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,memberSpecs);
+     const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,memberSpecs,val);
      broadcastToUsers(targetUids,{kind:'chatroom',groupId:gid,chatId,actorId:user.id,ts:nowMs});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
@@ -1134,20 +1161,36 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     const groupChatsItemMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/chats\/([a-zA-Z0-9_-]{1,150})$/);
     if(groupChatsItemMatch&&(req.method==='PUT'||req.method==='DELETE')){
      const gid=groupChatsItemMatch[1],chatId=groupChatsItemMatch[2],a=groupAccess(user,gid);
-     if(a.role!=='coach')fail(403,'forbidden');
      const row=get("SELECT * FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",chatId,gid);
      if(!row)fail(404,'not_found');
      let oldVal={};try{oldVal=JSON.parse(row.value||'{}')||{}}catch{}
-     const oldUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,oldVal.memberSpecs);
+     const isStaff=(a.role==='coach'||a.role==='assistant');
+     const isCreator=oldVal.createdBy===user.id||(!oldVal.createdBy&&a.role==='coach');
+     const inRoom=isUserInChatRoom(db,gid,a.g?.owner_id,oldVal,user);
+     if(req.method==='DELETE'){
+      if(!isStaff&&!isCreator)fail(403,'forbidden');
+     }else{
+      if(!isStaff&&!isCreator&&!(oldVal.isDirect&&inRoom))fail(403,'forbidden');
+     }
+     const oldUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,oldVal.memberSpecs,oldVal);
      const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
      if(req.method==='PUT'){
       const b=await body(req,32768);
-      const title=str(b?.title,100);
-      if(!title)fail(400,'invalid');
-      const memberSpecs=sanitizeChatMemberSpecs(db,gid,a.g?.owner_id,b?.memberSpecs);
-      const nextVal={title,memberSpecs,createdAt:oldVal.createdAt||nowIso,updatedAt:nowIso};
+      const keepOld=Array.isArray(oldVal.memberSpecs)?oldVal.memberSpecs:[];
+      const rawNextSpecs=Array.isArray(b?.addSpecs)?[...keepOld,...b.addSpecs]:b?.memberSpecs;
+      let memberSpecs=sanitizeChatMemberSpecs(db,gid,a.g?.owner_id,rawNextSpecs,{actorRole:a.role,keepSpecs:keepOld,includeOwner:a.role!=='coach'||Boolean(oldVal.isDirect)});
+      if(!isStaff){
+       for(const ks of keepOld)if(!memberSpecs.includes(ks))memberSpecs.push(ks);
+       if(Array.isArray(b?.addSpecs)&&b.addSpecs.length>0&&memberSpecs.length===keepOld.length)fail(403,'forbidden');
+      }
+      const nextAutoTitle=b?.autoTitle!==undefined?Boolean(b.autoTitle):Boolean(oldVal.autoTitle&&(!b?.title||b.title===oldVal.title));
+      const title=str(b?.title,100)||oldVal.title||'Диалог';
+      const mySpecs=viewerOwnChatSpecs(db,gid,user);
+      const peerCount=memberSpecs.filter(s=>!mySpecs.includes(s)).length;
+      const stillDirect=Boolean(oldVal.isDirect)&&peerCount<=1&&memberSpecs.length<=2;
+      const nextVal={...oldVal,title,memberSpecs,isDirect:stillDirect,autoTitle:nextAutoTitle,updatedAt:nowIso};
       run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(nextVal),chatId);
-      const newUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,memberSpecs);
+      const newUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,memberSpecs,nextVal);
       broadcastToUsers([...new Set([...oldUids,...newUids])],{kind:'chatroom',groupId:gid,chatId,actorId:user.id,ts:nowMs});
       const state=getWorkspaceState(db,user);
       const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
@@ -1163,6 +1206,42 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       db.exec('COMMIT');
      }catch(err){db.exec('ROLLBACK');throw err}
      broadcastToUsers(oldUids,{kind:'chatroom-delete',groupId:gid,chatId,actorId:user.id,ts:nowMs});
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    const groupNoticesCreateMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/notices$/);
+    if(groupNoticesCreateMatch&&req.method==='POST'){
+     const gid=groupNoticesCreateMatch[1],a=groupAccess(user,gid);
+     if(a.role!=='coach'&&a.role!=='assistant')fail(403,'forbidden');
+     const b=await body(req,32768);
+     const title=str(b?.title,160),noticeText=str(b?.text,4000);
+     if(!title&&!noticeText)fail(400,'invalid');
+     const audiences=normalizeNoticeAudiences(b?.audiences);
+     const nid='notice-'+id();
+     const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
+     const val={title,text:noticeText,audiences,author:user.name,from:user.name,createdAt:nowIso,date:nowIso};
+     run('INSERT INTO annotations VALUES(?,?,?,?,?)','notice',nid,gid,user.id,JSON.stringify(val));
+     const targetUids=resolveNoticeTargetUserIds(db,gid,a.g?.owner_id,audiences);
+     broadcastToUsers(targetUids,{kind:'notice',groupId:gid,noticeId:nid,actorId:user.id,ts:nowMs});
+     const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
+     if(pushTargets.length){
+      const gName=a.g?.name||'';
+      push.sendToUsers(pushTargets,lang=>({title:'📢 '+(title||pushText(lang,'newMessage'))+(gName?' · '+gName:''),body:noticeText||title,url:'/app/',tag:'ntc-'+nid})).catch(()=>{});
+     }
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,201,{...state,appearance,noticeId:nid});
+    }
+    const groupNoticesDeleteMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/notices\/([a-zA-Z0-9_-]{1,150})$/);
+    if(groupNoticesDeleteMatch&&req.method==='DELETE'){
+     const gid=groupNoticesDeleteMatch[1],nid=groupNoticesDeleteMatch[2],a=groupAccess(user,gid);
+     if(a.role!=='coach'&&a.role!=='assistant')fail(403,'forbidden');
+     const row=get("SELECT * FROM annotations WHERE id=? AND group_id=? AND kind='notice'",nid,gid);
+     if(!row)fail(404,'not_found');
+     if(a.role==='assistant'&&row.author_id!==user.id)fail(403,'forbidden');
+     run('DELETE FROM annotations WHERE id=?',nid);
+     broadcastToGroup(gid,{kind:'notice-delete',groupId:gid,noticeId:nid,actorId:user.id,ts:Date.now()});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{...state,appearance});
@@ -1242,7 +1321,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        const gName=a.g?.name||'';
        const pushPrefix=resolved.kind==='voice'?'🎤 ':'🎵 ';
        if(chatId&&roomVal){
-        const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs);
+        const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
         const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
         if(pushTargets.length){
          const roomLabel=roomVal.title?roomVal.title+(gName?' · '+gName:''):(gName||'');
@@ -1253,7 +1332,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        }
       }
       if(chatId&&roomVal){
-       broadcastToUsers(resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs),{kind:'media',groupId:gid,chatId,mediaId:mid,msgId,actorId:user.id,ts:nowMs});
+       broadcastToUsers(resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal),{kind:'media',groupId:gid,chatId,mediaId:mid,msgId,actorId:user.id,ts:nowMs});
       }else{
        broadcastToGroup(gid,{kind:'media',groupId:gid,mediaId:mid,msgId,actorId:user.id,ts:nowMs});
       }
@@ -1271,6 +1350,14 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const row=get('SELECT * FROM group_media WHERE id=?',mid);
      if(!row)fail(404,'not_found');
      const a=groupAccess(user,row.group_id);
+     for(const mRow of all("SELECT value FROM annotations WHERE group_id=? AND kind='message'",row.group_id)){
+      let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{}
+      if(mv.mediaId===mid&&mv.chatId){
+       const rRow=get("SELECT value FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",mv.chatId,row.group_id);
+       let rv={};try{rv=JSON.parse(rRow?.value||'{}')||{}}catch{}
+       if(!rRow||!isUserInChatRoom(db,row.group_id,a.g?.owner_id,rv,user))fail(403,'forbidden');
+      }
+     }
      if(req.method==='GET'||req.method==='HEAD'){
       const filePath=path.join(mediaDir,path.basename(row.storage_name));
       let st=statSync(filePath,{throwIfNoEntry:false});
