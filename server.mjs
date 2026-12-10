@@ -517,7 +517,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const a=groupAccess(user,ev.group_id);
      if(a.role!=='parent'&&a.role!=='student')fail(403,'forbidden');
      if(a.role==='student'&&/^child-([a-zA-Z0-9_-]+)@invite\.local$/.test(String(user.email||'')))fail(403,'forbidden');
-     const b=await body(req),memberKey=str(b.memberKey,150),absent=b.absent===true,reason=str(b.reason,240);
+     const b=await body(req),memberKey=str(b.memberKey,150),absent=b.absent===true,reason=str(b.reason,500);
      if(absent&&!reason)fail(400,'reason_required');
      const ownedKeys=new Map();
      if(a.role==='parent'){
@@ -564,7 +564,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        try{ts=new Intl.DateTimeFormat(lang||'ru',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Europe/Berlin'}).format(new Date(nowIso))}catch{}
        return{
         title:(absent?'✕ '+pushText(lang,'absenceReported'):'✓ '+pushText(lang,'absenceCleared'))+(gName?' · '+gName:''),
-        body:`${whoText} · ${ev.title} (${ev.date} ${ev.start})${absent&&reason?' — '+reason:''}${ts?' · '+ts:''}`,
+        body:`${whoText} · ${ev.title} (${ev.date} ${ev.start})${absent&&reason?' — '+reason.replace(/\s+/g,' '):''}${ts?' · '+ts:''}`,
         url:'/app/',
         tag:`evt-abs-${ev.id}-${memberKey}`
        };
