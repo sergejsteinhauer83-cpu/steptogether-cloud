@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import vm from 'node:vm';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHomeServer} from './server.mjs';
@@ -83,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261210k'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261210l'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -101,6 +102,21 @@ try{
  assert.ok(appCss.includes('body > aside.is-rail-expanded')&&appCss.includes('#mobileRailToggle')&&appCss.includes('.settings-pp-form')&&appCss.includes('.pay-reject-btn')&&appCss.includes('.msg-chat-scroll .msg-bubble.mine')&&appCss.includes('align-self: flex-end !important')&&appCss.includes('align-self: flex-start !important')&&appCss.includes('.subchat-row')&&appCss.includes('.msg-tabs.is-icon-tabs-v1')&&appCss.includes('.msg-top-person-btn')&&appCss.includes('.msg-vault-trio')&&appCss.includes('.media-origin-pill')&&appCss.includes('.notice-aud-badge')&&appCss.includes('#exitAppDialog')&&appCss.includes('.exit-app-actions'),'Variant 1 icon tabs, media origin pill, notice audience badge, right/left chat bubble alignment & subchats CSS present');
  const themesJs=await (await fetch(base+'/app/themes.js')).text();
  assert.ok(themesJs.includes('theme-bottom-sheet')&&themesJs.includes('themePrev')&&themesJs.includes('themeNext')&&themesJs.includes('stepTheme')&&themesJs.includes('dialog.show()'),'swipeable bottom theme picker JS present');
+ {
+  const locCtx={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
+  locCtx.globalThis=locCtx;
+  vm.runInNewContext(readFileSync('public/app/i18n.js','utf8')+'\n'+readFileSync('public/auth-locales.js','utf8')+'\nwindow.__i18n=I18N;window.__start=START_AUTH_COPY;window.__extra=EXTRA_COPY;',locCtx);
+  for(const [fn,dictMap]of [['t',locCtx.window.__i18n],['startCopyApp',locCtx.window.__start],['xCopy',locCtx.window.__extra]]){
+   const re=new RegExp('\\b'+fn+'\\(\'([a-zA-Z0-9_]+)\'\\)','g');
+   let m;
+   while((m=re.exec(appJs))){
+    const k=m[1];
+    for(const [lc,dict]of Object.entries(dictMap)){
+     assert.ok(dict&&dict[k],`Missing ${fn}('${k}') in locale ${lc}`);
+    }
+   }
+  }
+ }
 
  // Тест мгновенной доставки в группу по SSE всем участникам и отсутствия само-уведомлений/дублей у отправителя
  const openSseCollector=async(cookie)=>{
