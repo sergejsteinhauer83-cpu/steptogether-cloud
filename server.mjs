@@ -12,7 +12,7 @@ import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {sendConfiguredMail} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
-import {createInitialCoachSubscription,createSupabaseSync,evaluateCoachSubscription,getOwnerDashboardData,getPublicSubscriptionPlan,initCloudSchema,recordDownload} from './supabase-sync.mjs';
+import {adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,initCloudSchema,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeIban,processIncomingBankTransactions,recordDownload} from './supabase-sync.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
 const digest=v=>createHash('sha256').update(v).digest('hex'),id=()=>randomUUID(),token=()=>randomBytes(32).toString('base64url');
 const rights=['createEvents','editOwn','editAll','inviteParents','inviteStudents','managePayments','manageAttendance','viewParentPhones','deleteGroups'];
@@ -157,6 +157,18 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
   if(!groupId||!sseClients.size)return;
   broadcastToUsers(push.getGroupMemberUserIds(groupId),payload,excludeUserId);
  }
+ function notifyQuotaUnlocked(info){
+  if(!info?.userId||info.alreadyPaid||info.unlocked===false)return;
+  const isGroup=info.kind==='group';
+  const maxStr=String(info.newMax||'');
+  broadcastToUsers([info.userId],{kind:'quota-unlocked',limitKind:info.kind,newMax:info.newMax,ts:Date.now()});
+  push.sendToUsers([info.userId],lang=>({
+   title:'✓ '+pushText(lang,isGroup?'quotaGroupUnlockedTitle':'quotaCoachUnlockedTitle'),
+   body:pushText(lang,isGroup?'quotaGroupUnlockedBody':'quotaCoachUnlockedBody').replace('{0}',maxStr),
+   url:'/app/',
+   tag:'quota-'+info.kind+'-'+Date.now()
+  })).catch(()=>{});
+ }
  const server=http.createServer(async(req,res)=>{
   res.on('finish',()=>{if(res.statusCode<400&&req.method!=='GET'&&req.method!=='HEAD')void cloudSync.flush()});
   try{
@@ -176,6 +188,20 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    if(route==='/api/subscription-plan'&&req.method==='GET')return response(res,200,getPublicSubscriptionPlan(db));
    if(route==='/api/app-link'&&req.method==='GET'){const invite=str(url.searchParams.get('invite'),100);if(invite&&!get('SELECT hash FROM invites WHERE hash=? AND revoked=0',digest(invite)))fail(400,'invalid_invite');return response(res,200,{url:homeIdentity.appLink(publicOrigin||origin,invite)})}
    if(route==='/api/invite-info'&&req.method==='GET'){const i=get('SELECT i.role,i.child_id,g.name FROM invites i JOIN groups g ON i.group_id=g.id WHERE i.hash=? AND i.revoked=0',digest(str(url.searchParams.get('token'),100)));if(!i)fail(400,'invalid_invite');const isPartner=String(i.child_id||'').startsWith('partner:');const linked=!isPartner&&i.child_id?get('SELECT child,details FROM memberships WHERE id=?',i.child_id):null;let childFirstName='',childLastName='';if(linked){try{const d=JSON.parse(linked.details||'{}');childFirstName=d.firstName||'';childLastName=d.lastName||''}catch{}if(!childFirstName&&linked.child){const parts=linked.child.trim().split(/\s+/);childFirstName=parts[0]||'';childLastName=parts.slice(1).join(' ')}}return response(res,200,{role:i.role,name:i.name,linkedChild:Boolean(linked),partnerInvite:isPartner,childFirstName,childLastName})}
+   if(route==='/api/webhooks/bank-incoming'&&req.method==='POST'){
+    limited(req,'bank_webhook',60);
+    const expectedSecret=getQuotaConfig(db).ibanWebhookSecret;
+    if(!expectedSecret||expectedSecret.length<12)fail(503,'webhook_not_configured');
+    const authHdr=String(req.headers.authorization||'');
+    const bearer=authHdr.toLowerCase().startsWith('bearer ')?authHdr.slice(7).trim():'';
+    const candidate=bearer||str(req.headers['x-webhook-secret'],200)||str(url.searchParams.get('secret'),200);
+    if(!timingSafeEqual(createHash('sha256').update(candidate).digest(),createHash('sha256').update(expectedSecret).digest()))fail(401,'unauthorized');
+    const payload=await body(req,262144);
+    const unlocked=processIncomingBankTransactions(db,payload);
+    for(const item of unlocked)notifyQuotaUnlocked(item);
+    if(unlocked.length)await cloudSync.flush();
+    return response(res,200,{ok:true,unlockedCount:unlocked.length,unlockedCodes:unlocked.map(u=>u.order.code)});
+   }
    if(!['GET','HEAD'].includes(req.method)){
     if(req.headers.origin&&req.headers.origin!==origin&&req.headers.origin!==localOrigin)fail(403,'origin_not_allowed');
     if(req.headers['x-our-stage']!=='1')fail(403,'request_not_allowed');
@@ -195,10 +221,39 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     if(route==='/api/owner/dashboard'&&req.method==='GET')return response(res,200,getOwnerDashboardData(db));
     if(route==='/api/owner/settings'&&req.method==='POST'){
      const b=await body(req),days=Math.max(0,Math.min(365,Math.floor(Number(b.defaultTrialDays??14)))),price=str(b.priceLabel,80)||'9,99 € / месяц',contact=str(b.paymentContact,600);
+     const maxGroups=Math.max(1,Math.min(500,Math.floor(Number(b.defaultMaxGroups??10)))),maxCoaches=Math.max(0,Math.min(200,Math.floor(Number(b.defaultMaxCoaches??3))));
+     const extraGroupPrice=str(b.extraGroupPrice,30),extraCoachPrice=str(b.extraCoachPrice,30);
+     const ibanHolder=str(b.ibanHolder,70),ibanNumber=normalizeIban(b.ibanNumber),ibanBic=str(b.ibanBic,11).replace(/\s+/g,'').toUpperCase();
+     if(ibanNumber&&!isValidIbanChecksum(ibanNumber))fail(400,'invalid_iban');
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','default_trial_days',String(days));
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','price_label',price);
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','payment_contact',contact);
+     run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','default_max_groups',String(maxGroups));
+     run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','default_max_coaches',String(maxCoaches));
+     run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','extra_group_price',extraGroupPrice);
+     run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','extra_coach_price',extraCoachPrice);
+     run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','iban_holder',ibanHolder);
+     run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','iban_number',ibanNumber);
+     run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','iban_bic',ibanBic);
+     if(b.rotateWebhookSecret===true)run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','iban_webhook_secret',randomBytes(20).toString('base64url'));
      await cloudSync.flush();return response(res,200,{ok:true});
+    }
+    if(route==='/api/owner/quota'&&req.method==='POST'){
+     const b=await body(req),orderCode=str(b.orderCode,30),action=str(b.action,30);
+     if(orderCode){
+      if(action==='fulfill'){
+       const resQ=fulfillAddonOrder(db,orderCode,'owner');
+       notifyQuotaUnlocked(resQ);
+      }else if(action==='cancel'){
+       cancelAddonOrder(db,orderCode);
+      }else fail(400,'invalid');
+      await cloudSync.flush();return response(res,200,{ok:true});
+     }
+     const uid=str(b.userId,100),kind=str(b.kind,20),delta=Math.trunc(Number(b.delta||0));
+     if(!get("SELECT id FROM users WHERE id=? AND base_role='coach'",uid))fail(404,'not_found');
+     const resQ=adjustAdminQuotaManual(db,uid,{kind,delta});
+     if(resQ.unlocked)notifyQuotaUnlocked(resQ);
+     await cloudSync.flush();return response(res,200,{ok:true,quota:resQ.quota});
     }
     if(route==='/api/owner/subscription'&&req.method==='POST'){
      const b=await body(req),uid=str(b.userId,100),action=str(b.action,30);
@@ -237,6 +292,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     const name=linkedChild?.child||`${firstName} ${lastName}`,child=i.role==='parent'&&childFirst?[childFirst,childLast].filter(Boolean).join(' '):'';
     const childDetails=i.role==='parent'&&childFirst?JSON.stringify({firstName:childFirst,lastName:childLast,birthDate:'',shareBirthday:false}):'{}';
     let user=identity(req);
+    const gOwnerForJoin=i.role==='assistant'?get('SELECT owner_id FROM groups WHERE id=?',i.group_id)?.owner_id:null;
     if(linkedChild){
      const childEmail=`child-${linkedChild.id}@invite.local`;
      const existingChildUser=get('SELECT id,name,email,base_role FROM users WHERE email=?',childEmail);
@@ -256,17 +312,22 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       if(existing){
        const candidate=await hashPassword(password,existing.salt);
        if(!timingSafeEqual(Buffer.from(candidate,'hex'),Buffer.from(existing.password_hash,'hex')))fail(409,'account_unavailable');
+       if(gOwnerForJoin&&!isExistingAssistantOfOwner(db,gOwnerForJoin,existing.id)){const q=getAdminQuotaStatus(db,gOwnerForJoin);if(q.coachesUsed>=q.maxCoaches)fail(403,'coach_limit_reached',{quota:q})}
        user={id:existing.id,name:existing.name,email:existing.email,base_role:existing.base_role};
       }else{
+       if(gOwnerForJoin){const q=getAdminQuotaStatus(db,gOwnerForJoin);if(q.coachesUsed>=q.maxCoaches)fail(403,'coach_limit_reached',{quota:q})}
        const uid=id(),salt=randomBytes(16).toString('hex'),hash=await hashPassword(password,salt);
        run('INSERT INTO users(id,email,name,salt,password_hash,base_role,created_at) VALUES(?,?,?,?,?,?,?)',uid,email,name,salt,hash,'member',Date.now());
        user={id:uid,name,email,base_role:'member'};
       }
      }else{
+      if(gOwnerForJoin){const q=getAdminQuotaStatus(db,gOwnerForJoin);if(q.coachesUsed>=q.maxCoaches)fail(403,'coach_limit_reached',{quota:q})}
       const uid=id(),salt=token();const hash=await hashPassword(token(),salt);
       run('INSERT INTO users(id,email,name,salt,password_hash,base_role,created_at) VALUES(?,?,?,?,?,?,?)',uid,uid+'@invite.local',name,salt,hash,'member',Date.now());
       user={id:uid,name,email:uid+'@invite.local',base_role:'member'};
      }
+    }else if(gOwnerForJoin&&!isExistingAssistantOfOwner(db,gOwnerForJoin,user.id)){
+     const q=getAdminQuotaStatus(db,gOwnerForJoin);if(q.coachesUsed>=q.maxCoaches)fail(403,'coach_limit_reached',{quota:q});
     }
     const joinPhone=str(b.phone,40);
     if(!linkedChild&&firstName&&lastName){const existingPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;const prefs=existingPrefs?JSON.parse(existingPrefs):{};if(i.role==='parent'){prefs.parentProfile={...(prefs.parentProfile||{}),firstName:prefs.parentProfile?.firstName||firstName,lastName:prefs.parentProfile?.lastName||lastName,phone:joinPhone||prefs.parentProfile?.phone||'',birthDate:prefs.parentProfile?.birthDate||'',shareBirthday:Boolean(prefs.parentProfile?.shareBirthday)}}else if(joinPhone){prefs.phone=joinPhone}run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs))}
@@ -691,7 +752,36 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const members=groups.filter(g=>g.role==='coach').flatMap(g=>all('SELECT m.id,m.group_id,m.role,m.child,m.permissions,u.name FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.group_id=?',g.id).map(m=>({...m,permissions:JSON.parse(m.permissions)})));
      const children=all('SELECT group_id,child FROM memberships WHERE user_id=? AND role=?',user.id,'parent');return response(res,200,{user,groups,events,members,children});
     }
-    if(route==='/api/groups'&&req.method==='POST'){if(user.base_role!=='coach')fail(403,'forbidden');const b=await body(req),name=str(b.name,100);if(!name)fail(400,'invalid');const gid=id();run('INSERT INTO groups(id,owner_id,name) VALUES(?,?,?)',gid,user.id,name);return response(res,201,{id:gid,name})}
+    if(route==='/api/groups'&&req.method==='POST'){if(user.base_role!=='coach')fail(403,'forbidden');const q=getAdminQuotaStatus(db,user.id);if(q.groupsUsed>=q.maxGroups)fail(403,'group_limit_reached',{quota:q});const b=await body(req),name=str(b.name,100);if(!name)fail(400,'invalid');const gid=id();run('INSERT INTO groups(id,owner_id,name) VALUES(?,?,?)',gid,user.id,name);return response(res,201,{id:gid,name})}
+    if(route==='/api/quota'&&req.method==='GET'){
+     if(user.base_role!=='coach')fail(403,'forbidden');
+     return response(res,200,{quota:getAdminQuotaStatus(db,user.id)});
+    }
+    if(route==='/api/quota/orders'&&req.method==='POST'){
+     if(user.base_role!=='coach')fail(403,'forbidden');
+     const b=await body(req);
+     const order=createOrReuseAddonOrder(db,user,{kind:str(b.kind,20),qty:b.qty});
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,201,{order,state:{...state,appearance}});
+    }
+    const quotaOrderMatch=route.match(/^\/api\/quota\/orders\/(ST-[A-Za-z0-9]{6})(?:\/(claim))?$/);
+    if(quotaOrderMatch){
+     if(user.base_role!=='coach')fail(403,'forbidden');
+     const code=quotaOrderMatch[1].toUpperCase(),subAct=quotaOrderMatch[2]||'';
+     if(!subAct&&req.method==='GET'){
+      const order=getAddonOrderForUser(db,user.id,code);
+      if(!order)fail(404,'not_found');
+      return response(res,200,{order,quota:getAdminQuotaStatus(db,user.id)});
+     }
+     if(subAct==='claim'&&req.method==='POST'){
+      await body(req).catch(()=>({}));
+      const order=claimAddonOrderSent(db,user.id,code);
+      const state=getWorkspaceState(db,user);
+      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+      return response(res,200,{order,state:{...state,appearance}});
+     }
+    }
     const groupMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})$/);
     if(groupMatch&&req.method==='DELETE'){
      const gid=groupMatch[1],a=groupAccess(user,gid);
@@ -1069,6 +1159,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     }
     if(route==='/api/invites'&&req.method==='POST'){
      const b=await body(req),a=groupAccess(user,b.group),role=b.role;if(!['parent','student','assistant'].includes(role))fail(400,'invalid');if(a.role!=='coach'&&!(a.role==='assistant'&&((role==='parent'&&a.permissions.inviteParents)||(role==='student'&&a.permissions.inviteStudents))))fail(403,'forbidden');
+     if(role==='assistant'){const q=getAdminQuotaStatus(db,a.g.owner_id);if(q.coachesUsed>=q.maxCoaches)fail(403,'coach_limit_reached',{quota:q})}
      if(b.rotate===true)run("UPDATE invites SET revoked=1 WHERE group_id=? AND role=? AND revoked=0 AND child_id=''",b.group,role);
      const old=role!=='assistant'&&b.rotate!==true?get("SELECT token FROM invites WHERE group_id=? AND role=? AND revoked=0 AND child_id=''",b.group,role):null;
      const raw=old?.token||token();if(!old)run('INSERT INTO invites(hash,group_id,role,revoked,token) VALUES(?,?,?,0,?)',digest(raw),b.group,role,raw);return response(res,201,{url:origin+'/?invite='+raw,role,group:a.g.name});
@@ -1090,7 +1181,12 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      return response(res,201,{url:origin+'/?invite='+raw,count:rows.length});
     }
     if(route==='/api/join'&&req.method==='POST'){
-     const b=await body(req),invite=get('SELECT * FROM invites WHERE hash=? AND revoked=0',digest(str(b.token,100)));if(!invite)fail(400,'invalid_invite');const child=invite.role==='parent'?str(b.child,100):'';if(invite.role==='parent'&&!child)fail(400,'child_required');run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child) VALUES(?,?,?,?,?)',id(),user.id,invite.group_id,invite.role,child);return response(res,200,{ok:true});
+     const b=await body(req),invite=get('SELECT * FROM invites WHERE hash=? AND revoked=0',digest(str(b.token,100)));if(!invite)fail(400,'invalid_invite');
+     if(invite.role==='assistant'){
+      const gOwner=get('SELECT owner_id FROM groups WHERE id=?',invite.group_id)?.owner_id;
+      if(gOwner&&!isExistingAssistantOfOwner(db,gOwner,user.id)){const q=getAdminQuotaStatus(db,gOwner);if(q.coachesUsed>=q.maxCoaches)fail(403,'coach_limit_reached',{quota:q})}
+     }
+     const child=invite.role==='parent'?str(b.child,100):'';if(invite.role==='parent'&&!child)fail(400,'child_required');run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child) VALUES(?,?,?,?,?)',id(),user.id,invite.group_id,invite.role,child);return response(res,200,{ok:true});
     }
     if(route==='/api/parent/children'&&req.method==='POST'){
      const b=await body(req,32768);

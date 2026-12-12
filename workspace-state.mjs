@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {getAdminQuotaStatus} from './supabase-sync.mjs';
 const json=(v,fallback={})=>{try{return JSON.parse(v||'null')??fallback}catch{return fallback}};
 const deny=(message='forbidden',status=403)=>{const e=new Error(message);e.status=status;throw e};
 const text=(v,max=200)=>typeof v==='string'?v.trim().slice(0,max):'';
@@ -623,7 +624,8 @@ export function getWorkspaceState(db,user){
   const nv=json(n.value);
   return{...nv,audiences:normalizeNoticeAudiences(nv.audiences),id:n.id,group:n.group_id,authorId:n.author_id};
  });
- const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,groupChats,groupChatCandidates,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:prefs.parentProfile||{firstName:user.name,lastName:''},coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,shareBirthday:c.shareBirthday}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
+ const adminQuota=role==='teacher'?getAdminQuotaStatus(db,user.id):null;
+ const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,groupChats,groupChatCandidates,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:prefs.parentProfile||{firstName:user.name,lastName:''},coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,shareBirthday:c.shareBirthday}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
  if(role==='assistant'){
   const assistantPhotoKey='assistant-'+user.id;
   data.assistantProfile={id:user.id,name:user.name,photoKey:assistantPhotoKey,photoUrl:photoUrlFor(assistantPhotoKey)};
@@ -647,7 +649,7 @@ export function saveWorkspaceState(db,user,{version,ops},groupAccess){
    const v=op.value||{},entity=op.entity,id=text(v.id,150);if(!/^[a-zA-Z0-9_-]{1,150}$/.test(id)&&!['profile','colors','selection'].includes(entity))deny('invalid',400);
    if(entity==='group'){
     const old=get('SELECT * FROM groups WHERE id=?',id);if(user.base_role!=='coach'||old&&old.owner_id!==user.id)deny();if(!text(v.name,100))deny('invalid',400);
-    if(old)run('UPDATE groups SET name=? WHERE id=?',text(v.name,100),id);else run('INSERT INTO groups(id,owner_id,name) VALUES(?,?,?)',id,user.id,text(v.name,100));
+    if(old){run('UPDATE groups SET name=? WHERE id=?',text(v.name,100),id)}else{const q=getAdminQuotaStatus(db,user.id);if(q.groupsUsed>=q.maxGroups)deny('group_limit_reached',403);run('INSERT INTO groups(id,owner_id,name) VALUES(?,?,?)',id,user.id,text(v.name,100))}
    }else if(entity==='event'){
     const old=get('SELECT * FROM events WHERE id=?',id),a=groupAccess(user,v.group);
     if(old&&old.group_id!==v.group&&groupAccess(user,old.group_id).role!=='coach')deny();

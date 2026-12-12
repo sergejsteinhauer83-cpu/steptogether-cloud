@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import {randomBytes, randomUUID} from 'node:crypto';
 
 const TABLES = [
   { local: 'platform_settings', remote: 'st_platform_settings', pk: 'key', cols: ['key', 'value'] },
@@ -78,7 +78,15 @@ export function ensureDefaultSettings(db) {
   const defaults = [
     ['default_trial_days', '14'],
     ['price_label', '9,99 € / месяц'],
-    ['payment_contact', 'Для активации или продления подписки администратора свяжитесь с владельцем платформы StepTogether.']
+    ['payment_contact', 'Для активации или продления подписки администратора свяжитесь с владельцем платформы StepTogether.'],
+    ['default_max_groups', '10'],
+    ['default_max_coaches', '3'],
+    ['extra_group_price', ''],
+    ['extra_coach_price', ''],
+    ['iban_holder', ''],
+    ['iban_number', ''],
+    ['iban_bic', ''],
+    ['iban_webhook_secret', randomBytes(20).toString('base64url')]
   ];
   const stmt = db.prepare('INSERT OR IGNORE INTO platform_settings(key, value) VALUES (?, ?)');
   for (const [k, v] of defaults) stmt.run(k, v);
@@ -297,6 +305,761 @@ export function getSetting(db, key, fallback = '') {
   return db.prepare('SELECT value FROM platform_settings WHERE key = ?').get(key)?.value ?? fallback;
 }
 
+export function setSetting(db, key, value) {
+  db.prepare('INSERT OR REPLACE INTO platform_settings(key, value) VALUES (?, ?)').run(key, String(value ?? ''));
+}
+
+export function normalizeIban(raw) {
+  return String(raw || '').replace(/[\s-]+/g, '').toUpperCase().slice(0, 34);
+}
+
+export function isValidIbanChecksum(raw) {
+  const clean = normalizeIban(raw);
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(clean)) return false;
+  if (clean.startsWith('DE') && clean.length !== 22) return false;
+  const rearranged = clean.slice(4) + clean.slice(0, 4);
+  let digits = '';
+  for (let i = 0; i < rearranged.length; i++) {
+    const ch = rearranged.charCodeAt(i);
+    digits += ch >= 65 && ch <= 90 ? String(ch - 55) : rearranged[i];
+  }
+  try {
+    return BigInt(digits) % 97n === 1n;
+  } catch {
+    return false;
+  }
+}
+
+export function formatIbanDisplay(raw) {
+  const clean = normalizeIban(raw);
+  if (!clean) return '';
+  return clean.replace(/(.{4})/g, '$1 ').trim();
+}
+
+export function parseEuroPriceCents(raw) {
+  const s = String(raw || '').replace(/[€\s]/g, '').replace(',', '.').trim();
+  if (!s) return 0;
+  const num = Number(s);
+  if (!Number.isFinite(num) || num <= 0 || num > 50000) return 0;
+  return Math.round(num * 100);
+}
+
+export function formatEuroCents(cents) {
+  const n = Number(cents || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return (n / 100).toFixed(2).replace('.', ',') + ' €';
+}
+
+const GF_EXP = new Uint8Array(512);
+const GF_LOG = new Uint8Array(256);
+{
+  let x = 1;
+  for (let i = 0; i < 255; i++) {
+    GF_EXP[i] = x;
+    GF_LOG[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i++) GF_EXP[i] = GF_EXP[i - 255];
+}
+function gfMul(a, b) {
+  return a === 0 || b === 0 ? 0 : GF_EXP[GF_LOG[a] + GF_LOG[b]];
+}
+function rsGeneratorPoly(deg) {
+  let poly = new Uint8Array([1]);
+  for (let i = 0; i < deg; i++) {
+    const next = new Uint8Array(poly.length + 1);
+    const root = GF_EXP[i];
+    for (let j = 0; j < poly.length; j++) {
+      next[j] ^= poly[j];
+      next[j + 1] ^= gfMul(poly[j], root);
+    }
+    poly = next;
+  }
+  return poly;
+}
+function rsRemainder(data, deg) {
+  const poly = rsGeneratorPoly(deg);
+  const rem = new Uint8Array(deg);
+  for (let i = 0; i < data.length; i++) {
+    const factor = data[i] ^ rem[0];
+    rem.copyWithin(0, 1);
+    rem[deg - 1] = 0;
+    if (factor !== 0) {
+      for (let j = 0; j < deg; j++) rem[j] ^= gfMul(poly[j + 1], factor);
+    }
+  }
+  return rem;
+}
+
+const QR_M_SPECS = [
+  null,
+  [10, 1, 16, 0, 0, []],
+  [16, 1, 28, 0, 0, [6, 18]],
+  [26, 1, 44, 0, 0, [6, 22]],
+  [18, 2, 32, 0, 0, [6, 26]],
+  [24, 2, 43, 0, 0, [6, 30]],
+  [16, 4, 27, 0, 0, [6, 34]],
+  [18, 4, 31, 0, 0, [6, 22, 38]],
+  [22, 2, 38, 2, 39, [6, 24, 42]],
+  [22, 3, 36, 2, 37, [6, 26, 46]],
+  [26, 4, 43, 1, 44, [6, 28, 50]],
+  [30, 1, 50, 4, 51, [6, 30, 54]],
+  [22, 6, 36, 2, 37, [6, 32, 58]]
+];
+
+const QR_MASKS = [
+  (r, c) => (r + c) % 2 === 0,
+  (r) => r % 2 === 0,
+  (_, c) => c % 3 === 0,
+  (r, c) => (r + c) % 3 === 0,
+  (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0,
+  (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+  (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0,
+  (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0
+];
+
+function qrPenalty(grid, size) {
+  let score = 0;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < size; i++) {
+      let runColor = -1, runLen = 0, h = 0;
+      for (let j = 0; j < size; j++) {
+        const val = pass === 0 ? grid[i * size + j] : grid[j * size + i];
+        if (val === runColor) {
+          runLen++;
+          if (runLen === 5) score += 3;
+          else if (runLen > 5) score += 1;
+        } else {
+          runColor = val;
+          runLen = 1;
+        }
+        h = ((h << 1) & 0x7ff) | val;
+        if (j >= 10 && (h === 0b10111010000 || h === 0b00001011101)) score += 40;
+      }
+    }
+  }
+  let dark = 0;
+  for (let r = 0; r < size - 1; r++) {
+    for (let c = 0; c < size - 1; c++) {
+      const v = grid[r * size + c];
+      if (v === grid[r * size + c + 1] && v === grid[(r + 1) * size + c] && v === grid[(r + 1) * size + c + 1]) score += 3;
+    }
+  }
+  for (let i = 0; i < grid.length; i++) if (grid[i]) dark++;
+  const k = Math.abs(dark * 20 - grid.length * 10) / grid.length;
+  score += Math.floor(k) * 10;
+  return score;
+}
+
+export function encodeQrMatrix(text) {
+  const bytes = Buffer.from(String(text || ''), 'utf8');
+  let version = 0;
+  for (let v = 1; v < QR_M_SPECS.length; v++) {
+    const [, g1B, g1D, g2B, g2D] = QR_M_SPECS[v];
+    const totalData = g1B * g1D + g2B * g2D;
+    const countBits = v <= 9 ? 8 : 16;
+    if (4 + countBits + bytes.length * 8 <= totalData * 8) {
+      version = v;
+      break;
+    }
+  }
+  if (!version) throw new Error('qr_payload_too_long');
+
+  const [ecLen, g1B, g1D, g2B, g2D, align] = QR_M_SPECS[version];
+  const totalData = g1B * g1D + g2B * g2D;
+  const countBits = version <= 9 ? 8 : 16;
+  const bits = [];
+  const pushBits = (val, len) => {
+    for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+  };
+  pushBits(0b0100, 4);
+  pushBits(bytes.length, countBits);
+  for (const b of bytes) pushBits(b, 8);
+  const maxBits = totalData * 8;
+  const term = Math.min(4, maxBits - bits.length);
+  for (let i = 0; i < term; i++) bits.push(0);
+  while (bits.length % 8 !== 0) bits.push(0);
+  const dataCodewords = new Uint8Array(totalData);
+  const byteCount = bits.length / 8;
+  for (let i = 0; i < byteCount; i++) {
+    let v = 0;
+    for (let j = 0; j < 8; j++) v = (v << 1) | bits[i * 8 + j];
+    dataCodewords[i] = v;
+  }
+  for (let i = byteCount, p = 0; i < totalData; i++, p ^= 1) {
+    dataCodewords[i] = p === 0 ? 0xec : 0x11;
+  }
+
+  const dataBlocks = [];
+  const ecBlocks = [];
+  let offset = 0;
+  for (let b = 0; b < g1B + g2B; b++) {
+    const len = b < g1B ? g1D : g2D;
+    const slice = dataCodewords.subarray(offset, offset + len);
+    offset += len;
+    dataBlocks.push(slice);
+    ecBlocks.push(rsRemainder(slice, ecLen));
+  }
+  const interleaved = [];
+  const maxD = Math.max(g1D, g2D);
+  for (let col = 0; col < maxD; col++) {
+    for (const blk of dataBlocks) if (col < blk.length) interleaved.push(blk[col]);
+  }
+  for (let col = 0; col < ecLen; col++) {
+    for (const blk of ecBlocks) interleaved.push(blk[col]);
+  }
+
+  const size = version * 4 + 17;
+  const baseGrid = new Uint8Array(size * size);
+  const isFunc = new Uint8Array(size * size);
+  const setFunc = (r, c, dark) => {
+    if (r < 0 || c < 0 || r >= size || c >= size) return;
+    baseGrid[r * size + c] = dark ? 1 : 0;
+    isFunc[r * size + c] = 1;
+  };
+  const placeFinder = (topR, leftC) => {
+    for (let dr = -1; dr <= 7; dr++) {
+      for (let dc = -1; dc <= 7; dc++) {
+        const inOuter = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+        const onRing = dr === 0 || dr === 6 || dc === 0 || dc === 6;
+        const inCore = dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4;
+        setFunc(topR + dr, leftC + dc, inOuter && (onRing || inCore));
+      }
+    }
+  };
+  placeFinder(0, 0);
+  placeFinder(0, size - 7);
+  placeFinder(size - 7, 0);
+
+  for (let i = 8; i < size - 8; i++) {
+    setFunc(6, i, i % 2 === 0);
+    setFunc(i, 6, i % 2 === 0);
+  }
+  for (let i = 0; i < align.length; i++) {
+    for (let j = 0; j < align.length; j++) {
+      if ((i === 0 && j === 0) || (i === 0 && j === align.length - 1) || (i === align.length - 1 && j === 0)) continue;
+      const cr = align[i], cc = align[j];
+      for (let dr = -2; dr <= 2; dr++) {
+        for (let dc = -2; dc <= 2; dc++) {
+          setFunc(cr + dr, cc + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+        }
+      }
+    }
+  }
+  setFunc(size - 8, 8, true);
+  for (let i = 0; i < 9; i++) {
+    if (i !== 6) {
+      if (!isFunc[8 * size + i]) isFunc[8 * size + i] = 1;
+      if (!isFunc[i * size + 8]) isFunc[i * size + 8] = 1;
+    }
+  }
+  for (let i = 0; i < 8; i++) {
+    isFunc[8 * size + (size - 1 - i)] = 1;
+    if (i < 7) isFunc[(size - 1 - i) * size + 8] = 1;
+  }
+  if (version >= 7) {
+    let rem = version << 12;
+    for (let i = 17; i >= 12; i--) if ((rem >> i) & 1) rem ^= 0x1f25 << (i - 12);
+    const verBits = (version << 12) | rem;
+    for (let i = 0; i < 18; i++) {
+      const bit = ((verBits >> i) & 1) === 1;
+      const a = Math.floor(i / 3), b = i % 3;
+      setFunc(size - 11 + b, a, bit);
+      setFunc(a, size - 11 + b, bit);
+    }
+  }
+
+  let bitIdx = 0;
+  const totalStreamBits = interleaved.length * 8;
+  let upward = true;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let step = 0; step < size; step++) {
+      const r = upward ? size - 1 - step : step;
+      for (let dx = 0; dx < 2; dx++) {
+        const c = right - dx;
+        if (isFunc[r * size + c]) continue;
+        let bit = 0;
+        if (bitIdx < totalStreamBits) {
+          bit = (interleaved[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1;
+          bitIdx++;
+        }
+        baseGrid[r * size + c] = bit;
+      }
+    }
+    upward = !upward;
+  }
+
+  const writeFormat = (grid, maskId) => {
+    const data5 = maskId & 7; // ECC Level M = 00
+    let rem = data5 << 10;
+    for (let i = 14; i >= 10; i--) if ((rem >> i) & 1) rem ^= 0x537 << (i - 10);
+    const fmt = ((data5 << 10) | rem) ^ 0x5412;
+    const bit = (i) => (fmt >> i) & 1;
+    const topCols = [0, 1, 2, 3, 4, 5, 7, 8];
+    for (let k = 0; k < 8; k++) grid[8 * size + topCols[k]] = bit(14 - k);
+    const leftRows = [7, 5, 4, 3, 2, 1, 0];
+    for (let k = 0; k < 7; k++) grid[leftRows[k] * size + 8] = bit(6 - k);
+    for (let k = 0; k < 7; k++) grid[(size - 1 - k) * size + 8] = bit(14 - k);
+    for (let k = 0; k < 8; k++) grid[8 * size + (size - 8 + k)] = bit(7 - k);
+  };
+
+  let bestGrid = null, bestScore = Infinity;
+  for (let m = 0; m < 8; m++) {
+    const cand = new Uint8Array(baseGrid);
+    const fn = QR_MASKS[m];
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        if (!isFunc[r * size + c] && fn(r, c)) cand[r * size + c] ^= 1;
+      }
+    }
+    writeFormat(cand, m);
+    const sc = qrPenalty(cand, size);
+    if (sc < bestScore) {
+      bestScore = sc;
+      bestGrid = cand;
+    }
+  }
+  return { size, grid: bestGrid, version };
+}
+
+export function encodeQrSvgDataUrl(text) {
+  const { size, grid } = encodeQrMatrix(text);
+  const pad = 4;
+  const dim = size + pad * 2;
+  let d = '';
+  for (let r = 0; r < size; r++) {
+    let c = 0;
+    while (c < size) {
+      if (grid[r * size + c]) {
+        let len = 1;
+        while (c + len < size && grid[r * size + c + len]) len++;
+        d += `M${c + pad} ${r + pad}h${len}v1h-${len}z`;
+        c += len;
+      } else {
+        c++;
+      }
+    }
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim} ${dim}" shape-rendering="crispEdges"><rect width="${dim}" height="${dim}" fill="#ffffff"/><path fill="#0b0f19" d="${d}"/></svg>`;
+  return 'data:image/svg+xml;base64,' + Buffer.from(svg, 'utf8').toString('base64');
+}
+
+export function buildEpcGiroCodePayload({ bic = '', holder, iban, amountCents, reference }) {
+  const cleanIban = normalizeIban(iban);
+  const cleanBic = String(bic || '').replace(/\s+/g, '').toUpperCase().slice(0, 11);
+  const cleanHolder = String(holder || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 70);
+  const cleanRef = String(reference || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 140);
+  const eurStr = amountCents > 0 ? 'EUR' + (amountCents / 100).toFixed(2) : '';
+  return [
+    'BCD',
+    '002',
+    '1',
+    'SCT',
+    cleanBic,
+    cleanHolder,
+    cleanIban,
+    eurStr,
+    '',
+    '',
+    cleanRef
+  ].join('\n');
+}
+
+export function getQuotaConfig(db) {
+  const rawMaxG = Number(getSetting(db, 'default_max_groups', '10'));
+  const rawMaxC = Number(getSetting(db, 'default_max_coaches', '3'));
+  const baseMaxGroups = Number.isFinite(rawMaxG) && rawMaxG >= 1 ? Math.min(500, Math.trunc(rawMaxG)) : 10;
+  const baseMaxCoaches = Number.isFinite(rawMaxC) && rawMaxC >= 0 ? Math.min(200, Math.trunc(rawMaxC)) : 3;
+  const extraGroupPriceRaw = String(getSetting(db, 'extra_group_price', '') || '').trim();
+  const extraCoachPriceRaw = String(getSetting(db, 'extra_coach_price', '') || '').trim();
+  const extraGroupCents = parseEuroPriceCents(extraGroupPriceRaw);
+  const extraCoachCents = parseEuroPriceCents(extraCoachPriceRaw);
+  const ibanHolder = String(getSetting(db, 'iban_holder', '') || '').trim().slice(0, 70);
+  const ibanNumber = normalizeIban(getSetting(db, 'iban_number', ''));
+  const ibanBic = String(getSetting(db, 'iban_bic', '') || '').replace(/\s+/g, '').toUpperCase().slice(0, 11);
+  const ibanWebhookSecret = String(getSetting(db, 'iban_webhook_secret', '') || '').trim();
+  const ibanReady = Boolean(ibanHolder && ibanNumber && isValidIbanChecksum(ibanNumber));
+  return {
+    baseMaxGroups,
+    baseMaxCoaches,
+    extraGroupPriceRaw,
+    extraCoachPriceRaw,
+    extraGroupCents,
+    extraCoachCents,
+    ibanHolder,
+    ibanNumber,
+    ibanFormatted: formatIbanDisplay(ibanNumber),
+    ibanBic,
+    ibanWebhookSecret,
+    ibanReady
+  };
+}
+
+export function getAdminQuotaRecord(db, adminId) {
+  const fallback = { extraGroups: 0, extraCoaches: 0, lastUnlockedAt: 0, lastUnlockedKind: '', lastUnlockedMax: 0, lastUnlockedOrder: '' };
+  if (!adminId) return fallback;
+  const raw = getSetting(db, 'quota:' + adminId, '');
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return {
+      extraGroups: Math.max(0, Math.trunc(Number(parsed?.extraGroups || 0))),
+      extraCoaches: Math.max(0, Math.trunc(Number(parsed?.extraCoaches || 0))),
+      lastUnlockedAt: Number(parsed?.lastUnlockedAt || 0),
+      lastUnlockedKind: String(parsed?.lastUnlockedKind || ''),
+      lastUnlockedMax: Number(parsed?.lastUnlockedMax || 0),
+      lastUnlockedOrder: String(parsed?.lastUnlockedOrder || '')
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveAdminQuotaRecord(db, adminId, rec) {
+  if (!adminId) return;
+  const clean = {
+    extraGroups: Math.max(0, Math.trunc(Number(rec?.extraGroups || 0))),
+    extraCoaches: Math.max(0, Math.trunc(Number(rec?.extraCoaches || 0))),
+    lastUnlockedAt: Number(rec?.lastUnlockedAt || 0),
+    lastUnlockedKind: String(rec?.lastUnlockedKind || ''),
+    lastUnlockedMax: Number(rec?.lastUnlockedMax || 0),
+    lastUnlockedOrder: String(rec?.lastUnlockedOrder || '')
+  };
+  setSetting(db, 'quota:' + adminId, JSON.stringify(clean));
+  return clean;
+}
+
+export function getAdminUsage(db, adminId) {
+  if (!adminId) return { groupsUsed: 0, coachesUsed: 0 };
+  const groupsUsed = Number(db.prepare('SELECT COUNT(*) AS n FROM groups WHERE owner_id = ?').get(adminId)?.n || 0);
+  const coachesUsed = Number(
+    db.prepare(`
+      SELECT COUNT(DISTINCT m.user_id) AS n
+      FROM memberships m
+      JOIN groups g ON g.id = m.group_id
+      WHERE g.owner_id = ? AND m.role = 'assistant' AND m.user_id != ?
+    `).get(adminId, adminId)?.n || 0
+  );
+  return { groupsUsed, coachesUsed };
+}
+
+export function isExistingAssistantOfOwner(db, ownerId, candidateUserId) {
+  if (!ownerId || !candidateUserId) return false;
+  if (ownerId === candidateUserId) return true;
+  return Boolean(
+    db.prepare(`
+      SELECT 1
+      FROM memberships m
+      JOIN groups g ON g.id = m.group_id
+      WHERE g.owner_id = ? AND m.role = 'assistant' AND m.user_id = ?
+      LIMIT 1
+    `).get(ownerId, candidateUserId)
+  );
+}
+
+export function listAllAddonOrders(db) {
+  const rows = db.prepare("SELECT key, value FROM platform_settings WHERE key LIKE 'addon_order:%'").all();
+  const out = [];
+  for (const r of rows) {
+    try {
+      const o = JSON.parse(r.value);
+      if (o && o.code) out.push(o);
+    } catch {}
+  }
+  out.sort((a, b) => {
+    const aOpen = a.status !== 'paid' && a.status !== 'cancelled' ? 1 : 0;
+    const bOpen = b.status !== 'paid' && b.status !== 'cancelled' ? 1 : 0;
+    if (aOpen !== bOpen) return bOpen - aOpen;
+    return Number(b.createdAt || 0) - Number(a.createdAt || 0);
+  });
+  return out;
+}
+
+export function getAdminQuotaStatus(db, adminId) {
+  const cfg = getQuotaConfig(db);
+  const rec = getAdminQuotaRecord(db, adminId);
+  const usage = getAdminUsage(db, adminId);
+  const maxGroups = cfg.baseMaxGroups + rec.extraGroups;
+  const maxCoaches = cfg.baseMaxCoaches + rec.extraCoaches;
+  const paymentContact = getSetting(db, 'payment_contact', '');
+  const activeOrders = adminId
+    ? listAllAddonOrders(db)
+        .filter((o) => o.userId === adminId && o.status !== 'paid' && o.status !== 'cancelled')
+        .slice(0, 6)
+        .map((o) => ({
+          code: o.code,
+          kind: o.kind,
+          qty: o.qty,
+          mode: o.mode,
+          status: o.status,
+          amountCents: o.amountCents,
+          amountFormatted: o.amountFormatted || formatEuroCents(o.amountCents),
+          claimedAt: o.claimedAt || 0,
+          createdAt: o.createdAt || 0
+        }))
+    : [];
+  return {
+    groupsUsed: usage.groupsUsed,
+    maxGroups,
+    baseMaxGroups: cfg.baseMaxGroups,
+    extraGroups: rec.extraGroups,
+    coachesUsed: usage.coachesUsed,
+    maxCoaches,
+    baseMaxCoaches: cfg.baseMaxCoaches,
+    extraCoaches: rec.extraCoaches,
+    extraGroupCents: cfg.extraGroupCents,
+    extraCoachCents: cfg.extraCoachCents,
+    extraGroupFormatted: formatEuroCents(cfg.extraGroupCents),
+    extraCoachFormatted: formatEuroCents(cfg.extraCoachCents),
+    ibanReady: cfg.ibanReady,
+    ibanHolder: cfg.ibanReady ? cfg.ibanHolder : '',
+    ibanFormatted: cfg.ibanReady ? cfg.ibanFormatted : '',
+    ibanBic: cfg.ibanReady ? cfg.ibanBic : '',
+    paymentContact,
+    lastUnlockedAt: rec.lastUnlockedAt,
+    lastUnlockedKind: rec.lastUnlockedKind,
+    lastUnlockedMax: rec.lastUnlockedMax,
+    lastUnlockedOrder: rec.lastUnlockedOrder,
+    activeOrders
+  };
+}
+
+function generateOrderCode(db) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const bytes = randomBytes(6);
+    let suffix = '';
+    for (let i = 0; i < 6; i++) suffix += alphabet[bytes[i] % alphabet.length];
+    const code = 'ST-' + suffix;
+    if (!getSetting(db, 'addon_order:' + code, '')) return code;
+  }
+  return 'ST-' + Date.now().toString(36).toUpperCase().slice(-6);
+}
+
+export function decorateOrderWithQr(db, order) {
+  if (!order) return null;
+  const cfg = getQuotaConfig(db);
+  if (order.mode === 'iban' && cfg.ibanReady && order.amountCents > 0 && order.status !== 'paid' && order.status !== 'cancelled') {
+    const reference = `${order.code} StepTogether`;
+    const giroPayload = buildEpcGiroCodePayload({
+      bic: cfg.ibanBic,
+      holder: cfg.ibanHolder,
+      iban: cfg.ibanNumber,
+      amountCents: order.amountCents,
+      reference
+    });
+    return {
+      ...order,
+      ibanHolder: cfg.ibanHolder,
+      ibanNumber: cfg.ibanNumber,
+      ibanFormatted: cfg.ibanFormatted,
+      ibanBic: cfg.ibanBic,
+      reference,
+      qrSvgDataUrl: encodeQrSvgDataUrl(giroPayload)
+    };
+  }
+  return { ...order, reference: `${order.code} StepTogether` };
+}
+
+export function createOrReuseAddonOrder(db, user, { kind, qty = 1 } = {}) {
+  if (!user?.id || !['group', 'coach'].includes(kind)) throw Object.assign(new Error('invalid'), { status: 400 });
+  const cleanQty = Math.max(1, Math.min(20, Math.trunc(Number(qty || 1))));
+  const cfg = getQuotaConfig(db);
+  const unitCents = kind === 'group' ? cfg.extraGroupCents : cfg.extraCoachCents;
+  const amountCents = unitCents * cleanQty;
+  const mode = cfg.ibanReady && amountCents > 0 ? 'iban' : 'request';
+  const now = Date.now();
+  const existing = listAllAddonOrders(db).find(
+    (o) =>
+      o.userId === user.id &&
+      o.kind === kind &&
+      o.qty === cleanQty &&
+      o.mode === mode &&
+      o.amountCents === amountCents &&
+      (o.status === 'pending' || o.status === 'requested') &&
+      now - Number(o.createdAt || 0) < 24 * 3600 * 1000
+  );
+  if (existing) return decorateOrderWithQr(db, existing);
+  const code = generateOrderCode(db);
+  const order = {
+    code,
+    userId: user.id,
+    userName: user.name || '',
+    userEmail: user.email || '',
+    kind,
+    qty: cleanQty,
+    unitCents,
+    amountCents,
+    amountFormatted: formatEuroCents(amountCents),
+    currency: 'EUR',
+    mode,
+    status: mode === 'iban' ? 'pending' : 'requested',
+    claimedAt: 0,
+    createdAt: now,
+    paidAt: 0,
+    paidSource: ''
+  };
+  setSetting(db, 'addon_order:' + code, JSON.stringify(order));
+  return decorateOrderWithQr(db, order);
+}
+
+export function getAddonOrderForUser(db, userId, code) {
+  const cleanCode = String(code || '').trim().toUpperCase();
+  if (!/^ST-[A-Z0-9]{6}$/.test(cleanCode)) return null;
+  const raw = getSetting(db, 'addon_order:' + cleanCode, '');
+  if (!raw) return null;
+  try {
+    const order = JSON.parse(raw);
+    if (!order || order.userId !== userId) return null;
+    return decorateOrderWithQr(db, order);
+  } catch {
+    return null;
+  }
+}
+
+export function claimAddonOrderSent(db, userId, code) {
+  const cleanCode = String(code || '').trim().toUpperCase();
+  const raw = getSetting(db, 'addon_order:' + cleanCode, '');
+  if (!raw) throw Object.assign(new Error('not_found'), { status: 404 });
+  const order = JSON.parse(raw);
+  if (order.userId !== userId) throw Object.assign(new Error('forbidden'), { status: 403 });
+  if (order.status !== 'paid' && order.status !== 'cancelled') {
+    order.claimedAt = Date.now();
+    setSetting(db, 'addon_order:' + cleanCode, JSON.stringify(order));
+  }
+  return decorateOrderWithQr(db, order);
+}
+
+export function cancelAddonOrder(db, code) {
+  const cleanCode = String(code || '').trim().toUpperCase();
+  const raw = getSetting(db, 'addon_order:' + cleanCode, '');
+  if (!raw) throw Object.assign(new Error('not_found'), { status: 404 });
+  const order = JSON.parse(raw);
+  if (order.status === 'paid') return order;
+  order.status = 'cancelled';
+  order.cancelledAt = Date.now();
+  setSetting(db, 'addon_order:' + cleanCode, JSON.stringify(order));
+  return order;
+}
+
+export function fulfillAddonOrder(db, code, source = 'webhook') {
+  const cleanCode = String(code || '').trim().toUpperCase();
+  const raw = getSetting(db, 'addon_order:' + cleanCode, '');
+  if (!raw) throw Object.assign(new Error('not_found'), { status: 404 });
+  const order = JSON.parse(raw);
+  if (order.status === 'paid') {
+    return { ok: true, alreadyPaid: true, order, quota: getAdminQuotaStatus(db, order.userId) };
+  }
+  const now = Date.now();
+  const rec = getAdminQuotaRecord(db, order.userId);
+  const cfg = getQuotaConfig(db);
+  const qty = Math.max(1, Math.trunc(Number(order.qty || 1)));
+  if (order.kind === 'group') {
+    rec.extraGroups += qty;
+    rec.lastUnlockedMax = cfg.baseMaxGroups + rec.extraGroups;
+  } else {
+    rec.extraCoaches += qty;
+    rec.lastUnlockedMax = cfg.baseMaxCoaches + rec.extraCoaches;
+  }
+  rec.lastUnlockedAt = now;
+  rec.lastUnlockedKind = order.kind;
+  rec.lastUnlockedOrder = cleanCode;
+  saveAdminQuotaRecord(db, order.userId, rec);
+
+  order.status = 'paid';
+  order.paidAt = now;
+  order.paidSource = source;
+  setSetting(db, 'addon_order:' + cleanCode, JSON.stringify(order));
+  return {
+    ok: true,
+    alreadyPaid: false,
+    userId: order.userId,
+    kind: order.kind,
+    qty,
+    newMax: rec.lastUnlockedMax,
+    order,
+    quota: getAdminQuotaStatus(db, order.userId)
+  };
+}
+
+export function adjustAdminQuotaManual(db, adminId, { kind, delta } = {}) {
+  if (!adminId || !['group', 'coach'].includes(kind)) throw Object.assign(new Error('invalid'), { status: 400 });
+  const d = Math.trunc(Number(delta || 0));
+  if (!d) throw Object.assign(new Error('invalid'), { status: 400 });
+  const rec = getAdminQuotaRecord(db, adminId);
+  const cfg = getQuotaConfig(db);
+  const now = Date.now();
+  let nextMax = 0;
+  if (kind === 'group') {
+    rec.extraGroups = Math.max(0, rec.extraGroups + d);
+    nextMax = cfg.baseMaxGroups + rec.extraGroups;
+  } else {
+    rec.extraCoaches = Math.max(0, rec.extraCoaches + d);
+    nextMax = cfg.baseMaxCoaches + rec.extraCoaches;
+  }
+  if (d > 0) {
+    rec.lastUnlockedAt = now;
+    rec.lastUnlockedKind = kind;
+    rec.lastUnlockedMax = nextMax;
+    rec.lastUnlockedOrder = 'OWNER-' + now;
+  }
+  saveAdminQuotaRecord(db, adminId, rec);
+  return {
+    ok: true,
+    unlocked: d > 0,
+    userId: adminId,
+    kind,
+    qty: Math.abs(d),
+    newMax: nextMax,
+    quota: getAdminQuotaStatus(db, adminId)
+  };
+}
+
+export function processIncomingBankTransactions(db, payload) {
+  const rawList = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload?.transactions)
+      ? payload.transactions
+      : Array.isArray(payload?.booked)
+        ? payload.booked
+        : payload && typeof payload === 'object'
+          ? [payload]
+          : [];
+  const unlocked = [];
+  for (const tx of rawList) {
+    if (!tx || typeof tx !== 'object') continue;
+    const textParts = [
+      tx.reference,
+      tx.purpose,
+      tx.remittanceInformation,
+      tx.remittanceInformationUnstructured,
+      Array.isArray(tx.remittanceInformationUnstructuredArray) ? tx.remittanceInformationUnstructuredArray.join(' ') : '',
+      tx.description,
+      tx.subject,
+      tx.text,
+      tx.message
+    ].filter(Boolean).join(' ').toUpperCase();
+    if (!textParts) continue;
+    const rawAmt = tx.amount?.amount ?? tx.transactionAmount?.amount ?? tx.amount ?? tx.value ?? '';
+    const amtCents = typeof tx.amountCents === 'number' ? Math.round(tx.amountCents) : parseEuroPriceCents(String(rawAmt));
+    const codeMatches = [...textParts.matchAll(/\bST[-\s]?([A-Z2-9]{6})\b/g)];
+    for (const m of codeMatches) {
+      const code = 'ST-' + m[1];
+      const rawOrder = getSetting(db, 'addon_order:' + code, '');
+      if (!rawOrder) continue;
+      let order;
+      try { order = JSON.parse(rawOrder); } catch { continue; }
+      if (!order || order.status === 'paid' || order.status === 'cancelled') continue;
+      if (order.amountCents > 0 && amtCents < order.amountCents) continue;
+      const res = fulfillAddonOrder(db, code, 'iban_webhook');
+      if (res.ok && !res.alreadyPaid) unlocked.push(res);
+    }
+  }
+  return unlocked;
+}
+
 export function createInitialCoachSubscription(db, userId) {
   const daysRaw = Number(getSetting(db, 'default_trial_days', '14'));
   const days = Number.isFinite(daysRaw) && daysRaw >= 0 ? daysRaw : 14;
@@ -313,9 +1076,12 @@ export function createInitialCoachSubscription(db, userId) {
 
 export function getPublicSubscriptionPlan(db) {
   const daysRaw = Number(getSetting(db, 'default_trial_days', '14'));
+  const qCfg = getQuotaConfig(db);
   return {
     trialDays: Number.isFinite(daysRaw) && daysRaw >= 0 ? daysRaw : 14,
-    priceLabel: getSetting(db, 'price_label', '9,99 € / месяц')
+    priceLabel: getSetting(db, 'price_label', '9,99 € / месяц'),
+    baseMaxGroups: qCfg.baseMaxGroups,
+    baseMaxCoaches: qCfg.baseMaxCoaches
   };
 }
 
@@ -365,6 +1131,7 @@ export function recordDownload(db, kind, userAgent = '') {
 
 export function getOwnerDashboardData(db) {
   const now = Date.now();
+  const qCfg = getQuotaConfig(db);
   const coaches = db.prepare(`
     SELECT u.id, u.email, u.name, u.created_at,
            s.status, s.expires_at, s.note, s.updated_at
@@ -378,6 +1145,7 @@ export function getOwnerDashboardData(db) {
     for (const g of groupIds) {
       membersCount += db.prepare('SELECT count(*) AS n FROM memberships WHERE group_id = ?').get(g.id).n;
     }
+    const qStatus = getAdminQuotaStatus(db, c.id);
     let effectiveStatus = c.status || 'trial';
     if (effectiveStatus !== 'lifetime' && effectiveStatus !== 'blocked' && c.expires_at && c.expires_at <= now) {
       effectiveStatus = 'expired';
@@ -391,6 +1159,11 @@ export function getOwnerDashboardData(db) {
       expiresAt: c.expires_at || null,
       note: c.note || '',
       groupsCount: groupIds.length,
+      maxGroups: qStatus.maxGroups,
+      extraGroups: qStatus.extraGroups,
+      coachesCount: qStatus.coachesUsed,
+      maxCoaches: qStatus.maxCoaches,
+      extraCoaches: qStatus.extraCoaches,
       groupNames: groupIds.map(g => g.name),
       membersCount
     };
@@ -420,8 +1193,18 @@ export function getOwnerDashboardData(db) {
     settings: {
       defaultTrialDays: getSetting(db, 'default_trial_days', '14'),
       priceLabel: getSetting(db, 'price_label', '9,99 € / месяц'),
-      paymentContact: getSetting(db, 'payment_contact', '')
+      paymentContact: getSetting(db, 'payment_contact', ''),
+      defaultMaxGroups: String(qCfg.baseMaxGroups),
+      defaultMaxCoaches: String(qCfg.baseMaxCoaches),
+      extraGroupPrice: qCfg.extraGroupPriceRaw,
+      extraCoachPrice: qCfg.extraCoachPriceRaw,
+      ibanHolder: qCfg.ibanHolder,
+      ibanNumber: qCfg.ibanFormatted || qCfg.ibanNumber,
+      ibanBic: qCfg.ibanBic,
+      ibanWebhookSecret: qCfg.ibanWebhookSecret,
+      ibanReady: qCfg.ibanReady
     },
+    addonOrders: listAllAddonOrders(db).slice(0, 50),
     coaches
   };
 }

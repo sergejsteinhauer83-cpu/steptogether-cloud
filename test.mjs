@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261212a'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261212b'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -95,7 +95,7 @@ try{
  assert.ok(appJs.includes('renderPayPalSettingsCard')&&appJs.includes('payTimestamp')&&appJs.includes('buildPayPalCheckoutUrl')&&appJs.includes('rejectAdminPayClaim')&&appJs.includes('approveAdminPayClaim'),'PayPal settings, timestamp & multi-child payment flow JS present');
  assert.ok(appJs.includes('occupiedChildColorsMap')&&appJs.includes('renderEventAbsenceBox')&&!appJs.includes('${renderCoachAbsencesSummary(e)}')&&appJs.includes('groupReportedAbsencesOnDate')&&appJs.includes('attendanceSortedGroups')&&appJs.includes('staffPaymentGroupsSummary')&&appJs.includes('openPaymentsGroup')&&appJs.includes('closePaymentsGroup')&&appJs.includes('is-fullscreen-chat')&&appJs.includes('SVG_TAB_ONE_PLUS')&&appJs.includes('SVG_TAB_TWO_PLUS')&&appJs.includes('SVG_TAB_MUSIC')&&appJs.includes('SVG_TAB_CLIP')&&appJs.includes('SVG_TAB_FOLDER')&&appJs.includes('is-icon-tabs-v1')&&appJs.includes('openDirectPersonModal')&&appJs.includes('openGroupNoticeForm')&&appJs.includes('media-origin-pill')&&appJs.includes('msg-media-toolbar-right')&&!appJs.includes("<p style=\"margin:0 0 10px\">${esc(startCopyApp('msgNoMedia'))}</p>")&&appJs.includes('notice-aud-badge')&&appJs.includes('stepBackOneScreen')&&appJs.includes('__handleNativeBack')&&appJs.includes('openExitAppConfirmDialog')&&appJs.includes('confirmExitAppYes')&&appJs.includes('syncAppBackHistory')&&appJs.includes('openChatRoomModal')&&appJs.includes('renderGroupSubChatsPane')&&appJs.includes('openChatRoom')&&appJs.includes('closeChatRoom')&&appJs.includes('toggleChatAttachMenu')&&appJs.includes('onChatCameraClick')&&appJs.includes('wa-camera-btn')&&appJs.includes('requestFilesPermission')&&appJs.includes('requestCameraPermission')&&appJs.includes('requestMicPermission')&&appJs.includes('onVoiceBtnPointerDown')&&appJs.includes('onGlobalVoicePointerMove')&&appJs.includes('eraseVoiceRecording')&&appJs.includes('startLiveWaveformLoop')&&appJs.includes('wa-rec-wave')&&appJs.includes('wa-lock-track')&&appJs.includes('wa-attach-sheet')&&appJs.includes('showPhonePermissionDialog')&&appJs.includes("sensitivity:'base',numeric:true")&&appJs.includes('att-back-arrow-btn')&&!appJs.includes('att-date-pills')&&appJs.includes('currentMonthYearLabel')&&appJs.includes('stat-month-badge')&&appJs.includes('<textarea id=')&&appJs.includes('att-abs-reason-block')&&appJs.includes("startCopyApp('absSentNote')")&&!appJs.includes('absSentToast'),'Variant 1 icon tabs, 1-on-1 DM picker, unified media vault with chat origin, targeted notices, voice waveform & permissions JS present');
  const bridgeJs=await (await fetch(base+'/app/bridge.js')).text();
- assert.ok(bridgeJs.includes("new EventSource('/api/stream')")&&bridgeJs.includes('sendInstantChatMessage')&&bridgeJs.includes('saveGroupPayPalUrl')&&bridgeJs.includes('claimPaymentSent')&&bridgeJs.includes('serverInviteQuickShare')&&bridgeJs.includes('saveEventAbsence')&&bridgeJs.includes('createGroupNoticeTargeted')&&bridgeJs.includes('deleteGroupNoticeTargeted')&&bridgeJs.includes('addSpecs')&&bridgeJs.includes('addParentChildDirect')&&bridgeJs.includes('addChildDirectDialog')&&bridgeJs.includes('allowHidden:true')&&bridgeJs.includes('seedSeenIds'),'live SSE stream with background screen-off sync, direct sibling add, PayPal & targeted notices bridge present');
+ assert.ok(bridgeJs.includes("new EventSource('/api/stream')")&&bridgeJs.includes('sendInstantChatMessage')&&bridgeJs.includes('saveGroupPayPalUrl')&&bridgeJs.includes('claimPaymentSent')&&bridgeJs.includes('serverInviteQuickShare')&&bridgeJs.includes('saveEventAbsence')&&bridgeJs.includes('createGroupNoticeTargeted')&&bridgeJs.includes('deleteGroupNoticeTargeted')&&bridgeJs.includes('addSpecs')&&bridgeJs.includes('addParentChildDirect')&&bridgeJs.includes('addChildDirectDialog')&&bridgeJs.includes('openQuotaUpgradeDialog')&&bridgeJs.includes('submitQuotaOrder')&&bridgeJs.includes('allowHidden:true')&&bridgeJs.includes('seedSeenIds'),'live SSE stream with background screen-off sync, direct sibling add, quota IBAN GiroCode modal, PayPal & targeted notices bridge present');
  const appCss=await (await fetch(base+'/app/server.css')).text();
  assert.ok(appCss.includes('#accountUserName')&&appCss.includes('color: var(--theme-accent) !important')&&appCss.includes('select#pickerYear')&&appCss.includes('.msg-tab-label'),'theme-colored header name, widened year frame & msg-tab-label styles present');
  assert.ok(appCss.includes('themeSheetSlideUp')&&appCss.includes('scroll-snap-type: x mandatory')&&appCss.includes('#themeDialog::backdrop'),'swipeable bottom theme sheet CSS without blur present');
@@ -452,6 +452,110 @@ try{
  const addOtherGroupKid=await request('parent/children',{cookie:parent,body:{inviteToken:otherGroupTok,firstName:'Лев',lastName:'ВтораяГруппа',color:'#2067b2'}});
  assert.equal(addOtherGroupKid.status,201,'logged-in parent joined a second new group via invite token in-app without logging out');
  assert.equal(addOtherGroupKid.json.data.coachGroups.length,2,'parent sees both groups seamlessly');
+
+ // Базовые лимиты (1 администратор, до 3 коучей и до 10 групп всего) + расширение через Пульт и автооплата по немецкому IBAN (GiroCode QR + вебхук банка):
+ const initAdminQ=(await request('state',{cookie:login.cookie})).json.data.adminQuota;
+ assert.equal(initAdminQ.baseMaxGroups,10,'default base max groups is 10');
+ assert.equal(initAdminQ.baseMaxCoaches,3,'default base max coaches is 3');
+ assert.equal(initAdminQ.groupsUsed,1,'coach1 starts with 1 group');
+ assert.equal(initAdminQ.coachesUsed,1,'coach1 starts with 1 coach');
+
+ const grp2=(await request('groups',{cookie:login.cookie,body:{name:'Группа 2'}})).json.id;
+ assert.ok(grp2,'created group 2');
+ // Тот же самый коуч #1 вступает во вторую группу этого же администратора — слот нового коуча НЕ тратится (остаётся 1 из 3):
+ const asstUrlGrp2=(await request('invites',{cookie:login.cookie,body:{group:grp2,role:'assistant'}})).json.url;
+ assert.equal((await request('join',{cookie:assistant,body:{token:tok(asstUrlGrp2)}})).status,200,'existing coach 1 can join second group of same admin');
+ assert.equal((await request('state',{cookie:login.cookie})).json.data.adminQuota.coachesUsed,1,'distinct coach count remains 1 when same coach assists in 2 groups');
+
+ // Добавляем коуча #2 и коуча #3 (достигаем лимита 3 из 3):
+ const preIssuedAsstTok=tok((await request('invites',{cookie:login.cookie,body:{group,role:'assistant'}})).json.url);
+ const coachA2=await signup('coach-a2@example.test',preIssuedAsstTok);
+ assert.equal((await request('join',{cookie:coachA2,body:{token:preIssuedAsstTok}})).status,200,'coach 2 joined');
+ const asstTok3=tok((await request('invites',{cookie:login.cookie,body:{group,role:'assistant'}})).json.url);
+ const coachA3=await signup('coach-a3@example.test',asstTok3);
+ assert.equal((await request('join',{cookie:coachA3,body:{token:asstTok3}})).status,200,'coach 3 joined');
+ assert.equal((await request('state',{cookie:login.cookie})).json.data.adminQuota.coachesUsed,3,'coachesUsed reached 3/3');
+
+ // Уже существующий коуч #2 всё ещё может подключиться ко 2-й группе этого же администратора по ранее выданной ссылке:
+ assert.equal((await request('join',{cookie:coachA2,body:{token:tok(asstUrlGrp2)}})).status,200,'existing coach 2 can still join another group of same admin at 3/3');
+
+ // Попытка создать приглашение для 4-го коуча или войти 4-му новому человеку блокируется с кодом coach_limit_reached:
+ const fourthInviteRes=await request('invites',{cookie:login.cookie,body:{group,role:'assistant'}});
+ assert.equal(fourthInviteRes.status,403,'4th coach invite blocked at 3/3 limit');
+ assert.equal(fourthInviteRes.json.error,'coach_limit_reached');
+ const fourthJoinLinkRes=await request('join-link',{body:{token:preIssuedAsstTok,role:'assistant',firstName:'Четвёртый',lastName:'Коуч',email:'coach-a4@example.test',password}});
+ assert.equal(fourthJoinLinkRes.status,403,'4th distinct coach blocked on join-link');
+ assert.equal(fourthJoinLinkRes.json.error,'coach_limit_reached');
+ assert.equal(Boolean(app.db.prepare('SELECT 1 FROM users WHERE email=?').get('coach-a4@example.test')),false,'no orphan user row created when join-link rejected by coach quota');
+
+ // Создаём группы #3..#10 (достигаем лимита 10 групп):
+ for(let gi=3;gi<=10;gi++){
+  const gr=await request('groups',{cookie:login.cookie,body:{name:'Группа '+gi}});
+  assert.equal(gr.status,201,'created group '+gi);
+ }
+ const stAt10=(await request('state',{cookie:login.cookie})).json;
+ assert.equal(stAt10.data.adminQuota.groupsUsed,10,'groupsUsed reached 10/10');
+ // Переименование уже существующей группы при 10/10 работает свободно:
+ const renameAt10=await request('state',{cookie:login.cookie,method:'PUT',body:{version:stAt10.version,ops:[{entity:'group',value:{id:grp2,name:'Группа 2 Переименована'}}]}});
+ assert.equal(renameAt10.status,200,'renaming existing group allowed at 10/10');
+ // Попытка создать 11-ю группу блокируется и через POST /api/groups, и через PUT /api/state:
+ const g11Post=await request('groups',{cookie:login.cookie,body:{name:'Группа 11'}});
+ assert.equal(g11Post.status,403,'11th group blocked via POST /api/groups');
+ assert.equal(g11Post.json.error,'group_limit_reached');
+ const g11Put=await request('state',{cookie:login.cookie,method:'PUT',body:{version:renameAt10.json.version,ops:[{entity:'group',value:{id:'group-11-attempt',name:'Группа 11'}}]}});
+ assert.equal(g11Put.status,403,'11th group blocked via PUT /api/state');
+ assert.equal(g11Put.json.error,'group_limit_reached');
+ // Другой независимый администратор (second) свободно создаёт свои группы:
+ assert.equal((await request('groups',{cookie:second,body:{name:'Вторая студия'}})).status,201,'independent admin unaffected by first admin quota');
+
+ // Режим 1 (пока цена и IBAN не заполнены): запрос +1 коуча -> подтверждение в Пульте Владельца -> мгновенное SSE-уведомление и открытие 4-го слота:
+ const adminQuotaSse=await openSseCollector(login.cookie);
+ const reqCoachOrd=await request('quota/orders',{cookie:login.cookie,body:{kind:'coach',qty:1}});
+ assert.equal(reqCoachOrd.status,201,'created coach expansion request order');
+ assert.equal(reqCoachOrd.json.order.mode,'request');
+ assert.match(reqCoachOrd.json.order.code,/^ST-[A-Z2-9]{6}$/);
+ const dashWithOrd=(await request('owner/dashboard',{cookie:ownerLogin.cookie})).json;
+ assert.ok(dashWithOrd.addonOrders.some(o=>o.code===reqCoachOrd.json.order.code),'owner dashboard lists pending expansion order');
+ const fulfillCoach=await request('owner/quota',{cookie:ownerLogin.cookie,body:{orderCode:reqCoachOrd.json.order.code,action:'fulfill'}});
+ assert.equal(fulfillCoach.status,200,'owner fulfilled +1 coach request');
+ await new Promise(r=>setTimeout(r,80));
+ assert.ok(adminQuotaSse.events.some(e=>e.kind==='quota-unlocked'&&e.limitKind==='coach'&&e.newMax===4),'admin received instant live SSE quota-unlocked notification for coach');
+ const afterCoachUnlock=(await request('state',{cookie:login.cookie})).json.data.adminQuota;
+ assert.equal(afterCoachUnlock.maxCoaches,4,'maxCoaches expanded to 4');
+ assert.equal((await request('invites',{cookie:login.cookie,body:{group,role:'assistant'}})).status,201,'admin can now invite 4th coach immediately');
+
+ // Режим 2 (немецкий IBAN + цена -> генерация банковского EPC GiroCode SVG QR + автоматическое включение вебхуком банка):
+ const curDashSettings=dashWithOrd.settings;
+ assert.equal((await request('owner/settings',{cookie:ownerLogin.cookie,body:{...curDashSettings,ibanHolder:'Sergej Steinhauer',ibanNumber:'DE00123456789012345678',extraGroupPrice:'7,50',extraCoachPrice:'5,00'}})).status,400,'invalid IBAN checksum rejected cleanly');
+ const saveIbanRes=await request('owner/settings',{cookie:ownerLogin.cookie,body:{...curDashSettings,defaultMaxGroups:10,defaultMaxCoaches:3,ibanHolder:'Sergej Steinhauer',ibanNumber:'DE89 3704 0044 0532 0130 00',ibanBic:'COBADEFFXXX',extraGroupPrice:'7,50',extraCoachPrice:'5,00'}});
+ assert.equal(saveIbanRes.status,200,'valid German IBAN and prices saved in Owner Panel');
+ const dashIban=(await request('owner/dashboard',{cookie:ownerLogin.cookie})).json;
+ assert.equal(dashIban.settings.ibanReady,true,'ibanReady active');
+ const wbSecret=dashIban.settings.ibanWebhookSecret;
+ assert.ok(wbSecret.length>=16,'webhook secret generated');
+
+ const ibanGrpOrd=await request('quota/orders',{cookie:login.cookie,body:{kind:'group',qty:2}});
+ assert.equal(ibanGrpOrd.status,201,'created +2 groups IBAN order');
+ assert.equal(ibanGrpOrd.json.order.mode,'iban');
+ assert.equal(ibanGrpOrd.json.order.amountCents,1500,'2 x 7,50 EUR = 1500 cents');
+ assert.ok(String(ibanGrpOrd.json.order.qrSvgDataUrl||'').startsWith('data:image/svg+xml;base64,'),'local SVG GiroCode QR generated without external calls');
+ const svgDecoded=Buffer.from(ibanGrpOrd.json.order.qrSvgDataUrl.slice('data:image/svg+xml;base64,'.length),'base64').toString('utf8');
+ assert.ok(svgDecoded.includes('<svg ')&&svgDecoded.includes('<path '),'valid crisp SVG QR path rendered');
+ assert.equal((await request(`quota/orders/${ibanGrpOrd.json.order.code}/claim`,{cookie:login.cookie,body:{}})).status,200,'admin marked IBAN transfer sent');
+
+ // Вебхук банка: чужой ключ -> 401, неполная сумма -> не открывает, полная сумма с кодом ST-XXXXXX -> открывает автоматически за долю секунды!
+ const badWb=await fetch(`${base}/api/webhooks/bank-incoming?secret=wrong-secret`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({amount:'15.00',purpose:ibanGrpOrd.json.order.code})});
+ assert.equal(badWb.status,401,'bank webhook rejects wrong secret');
+ const shortAmtWb=await fetch(`${base}/api/webhooks/bank-incoming`,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${wbSecret}`},body:JSON.stringify({amount:'5.00',remittanceInformationUnstructured:ibanGrpOrd.json.order.code})});
+ assert.equal((await shortAmtWb.json()).unlockedCount,0,'underpaid transfer does not unlock order');
+ const realBankWb=await fetch(`${base}/api/webhooks/bank-incoming`,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${wbSecret}`},body:JSON.stringify({transactions:[{amount:{amount:'15.00',currency:'EUR'},remittanceInformationUnstructured:`Echtzeitueberweisung ${ibanGrpOrd.json.order.code} StepTogether`}]})});
+ assert.equal(realBankWb.status,200);
+ const realBankJson=await realBankWb.json();
+ assert.equal(realBankJson.unlockedCount,1,'bank incoming webhook unlocked order automatically');
+ await new Promise(r=>setTimeout(r,80));
+ assert.ok(adminQuotaSse.events.some(e=>e.kind==='quota-unlocked'&&e.limitKind==='group'&&e.newMax===12),'admin received instant live SSE notification when IBAN transfer arrived');
+ adminQuotaSse.close();
+ assert.equal((await request('groups',{cookie:login.cookie,body:{name:'Группа 11 Авто'}})).status,201,'admin immediately creates 11th group after automatic IBAN unlock');
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
