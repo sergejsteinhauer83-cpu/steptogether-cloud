@@ -1092,6 +1092,88 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     if(route==='/api/join'&&req.method==='POST'){
      const b=await body(req),invite=get('SELECT * FROM invites WHERE hash=? AND revoked=0',digest(str(b.token,100)));if(!invite)fail(400,'invalid_invite');const child=invite.role==='parent'?str(b.child,100):'';if(invite.role==='parent'&&!child)fail(400,'child_required');run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child) VALUES(?,?,?,?,?)',id(),user.id,invite.group_id,invite.role,child);return response(res,200,{ok:true});
     }
+    if(route==='/api/parent/children'&&req.method==='POST'){
+     const b=await body(req,32768);
+     const rawToken=str(b?.inviteToken,120);
+     let targetGid=str(b?.groupId,150);
+     let isPartnerLink=false,partnerSourceUid='';
+     if(rawToken){
+      const inv=get('SELECT * FROM invites WHERE hash=? AND revoked=0',digest(rawToken));
+      if(!inv||inv.role!=='parent')fail(400,'invalid_invite');
+      if(String(inv.child_id||'').startsWith('partner:')){
+       isPartnerLink=true;
+       partnerSourceUid=String(inv.child_id).slice(8);
+      }else{
+       targetGid=inv.group_id;
+      }
+     }
+     if(isPartnerLink){
+      const srcRows=all("SELECT * FROM memberships WHERE user_id=? AND role='parent'",partnerSourceUid);
+      if(!srcRows.length)fail(400,'invalid_invite');
+      if(partnerSourceUid!==user.id){
+       for(const src of srcRows){
+        let srcDetails={};try{srcDetails=JSON.parse(src.details||'{}')}catch{}
+        const canonicalId=srcDetails.linkedFrom||src.id;
+        const already=all("SELECT id,details FROM memberships WHERE user_id=? AND group_id=? AND role='parent'",user.id,src.group_id).some(r=>{try{const d=JSON.parse(r.details||'{}');return r.id===canonicalId||d.linkedFrom===canonicalId}catch{return false}});
+        if(!already){
+         run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),user.id,src.group_id,'parent',src.child,JSON.stringify({...srcDetails,linkedFrom:canonicalId}));
+        }
+       }
+      }
+      const state=getWorkspaceState(db,user);
+      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+      return response(res,200,{...state,appearance});
+     }
+     if(!targetGid||!get('SELECT id FROM groups WHERE id=?',targetGid))fail(400,'invalid');
+     const existingParentRows=all("SELECT * FROM memberships WHERE user_id=? AND group_id=? AND role='parent'",user.id,targetGid);
+     if(!rawToken&&!existingParentRows.length)fail(403,'forbidden');
+     const firstName=str(b?.firstName,100),lastName=str(b?.lastName,100);
+     if(!firstName||!lastName)fail(400,'name_required');
+     const fullChild=[firstName,lastName].filter(Boolean).join(' ').trim();
+     const normFull=fullChild.toLowerCase();
+     const dup=existingParentRows.some(r=>{
+      let d={};try{d=JSON.parse(r.details||'{}')}catch{}
+      const existingFull=([d.firstName,d.lastName].filter(Boolean).join(' ').trim()||String(r.child||'').trim()).toLowerCase();
+      return existingFull===normFull;
+     });
+     if(dup)fail(409,'duplicate_child');
+     const rawBirth=str(b?.birthDate,20);
+     const birthDate=/^\d{4}-\d{2}-\d{2}$/.test(rawBirth)?rawBirth:'';
+     const shareBirthday=Boolean(b?.shareBirthday);
+     const color=str(b?.color,20);
+     const newMid=id();
+     const detJson=JSON.stringify({firstName,lastName,birthDate,shareBirthday});
+     const partnerUids=new Set();
+     for(const myRow of existingParentRows){
+      let md={};try{md=JSON.parse(myRow.details||'{}')}catch{}
+      const myCanon=md.linkedFrom||myRow.id;
+      for(const otherRow of all("SELECT id,user_id,details FROM memberships WHERE group_id=? AND role='parent' AND user_id!=?",targetGid,user.id)){
+       let od={};try{od=JSON.parse(otherRow.details||'{}')}catch{}
+       if(otherRow.id===myCanon||od.linkedFrom===myCanon||od.linkedFrom===myRow.id){
+        partnerUids.add(otherRow.user_id);
+       }
+      }
+     }
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      run('INSERT INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',newMid,user.id,targetGid,'parent',fullChild,detJson);
+      for(const pUid of partnerUids){
+       run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),pUid,targetGid,'parent',fullChild,JSON.stringify({firstName,lastName,birthDate,shareBirthday,linkedFrom:newMid}));
+      }
+      if(/^#[0-9a-f]{6}$/i.test(color)){
+       const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+       const prefs=rawPrefs?JSON.parse(rawPrefs):{};
+       prefs.childColors={...(prefs.childColors||{}),['child-'+newMid]:color.toLowerCase()};
+       prefs.selectedChildId='child-'+newMid;
+       run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
+      }
+      db.exec('COMMIT');
+     }catch(err){db.exec('ROLLBACK');throw err}
+     broadcastToGroup(targetGid,{kind:'member-join',groupId:targetGid,actorId:user.id,ts:Date.now()});
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,201,{...state,appearance,childId:'child-'+newMid});
+    }
     if(route==='/api/events'&&req.method==='POST'){const b=await body(req),a=groupAccess(user,b.group);if(a.role!=='coach'&&!(a.role==='assistant'&&a.permissions.createEvents))fail(403,'forbidden');const e=eventFields(b),eid=id();run('INSERT INTO events(id,group_id,author_id,title,type,date,start,end,details) VALUES(?,?,?,?,?,?,?,?,?)',eid,b.group,user.id,e.title,e.type,e.date,e.start,e.end,JSON.stringify({customType:e.customType}));return response(res,201,{id:eid})}
     const eventMatch=route.match(/^\/api\/events\/([a-f0-9-]+)$/);
     if(eventMatch&&req.method==='PUT'){const e=get('SELECT * FROM events WHERE id=?',eventMatch[1]);if(!e)fail(404,'not_found');const a=groupAccess(user,e.group_id);if(a.role!=='coach'&&!(a.role==='assistant'&&(a.permissions.editAll||(a.permissions.editOwn&&own(e.author_id,user.id)))))fail(403,'forbidden');const next=eventFields(await body(req));let det={};try{det=JSON.parse(e.details||'{}')}catch{}det.customType=next.customType;run('UPDATE events SET title=?,type=?,date=?,start=?,end=?,details=? WHERE id=?',next.title,next.type,next.date,next.start,next.end,JSON.stringify(det),e.id);return response(res,200,{ok:true})}

@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261210l'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261212a'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -95,7 +95,7 @@ try{
  assert.ok(appJs.includes('renderPayPalSettingsCard')&&appJs.includes('payTimestamp')&&appJs.includes('buildPayPalCheckoutUrl')&&appJs.includes('rejectAdminPayClaim')&&appJs.includes('approveAdminPayClaim'),'PayPal settings, timestamp & multi-child payment flow JS present');
  assert.ok(appJs.includes('occupiedChildColorsMap')&&appJs.includes('renderEventAbsenceBox')&&!appJs.includes('${renderCoachAbsencesSummary(e)}')&&appJs.includes('groupReportedAbsencesOnDate')&&appJs.includes('attendanceSortedGroups')&&appJs.includes('staffPaymentGroupsSummary')&&appJs.includes('openPaymentsGroup')&&appJs.includes('closePaymentsGroup')&&appJs.includes('is-fullscreen-chat')&&appJs.includes('SVG_TAB_ONE_PLUS')&&appJs.includes('SVG_TAB_TWO_PLUS')&&appJs.includes('SVG_TAB_MUSIC')&&appJs.includes('SVG_TAB_CLIP')&&appJs.includes('SVG_TAB_FOLDER')&&appJs.includes('is-icon-tabs-v1')&&appJs.includes('openDirectPersonModal')&&appJs.includes('openGroupNoticeForm')&&appJs.includes('media-origin-pill')&&appJs.includes('msg-media-toolbar-right')&&!appJs.includes("<p style=\"margin:0 0 10px\">${esc(startCopyApp('msgNoMedia'))}</p>")&&appJs.includes('notice-aud-badge')&&appJs.includes('stepBackOneScreen')&&appJs.includes('__handleNativeBack')&&appJs.includes('openExitAppConfirmDialog')&&appJs.includes('confirmExitAppYes')&&appJs.includes('syncAppBackHistory')&&appJs.includes('openChatRoomModal')&&appJs.includes('renderGroupSubChatsPane')&&appJs.includes('openChatRoom')&&appJs.includes('closeChatRoom')&&appJs.includes('toggleChatAttachMenu')&&appJs.includes('onChatCameraClick')&&appJs.includes('wa-camera-btn')&&appJs.includes('requestFilesPermission')&&appJs.includes('requestCameraPermission')&&appJs.includes('requestMicPermission')&&appJs.includes('onVoiceBtnPointerDown')&&appJs.includes('onGlobalVoicePointerMove')&&appJs.includes('eraseVoiceRecording')&&appJs.includes('startLiveWaveformLoop')&&appJs.includes('wa-rec-wave')&&appJs.includes('wa-lock-track')&&appJs.includes('wa-attach-sheet')&&appJs.includes('showPhonePermissionDialog')&&appJs.includes("sensitivity:'base',numeric:true")&&appJs.includes('att-back-arrow-btn')&&!appJs.includes('att-date-pills')&&appJs.includes('currentMonthYearLabel')&&appJs.includes('stat-month-badge')&&appJs.includes('<textarea id=')&&appJs.includes('att-abs-reason-block')&&appJs.includes("startCopyApp('absSentNote')")&&!appJs.includes('absSentToast'),'Variant 1 icon tabs, 1-on-1 DM picker, unified media vault with chat origin, targeted notices, voice waveform & permissions JS present');
  const bridgeJs=await (await fetch(base+'/app/bridge.js')).text();
- assert.ok(bridgeJs.includes("new EventSource('/api/stream')")&&bridgeJs.includes('sendInstantChatMessage')&&bridgeJs.includes('saveGroupPayPalUrl')&&bridgeJs.includes('claimPaymentSent')&&bridgeJs.includes('serverInviteQuickShare')&&bridgeJs.includes('saveEventAbsence')&&bridgeJs.includes('createGroupNoticeTargeted')&&bridgeJs.includes('deleteGroupNoticeTargeted')&&bridgeJs.includes('addSpecs'),'live SSE stream, instant message sender, PayPal bridge, quick invite share, event absence & targeted notices bridge present');
+ assert.ok(bridgeJs.includes("new EventSource('/api/stream')")&&bridgeJs.includes('sendInstantChatMessage')&&bridgeJs.includes('saveGroupPayPalUrl')&&bridgeJs.includes('claimPaymentSent')&&bridgeJs.includes('serverInviteQuickShare')&&bridgeJs.includes('saveEventAbsence')&&bridgeJs.includes('createGroupNoticeTargeted')&&bridgeJs.includes('deleteGroupNoticeTargeted')&&bridgeJs.includes('addSpecs')&&bridgeJs.includes('addParentChildDirect')&&bridgeJs.includes('addChildDirectDialog')&&bridgeJs.includes('allowHidden:true')&&bridgeJs.includes('seedSeenIds'),'live SSE stream with background screen-off sync, direct sibling add, PayPal & targeted notices bridge present');
  const appCss=await (await fetch(base+'/app/server.css')).text();
  assert.ok(appCss.includes('#accountUserName')&&appCss.includes('color: var(--theme-accent) !important')&&appCss.includes('select#pickerYear')&&appCss.includes('.msg-tab-label'),'theme-colored header name, widened year frame & msg-tab-label styles present');
  assert.ok(appCss.includes('themeSheetSlideUp')&&appCss.includes('scroll-snap-type: x mandatory')&&appCss.includes('#themeDialog::backdrop'),'swipeable bottom theme sheet CSS without blur present');
@@ -106,13 +106,15 @@ try{
   const locCtx={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
   locCtx.globalThis=locCtx;
   vm.runInNewContext(readFileSync('public/app/i18n.js','utf8')+'\n'+readFileSync('public/auth-locales.js','utf8')+'\nwindow.__i18n=I18N;window.__start=START_AUTH_COPY;window.__extra=EXTRA_COPY;',locCtx);
-  for(const [fn,dictMap]of [['t',locCtx.window.__i18n],['startCopyApp',locCtx.window.__start],['xCopy',locCtx.window.__extra]]){
-   const re=new RegExp('\\b'+fn+'\\(\'([a-zA-Z0-9_]+)\'\\)','g');
-   let m;
-   while((m=re.exec(appJs))){
-    const k=m[1];
-    for(const [lc,dict]of Object.entries(dictMap)){
-     assert.ok(dict&&dict[k],`Missing ${fn}('${k}') in locale ${lc}`);
+  for(const [srcCode,pairs]of [[appJs,[['t',locCtx.window.__i18n],['startCopyApp',locCtx.window.__start],['xCopy',locCtx.window.__extra]]],[bridgeJs,[['t',locCtx.window.__i18n],['startAuthCopy',locCtx.window.__start],['xCopy',locCtx.window.__extra]]]]){
+   for(const [fn,dictMap]of pairs){
+    const re=new RegExp('\\b'+fn+'\\(\'([a-zA-Z0-9_]+)\'\\)','g');
+    let m;
+    while((m=re.exec(srcCode))){
+     const k=m[1];
+     for(const [lc,dict]of Object.entries(dictMap)){
+      assert.ok(dict&&dict[k],`Missing ${fn}('${k}') in locale ${lc}`);
+     }
     }
    }
   }
@@ -433,6 +435,23 @@ try{
  assert.equal((await request(`groups/${group}/notices/${nKids.json.noticeId}`,{cookie:assistant,method:'DELETE',body:{}})).status,403,'coach cannot delete admin notice');
  assert.equal((await request(`groups/${group}/notices/${nParents.json.noticeId}`,{cookie:assistant,method:'DELETE',body:{}})).status,200,'coach can delete own notice');
  assert.equal((await request(`groups/${group}/notices/${nKids.json.noticeId}`,{cookie:login.cookie,method:'DELETE',body:{}})).status,200,'admin deleted kids notice');
+
+ // Прямое добавление второго/третьего ребёнка родителем в свою группу без ссылки + вступление в другую новую группу по ссылке:
+ assert.equal((await request('parent/children',{cookie:parent,body:{groupId:otherGroup,firstName:'Лев',lastName:'Тест'}})).status,403,'parent cannot directly add child into foreign group without invite');
+ assert.equal((await request('parent/children',{cookie:parent,body:{groupId:group,firstName:'Лев',lastName:''}})).status,400,'lastName required when adding child');
+ const addThirdKid=await request('parent/children',{cookie:parent,body:{groupId:group,firstName:'Лев',lastName:'Тест',birthDate:'2019-06-15',shareBirthday:true,color:'#187567'}});
+ assert.equal(addThirdKid.status,201,'parent added sibling directly into existing group without invite link');
+ assert.ok(addThirdKid.json.childId,'new childId returned');
+ assert.equal(addThirdKid.json.data.parentChildren.length,3,'parent now sees 3 children in family');
+ assert.equal(addThirdKid.json.data.childColors[addThirdKid.json.childId],'#187567','chosen unique color saved for new child');
+ assert.equal((await request('parent/children',{cookie:parent,body:{groupId:group,firstName:'Лев',lastName:'Тест'}})).status,409,'duplicate sibling in same group rejected');
+ assert.ok((await request('state',{cookie:login.cookie})).json.data.parentChildren.some(c=>c.firstName==='Лев'&&c.lastName==='Тест'),'administrator immediately sees newly added sibling');
+
+ const otherGroupInvite=(await request('invites',{cookie:second,body:{group:otherGroup,role:'parent'}})).json.url;
+ const otherGroupTok=tok(otherGroupInvite);
+ const addOtherGroupKid=await request('parent/children',{cookie:parent,body:{inviteToken:otherGroupTok,firstName:'Лев',lastName:'ВтораяГруппа',color:'#2067b2'}});
+ assert.equal(addOtherGroupKid.status,201,'logged-in parent joined a second new group via invite token in-app without logging out');
+ assert.equal(addOtherGroupKid.json.data.coachGroups.length,2,'parent sees both groups seamlessly');
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');

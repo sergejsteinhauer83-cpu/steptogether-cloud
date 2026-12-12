@@ -263,7 +263,7 @@ export function getWorkspaceState(db,user){
  const photoUrlFor=key=>{if(!key)return '';const row=db.prepare('SELECT updated_at FROM user_photos WHERE photo_key=?').get(key);return row?`/api/photo/${encodeURIComponent(key)}?v=${row.updated_at}`:''};
  const own=db.prepare('SELECT * FROM groups WHERE owner_id=?').all(user.id),member=db.prepare('SELECT m.*,g.name as group_name,g.owner_id,g.chat_policy,u.name as coach FROM memberships m JOIN groups g ON m.group_id=g.id JOIN users u ON u.id=g.owner_id WHERE m.user_id=?').all(user.id);
  const role=user.base_role==='coach'?'teacher':member.some(m=>m.role==='assistant')?'assistant':member.some(m=>m.role==='parent')?'parent':'student';
- const groupRows=role==='teacher'?own:member.filter(m=>m.role===(role==='student'?'student':role)).map(m=>({id:m.group_id,name:m.group_name,owner_id:m.owner_id,chat_policy:m.chat_policy}));
+ const groupRows=role==='teacher'?own:member.map(m=>({id:m.group_id,name:m.group_name,owner_id:m.owner_id,chat_policy:m.chat_policy}));
  const groups=[...new Map(groupRows.map(g=>[g.id,g])).values()];
  const prefs=json(db.prepare('SELECT value FROM preferences WHERE user_id=?').get(user.id)?.value);
  const allowedIds=new Set(groups.map(g=>g.id));
