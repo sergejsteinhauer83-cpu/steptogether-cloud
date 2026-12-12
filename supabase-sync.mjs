@@ -74,6 +74,38 @@ export function initCloudSchema(db) {
   `);
 }
 
+const DEFAULT_APK_SHA256 = '0E:21:AB:4A:C5:83:30:14:7C:33:16:F5:EF:69:8B:89:7C:1D:F9:17:DC:BC:8B:80:FE:3E:2B:02:B1:14:38:43';
+
+export function sanitizeStoreHttpsUrl(raw) {
+  const s = String(raw || '').trim().slice(0, 400);
+  if (!s) return '';
+  try {
+    const u = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s);
+    if (u.protocol !== 'https:') return '';
+    return u.href;
+  } catch {
+    return '';
+  }
+}
+
+export function getAppDistributionConfig(db) {
+  const pkg = String(getSetting(db, 'android_package_name', 'app.nashascena.demo') || 'app.nashascena.demo').trim();
+  const rawFps = String(getSetting(db, 'android_sha256_fingerprints', DEFAULT_APK_SHA256) || '');
+  const fps = [...new Set(
+    [DEFAULT_APK_SHA256, ...rawFps.split(/[\s,;]+/)]
+      .map((x) => x.trim().toUpperCase())
+      .filter((x) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(x))
+  )];
+  return {
+    androidPackage: /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/.test(pkg) ? pkg : 'app.nashascena.demo',
+    sha256Fingerprints: fps,
+    googlePlayUrl: sanitizeStoreHttpsUrl(getSetting(db, 'google_play_url', '')),
+    appleStoreUrl: sanitizeStoreHttpsUrl(getSetting(db, 'apple_store_url', '')),
+    macStoreUrl: sanitizeStoreHttpsUrl(getSetting(db, 'mac_store_url', '')),
+    appleAppId: String(getSetting(db, 'apple_app_id', '') || '').trim().slice(0, 120)
+  };
+}
+
 export function ensureDefaultSettings(db) {
   const defaults = [
     ['default_trial_days', '14'],
@@ -86,7 +118,13 @@ export function ensureDefaultSettings(db) {
     ['iban_holder', ''],
     ['iban_number', ''],
     ['iban_bic', ''],
-    ['iban_webhook_secret', randomBytes(20).toString('base64url')]
+    ['iban_webhook_secret', randomBytes(20).toString('base64url')],
+    ['google_play_url', ''],
+    ['apple_store_url', ''],
+    ['mac_store_url', ''],
+    ['android_package_name', 'app.nashascena.demo'],
+    ['android_sha256_fingerprints', DEFAULT_APK_SHA256],
+    ['apple_app_id', '']
   ];
   const stmt = db.prepare('INSERT OR IGNORE INTO platform_settings(key, value) VALUES (?, ?)');
   for (const [k, v] of defaults) stmt.run(k, v);
@@ -1176,6 +1214,7 @@ export function getOwnerDashboardData(db) {
   const totalEvents = db.prepare('SELECT count(*) AS n FROM events').get().n;
   const totalAnnotations = db.prepare('SELECT count(*) AS n FROM annotations').get().n;
 
+  const distCfg = getAppDistributionConfig(db);
   return {
     stats: {
       apkDownloads,
@@ -1202,7 +1241,12 @@ export function getOwnerDashboardData(db) {
       ibanNumber: qCfg.ibanFormatted || qCfg.ibanNumber,
       ibanBic: qCfg.ibanBic,
       ibanWebhookSecret: qCfg.ibanWebhookSecret,
-      ibanReady: qCfg.ibanReady
+      ibanReady: qCfg.ibanReady,
+      googlePlayUrl: distCfg.googlePlayUrl,
+      appleStoreUrl: distCfg.appleStoreUrl,
+      macStoreUrl: distCfg.macStoreUrl,
+      appleAppId: distCfg.appleAppId,
+      androidSha256Fingerprints: distCfg.sha256Fingerprints.join(', ')
     },
     addonOrders: listAllAddonOrders(db).slice(0, 50),
     coaches

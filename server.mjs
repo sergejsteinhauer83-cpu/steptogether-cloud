@@ -12,7 +12,7 @@ import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {sendConfiguredMail} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
-import {adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,initCloudSchema,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeIban,processIncomingBankTransactions,recordDownload} from './supabase-sync.mjs';
+import {adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,initCloudSchema,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeIban,processIncomingBankTransactions,recordDownload,sanitizeStoreHttpsUrl} from './supabase-sync.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
 const digest=v=>createHash('sha256').update(v).digest('hex'),id=()=>randomUUID(),token=()=>randomBytes(32).toString('base64url');
 const rights=['createEvents','editOwn','editAll','inviteParents','inviteStudents','managePayments','manageAttendance','viewParentPhones','deleteGroups'];
@@ -185,9 +185,100 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     }
     return response(res,200,{ok:true,scope:publicOrigin?'internet':host==='127.0.0.1'?'this-computer':'network',publicOrigin,supabase:cloudSync.enabled});
    }
+   if(route==='/.well-known/assetlinks.json'&&req.method==='GET'){
+    const dist=getAppDistributionConfig(db);
+    return response(res,200,[{relation:['delegate_permission/common.handle_all_urls'],target:{namespace:'android_app',package_name:dist.androidPackage,sha256_cert_fingerprints:dist.sha256Fingerprints}}]);
+   }
+   if((route==='/.well-known/apple-app-site-association'||route==='/apple-app-site-association')&&req.method==='GET'){
+    const dist=getAppDistributionConfig(db);
+    const appIDs=dist.appleAppId?[dist.appleAppId]:[];
+    return response(res,200,{applinks:{apps:[],details:appIDs.map(appID=>({appID,paths:['/?invite=*','/invite/*','/app/*']}))}});
+   }
+   if(route==='/api/app-distribution'&&req.method==='GET'){
+    const dist=getAppDistributionConfig(db);
+    const hasApk=Boolean(downloadAPK&&statSync(downloadAPK,{throwIfNoEntry:false})?.isFile());
+    return response(res,200,{androidPackage:dist.androidPackage,googlePlayUrl:dist.googlePlayUrl,appleStoreUrl:dist.appleStoreUrl,macStoreUrl:dist.macStoreUrl,directApkUrl:hasApk?'/download/StepTogether.apk':''});
+   }
    if(route==='/api/subscription-plan'&&req.method==='GET')return response(res,200,getPublicSubscriptionPlan(db));
-   if(route==='/api/app-link'&&req.method==='GET'){const invite=str(url.searchParams.get('invite'),100);if(invite&&!get('SELECT hash FROM invites WHERE hash=? AND revoked=0',digest(invite)))fail(400,'invalid_invite');return response(res,200,{url:homeIdentity.appLink(publicOrigin||origin,invite)})}
-   if(route==='/api/invite-info'&&req.method==='GET'){const i=get('SELECT i.role,i.child_id,g.name FROM invites i JOIN groups g ON i.group_id=g.id WHERE i.hash=? AND i.revoked=0',digest(str(url.searchParams.get('token'),100)));if(!i)fail(400,'invalid_invite');const isPartner=String(i.child_id||'').startsWith('partner:');const linked=!isPartner&&i.child_id?get('SELECT child,details FROM memberships WHERE id=?',i.child_id):null;let childFirstName='',childLastName='';if(linked){try{const d=JSON.parse(linked.details||'{}');childFirstName=d.firstName||'';childLastName=d.lastName||''}catch{}if(!childFirstName&&linked.child){const parts=linked.child.trim().split(/\s+/);childFirstName=parts[0]||'';childLastName=parts.slice(1).join(' ')}}return response(res,200,{role:i.role,name:i.name,linkedChild:Boolean(linked),partnerInvite:isPartner,childFirstName,childLastName})}
+   if(route==='/api/app-link'&&req.method==='GET'){const invite=str(url.searchParams.get('invite'),100);if(invite&&!get('SELECT hash FROM invites WHERE hash=? AND revoked=0',digest(invite)))fail(400,'invalid_invite');const dist=getAppDistributionConfig(db);const hasApk=Boolean(downloadAPK&&statSync(downloadAPK,{throwIfNoEntry:false})?.isFile());return response(res,200,{url:homeIdentity.appLink(publicOrigin||origin,invite),schemeUrl:'steptogether://open'+(invite?'?invite='+encodeURIComponent(invite):''),androidPackage:dist.androidPackage,googlePlayUrl:dist.googlePlayUrl,appleStoreUrl:dist.appleStoreUrl,macStoreUrl:dist.macStoreUrl,directApkUrl:hasApk?'/download/StepTogether.apk':''})}
+   if(route==='/api/invite-info'&&req.method==='GET'){
+    const rawTok=str(url.searchParams.get('token'),100);
+    const i=get('SELECT i.group_id,i.role,i.child_id,g.name,g.owner_id FROM invites i JOIN groups g ON i.group_id=g.id WHERE i.hash=? AND i.revoked=0',digest(rawTok));
+    if(!i)fail(400,'invalid_invite');
+    const isPartner=String(i.child_id||'').startsWith('partner:');
+    const linked=!isPartner&&i.child_id?get('SELECT child,details FROM memberships WHERE id=?',i.child_id):null;
+    let childFirstName='',childLastName='';
+    if(linked){
+     try{const d=JSON.parse(linked.details||'{}');childFirstName=d.firstName||'';childLastName=d.lastName||''}catch{}
+     if(!childFirstName&&linked.child){const parts=linked.child.trim().split(/\s+/);childFirstName=parts[0]||'';childLastName=parts.slice(1).join(' ')}
+    }
+    const viewer=identity(req);
+    let authMeta={authenticated:false};
+    if(viewer){
+     const isOwnAdminGroup=viewer.id===i.owner_id;
+     let alreadyInGroup=isOwnAdminGroup;
+     let existingRole=isOwnAdminGroup?'teacher':'';
+     const existingChildren=[];
+     const familyChildren=[];
+     if(isPartner){
+      const srcUid=String(i.child_id).slice(8);
+      if(viewer.id===srcUid){
+       alreadyInGroup=true;existingRole='parent';
+      }else{
+       const srcRows=all("SELECT id,group_id,child,details FROM memberships WHERE user_id=? AND role='parent'",srcUid);
+       if(srcRows.length){
+        const allLinked=srcRows.every(sr=>{
+         let sd={};try{sd=JSON.parse(sr.details||'{}')}catch{}
+         const canon=sd.linkedFrom||sr.id;
+         return all("SELECT id,details FROM memberships WHERE user_id=? AND group_id=? AND role='parent'",viewer.id,sr.group_id).some(mr=>{
+          let md={};try{md=JSON.parse(mr.details||'{}')}catch{}
+          return mr.id===canon||md.linkedFrom===canon;
+         });
+        });
+        if(allLinked){alreadyInGroup=true;existingRole='parent'}
+       }
+      }
+     }else if(!isOwnAdminGroup){
+      const myGroupRows=all('SELECT role,child,details FROM memberships WHERE user_id=? AND group_id=?',viewer.id,i.group_id);
+      if(myGroupRows.length){
+       alreadyInGroup=true;
+       existingRole=myGroupRows.some(r=>r.role==='assistant')?'assistant':myGroupRows[0].role;
+       for(const r of myGroupRows){
+        if(r.role==='parent'){
+         let d={};try{d=JSON.parse(r.details||'{}')}catch{}
+         const full=[d.firstName,d.lastName].filter(Boolean).join(' ').trim()||String(r.child||'').trim();
+         if(full&&!existingChildren.includes(full))existingChildren.push(full);
+        }
+       }
+      }
+     }
+     if(viewer.base_role==='member'){
+      const seenFam=new Set();
+      for(const r of all("SELECT child,details FROM memberships WHERE user_id=? AND role='parent'",viewer.id)){
+       let d={};try{d=JSON.parse(r.details||'{}')}catch{}
+       let fn=String(d.firstName||'').trim(),ln=String(d.lastName||'').trim();
+       if(!fn&&r.child){const pts=String(r.child).trim().split(/\s+/);fn=pts[0]||'';ln=pts.slice(1).join(' ')}
+       const full=[fn,ln].filter(Boolean).join(' ').trim();
+       const key=full.toLowerCase();
+       if(fn&&ln&&!seenFam.has(key)){seenFam.add(key);familyChildren.push({firstName:fn,lastName:ln,fullName:full})}
+      }
+     }
+     authMeta={
+      authenticated:true,
+      viewerId:viewer.id,
+      viewerName:viewer.name,
+      viewerEmail:viewer.email,
+      viewerBaseRole:viewer.base_role,
+      isOwnAdminGroup,
+      requiresMemberAccount:viewer.base_role==='coach'&&!isOwnAdminGroup,
+      alreadyInGroup,
+      existingRole,
+      existingChildren,
+      familyChildren
+     };
+    }
+    return response(res,200,{groupId:i.group_id,role:i.role,name:i.name,linkedChild:Boolean(linked),partnerInvite:isPartner,childFirstName,childLastName,...authMeta});
+   }
    if(route==='/api/webhooks/bank-incoming'&&req.method==='POST'){
     limited(req,'bank_webhook',60);
     const expectedSecret=getQuotaConfig(db).ibanWebhookSecret;
@@ -235,6 +326,11 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','iban_holder',ibanHolder);
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','iban_number',ibanNumber);
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','iban_bic',ibanBic);
+     if(b.googlePlayUrl!==undefined)run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','google_play_url',sanitizeStoreHttpsUrl(b.googlePlayUrl));
+     if(b.appleStoreUrl!==undefined)run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','apple_store_url',sanitizeStoreHttpsUrl(b.appleStoreUrl));
+     if(b.macStoreUrl!==undefined)run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','mac_store_url',sanitizeStoreHttpsUrl(b.macStoreUrl));
+     if(b.appleAppId!==undefined)run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','apple_app_id',str(b.appleAppId,120));
+     if(b.androidSha256Fingerprints!==undefined)run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','android_sha256_fingerprints',str(b.androidSha256Fingerprints,600));
      if(b.rotateWebhookSecret===true)run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','iban_webhook_secret',randomBytes(20).toString('base64url'));
      await cloudSync.flush();return response(res,200,{ok:true});
     }
@@ -1179,6 +1275,73 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const raw=old?.token||token();
      if(!old)run('INSERT INTO invites(hash,group_id,role,revoked,token,child_id) VALUES(?,?,?,0,?,?)',digest(raw),rows[0].group_id,'parent',raw,key);
      return response(res,201,{url:origin+'/?invite='+raw,count:rows.length});
+    }
+    if(route==='/api/join-authenticated'&&req.method==='POST'){
+     if(user.base_role==='coach')fail(403,'coach_cannot_join_as_member');
+     const b=await body(req,32768);
+     const rawTok=str(b?.token,120);
+     const inv=get('SELECT i.*,g.name as group_name,g.owner_id FROM invites i JOIN groups g ON g.id=i.group_id WHERE i.hash=? AND i.revoked=0',digest(rawTok));
+     if(!inv)fail(400,'invalid_invite');
+     const isPartner=inv.role==='parent'&&String(inv.child_id||'').startsWith('partner:');
+     if(!isPartner&&inv.child_id)fail(400,'invalid_invite');
+     if(isPartner){
+      const srcUid=String(inv.child_id).slice(8);
+      const srcRows=all("SELECT * FROM memberships WHERE user_id=? AND role='parent'",srcUid);
+      if(!srcRows.length)fail(400,'invalid_invite');
+      if(srcUid!==user.id){
+       for(const src of srcRows){
+        let srcDetails={};try{srcDetails=JSON.parse(src.details||'{}')}catch{}
+        const canonicalId=srcDetails.linkedFrom||src.id;
+        const already=all("SELECT id,details FROM memberships WHERE user_id=? AND group_id=? AND role='parent'",user.id,src.group_id).some(r=>{try{const d=JSON.parse(r.details||'{}');return r.id===canonicalId||d.linkedFrom===canonicalId}catch{return false}});
+        if(!already){
+         run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),user.id,src.group_id,'parent',src.child,JSON.stringify({...srcDetails,linkedFrom:canonicalId}));
+         broadcastToGroup(src.group_id,{kind:'member-join',groupId:src.group_id,actorId:user.id,ts:Date.now()});
+        }
+       }
+      }
+      return response(res,200,{ok:true,groupId:inv.group_id,groupName:inv.group_name});
+     }
+     if(inv.role==='parent'){
+      const firstName=str(b?.childFirstName,100),lastName=str(b?.childLastName,100);
+      if(!firstName||!lastName)fail(400,'child_name_required');
+      const fullChild=[firstName,lastName].filter(Boolean).join(' ').trim();
+      const normFull=fullChild.toLowerCase();
+      const existingInGroup=all("SELECT id,child,details FROM memberships WHERE user_id=? AND group_id=? AND role='parent'",user.id,inv.group_id);
+      const dupInGroup=existingInGroup.some(r=>{
+       let d={};try{d=JSON.parse(r.details||'{}')}catch{}
+       const ef=([d.firstName,d.lastName].filter(Boolean).join(' ').trim()||String(r.child||'').trim()).toLowerCase();
+       return ef===normFull;
+      });
+      if(dupInGroup)return response(res,200,{ok:true,alreadyInGroup:true,groupId:inv.group_id,groupName:inv.group_name});
+      let sameChildOf='';
+      let birthDate='',shareBirthday=false;
+      for(const prev of all("SELECT id,child,details FROM memberships WHERE user_id=? AND role='parent'",user.id)){
+       let pd={};try{pd=JSON.parse(prev.details||'{}')}catch{}
+       const pf=([pd.firstName,pd.lastName].filter(Boolean).join(' ').trim()||String(prev.child||'').trim()).toLowerCase();
+       if(pf===normFull){
+        sameChildOf=pd.sameChildOf||pd.linkedFrom||prev.id;
+        birthDate=pd.birthDate||'';
+        shareBirthday=Boolean(pd.shareBirthday);
+        break;
+       }
+      }
+      const detObj={firstName,lastName,birthDate,shareBirthday};
+      if(sameChildOf)detObj.sameChildOf=sameChildOf;
+      run('INSERT INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),user.id,inv.group_id,'parent',fullChild,JSON.stringify(detObj));
+      broadcastToGroup(inv.group_id,{kind:'member-join',groupId:inv.group_id,actorId:user.id,ts:Date.now()});
+      return response(res,200,{ok:true,groupId:inv.group_id,groupName:inv.group_name});
+     }
+     const existingRoleRow=get('SELECT id FROM memberships WHERE user_id=? AND group_id=? AND role=?',user.id,inv.group_id,inv.role);
+     if(existingRoleRow)return response(res,200,{ok:true,alreadyInGroup:true,groupId:inv.group_id,groupName:inv.group_name});
+     if(inv.role==='assistant'){
+      if(!isExistingAssistantOfOwner(db,inv.owner_id,user.id)){
+       const q=getAdminQuotaStatus(db,inv.owner_id);
+       if(q.coachesUsed>=q.maxCoaches)fail(403,'coach_limit_reached',{quota:q});
+      }
+     }
+     run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),user.id,inv.group_id,inv.role,'','{}');
+     broadcastToGroup(inv.group_id,{kind:'member-join',groupId:inv.group_id,actorId:user.id,ts:Date.now()});
+     return response(res,200,{ok:true,groupId:inv.group_id,groupName:inv.group_name});
     }
     if(route==='/api/join'&&req.method==='POST'){
      const b=await body(req),invite=get('SELECT * FROM invites WHERE hash=? AND revoked=0',digest(str(b.token,100)));if(!invite)fail(400,'invalid_invite');

@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261212b'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261212c'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -106,7 +106,9 @@ try{
   const locCtx={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
   locCtx.globalThis=locCtx;
   vm.runInNewContext(readFileSync('public/app/i18n.js','utf8')+'\n'+readFileSync('public/auth-locales.js','utf8')+'\nwindow.__i18n=I18N;window.__start=START_AUTH_COPY;window.__extra=EXTRA_COPY;',locCtx);
-  for(const [srcCode,pairs]of [[appJs,[['t',locCtx.window.__i18n],['startCopyApp',locCtx.window.__start],['xCopy',locCtx.window.__extra]]],[bridgeJs,[['t',locCtx.window.__i18n],['startAuthCopy',locCtx.window.__start],['xCopy',locCtx.window.__extra]]]]){
+  const authJs=await (await fetch(base+'/auth.js')).text();
+  assert.ok(authJs.includes('applyInviteDecision')&&authJs.includes('finishLoginWithOptionalInvite')&&authJs.includes('renderSmartAppBar')&&authJs.includes('join-authenticated'),'smart invite group recognition, password-login attach & app handoff JS present');
+  for(const [srcCode,pairs]of [[appJs,[['t',locCtx.window.__i18n],['startCopyApp',locCtx.window.__start],['xCopy',locCtx.window.__extra]]],[bridgeJs,[['t',locCtx.window.__i18n],['startAuthCopy',locCtx.window.__start],['xCopy',locCtx.window.__extra]]],[authJs,[['tr',locCtx.window.__i18n],['startCopy',locCtx.window.__start],['extraCopy',locCtx.window.__extra]]]]){
    for(const [fn,dictMap]of pairs){
     const re=new RegExp('\\b'+fn+'\\(\'([a-zA-Z0-9_]+)\'\\)','g');
     let m;
@@ -556,6 +558,61 @@ try{
  assert.ok(adminQuotaSse.events.some(e=>e.kind==='quota-unlocked'&&e.limitKind==='group'&&e.newMax===12),'admin received instant live SSE notification when IBAN transfer arrived');
  adminQuotaSse.close();
  assert.equal((await request('groups',{cookie:login.cookie,body:{name:'Группа 11 Авто'}})).status,201,'admin immediately creates 11th group after automatic IBAN unlock');
+
+ // Прямое открытие ссылок в приложении (Android App Links assetlinks.json + Apple Universal Links + магазины Google Play / App Store / Mac + умная проверка «уже в группе / новой группы ещё нет»):
+ const assetLinksRes=await fetch(`${base}/.well-known/assetlinks.json`);
+ assert.equal(assetLinksRes.status,200,'Android Digital Asset Links endpoint active');
+ const assetLinks=await assetLinksRes.json();
+ assert.equal(assetLinks[0].target.package_name,'app.nashascena.demo');
+ assert.ok(assetLinks[0].target.sha256_cert_fingerprints.includes('0E:21:AB:4A:C5:83:30:14:7C:33:16:F5:EF:69:8B:89:7C:1D:F9:17:DC:BC:8B:80:FE:3E:2B:02:B1:14:38:43'),'APK SHA-256 signing fingerprint served for Android autoVerify');
+
+ const aasaEmpty=await (await fetch(`${base}/.well-known/apple-app-site-association`)).json();
+ assert.deepEqual(aasaEmpty.applinks.details,[],'Apple AASA valid empty details before Apple App ID configured');
+
+ const saveStores=await request('owner/settings',{cookie:ownerLogin.cookie,body:{...dashIban.settings,googlePlayUrl:'https://play.google.com/store/apps/details?id=app.nashascena.demo',appleStoreUrl:'https://apps.apple.com/de/app/steptogether/id123456789',macStoreUrl:'https://apps.apple.com/de/app/steptogether-mac/id987654321',appleAppId:'TEAM123456.com.steptogether.app'}});
+ assert.equal(saveStores.status,200,'store links saved in Owner Panel');
+ const distJson=await (await fetch(`${base}/api/app-distribution`)).json();
+ assert.equal(distJson.googlePlayUrl,'https://play.google.com/store/apps/details?id=app.nashascena.demo');
+ assert.equal(distJson.appleStoreUrl,'https://apps.apple.com/de/app/steptogether/id123456789');
+ assert.equal(distJson.macStoreUrl,'https://apps.apple.com/de/app/steptogether-mac/id987654321');
+ assert.equal(distJson.directApkUrl,'/download/StepTogether.apk');
+ const aasaConfigured=await (await fetch(`${base}/.well-known/apple-app-site-association`)).json();
+ assert.equal(aasaConfigured.applinks.details[0].appID,'TEAM123456.com.steptogether.app');
+
+ // Проверка invite-info: 1) без входа, 2) родитель УЖЕ состоит в этой группе, 3) этой новой группы у родителя/участника ещё НЕТ -> вступление в 1 клик под своим аккаунтом, 4) удалённая/несуществующая группа:
+ const parentGroup1Tok=tok(await (async()=>(await request('invites',{cookie:login.cookie,body:{group,role:'parent'}})).json.url)());
+ const infoAnon=(await request('invite-info?token='+encodeURIComponent(parentGroup1Tok))).json;
+ assert.equal(infoAnon.authenticated,false,'unauthenticated invite-info');
+ const infoParentExisting=(await request('invite-info?token='+encodeURIComponent(parentGroup1Tok),{cookie:parent})).json;
+ assert.equal(infoParentExisting.authenticated,true);
+ assert.equal(infoParentExisting.alreadyInGroup,true,'app recognizes parent is ALREADY in this group');
+ assert.ok(infoParentExisting.existingChildren.length>=1,'returns parent existing children in this group');
+
+ const infoAdminOwn=(await request('invite-info?token='+encodeURIComponent(parentGroup1Tok),{cookie:login.cookie})).json;
+ assert.equal(infoAdminOwn.alreadyInGroup,true,'app recognizes administrator owns this group');
+ assert.equal(infoAdminOwn.isOwnAdminGroup,true);
+
+ const brandNewGroup=(await request('groups',{cookie:second,body:{name:'Хип-Хоп Новая'}})).json.id;
+ const brandNewParentTok=tok((await request('invites',{cookie:second,body:{group:brandNewGroup,role:'parent'}})).json.url);
+ const brandNewStudentTok=tok((await request('invites',{cookie:second,body:{group:brandNewGroup,role:'student'}})).json.url);
+
+ const infoParentNotYet=(await request('invite-info?token='+encodeURIComponent(brandNewParentTok),{cookie:parent})).json;
+ assert.equal(infoParentNotYet.authenticated,true);
+ assert.equal(infoParentNotYet.alreadyInGroup,false,'app recognizes this new group is NOT in parent app yet');
+ assert.equal(infoParentNotYet.name,'Хип-Хоп Новая');
+ assert.ok(infoParentNotYet.familyChildren.length>=1,'provides existing family children for 1-tap selection');
+
+ const joinParentNewGrp=await request('join-authenticated',{cookie:parent,body:{token:brandNewParentTok,childFirstName:'Лев',childLastName:'Тест'}});
+ assert.equal(joinParentNewGrp.status,200,'logged-in parent attached new group under their password/session');
+ const infoParentAfter=(await request('invite-info?token='+encodeURIComponent(brandNewParentTok),{cookie:parent})).json;
+ assert.equal(infoParentAfter.alreadyInGroup,true,'after joining, app recognizes parent is now in Хип-Хоп Новая');
+
+ const infoPupilNotYet=(await request('invite-info?token='+encodeURIComponent(brandNewStudentTok),{cookie:pupil})).json;
+ assert.equal(infoPupilNotYet.alreadyInGroup,false,'app recognizes adult participant is not in Хип-Хоп Новая yet');
+ assert.equal((await request('join-authenticated',{cookie:pupil,body:{token:brandNewStudentTok}})).status,200,'logged-in participant attached new group in 1 tap');
+ assert.equal((await request('invite-info?token='+encodeURIComponent(brandNewStudentTok),{cookie:pupil})).json.alreadyInGroup,true);
+
+ assert.equal((await request('invite-info?token=deleted-or-missing-group-token',{cookie:parent})).status,400,'missing or deleted group invite recognized immediately');
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
