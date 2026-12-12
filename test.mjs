@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261212d'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261212e'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -626,14 +626,31 @@ try{
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,29,'real StepTogether.apk is versionCode 29');
- assert.equal(realApkMeta.versionName,'1.0.8','real StepTogether.apk is versionName 1.0.8');
+ assert.equal(realApkMeta.versionCode,30,'real StepTogether.apk is versionCode 30');
+ assert.equal(realApkMeta.versionName,'1.0.9','real StepTogether.apk is versionName 1.0.9');
  assert.equal(realApkMeta.packageName,'app.nashascena.demo');
 
  const bridgeSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','app','bridge.js'),'utf8');
  const appSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','app','app.js'),'utf8');
  assert.ok(bridgeSrc.includes('window.checkForAppUpdates')&&bridgeSrc.includes('window.startInAppApkUpdate')&&bridgeSrc.includes('window.__onNativeApkUpdateState'),'in-app updater JS bridge wired');
+ assert.ok(!bridgeSrc.includes('t.me/share/url')&&!bridgeSrc.includes('mailto:?subject=')&&bridgeSrc.includes('window.StepTogetherShare'),'hardcoded Telegram/Email removed and native phone share bridge active');
  assert.ok(appSrc.includes("openSettingsSection('updates')")&&appSrc.includes('renderAppUpdateBanner')&&appSrc.includes('renderAppUpdateSettingsCard'),'Home update banner and Settings update section wired');
+
+ // Проверка мгновенного серверного 302-перехвата ссылок приглашений прямо в приложение StepTogether на Android:
+ const androidBrowserUa='Mozilla/5.0 (Linux; Android 14; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+ const redirRes=await fetch(`${base}/?invite=${encodeURIComponent(parentGroup1Tok)}`,{redirect:'manual',headers:{'User-Agent':androidBrowserUa,'Accept':'text/html'}});
+ assert.equal(redirRes.status,302,'Android browser tap immediately 302-redirects into StepTogether app via intent://');
+ const redirLoc=String(redirRes.headers.get('location')||'');
+ assert.ok(redirLoc.startsWith(`intent://open?invite=${encodeURIComponent(parentGroup1Tok)}#Intent;scheme=steptogether;package=app.nashascena.demo;S.browser_fallback_url=`),'intent:// URI targets StepTogether app with clean fallback');
+
+ const nativeAppRes=await fetch(`${base}/?invite=${encodeURIComponent(parentGroup1Tok)}`,{redirect:'manual',headers:{'User-Agent':androidBrowserUa+' OurStageNative/30','Accept':'text/html'}});
+ assert.equal(nativeAppRes.status,200,'inside StepTogether native app WebView serves 200 HTML directly without redirect loop');
+
+ const fallbackWebRes=await fetch(`${base}/?invite=${encodeURIComponent(parentGroup1Tok)}&web=1`,{redirect:'manual',headers:{'User-Agent':androidBrowserUa,'Accept':'text/html'}});
+ assert.equal(fallbackWebRes.status,200,'when app is not installed, &web=1 fallback serves 200 HTML invite page');
+
+ const waBotRes=await fetch(`${base}/?invite=${encodeURIComponent(parentGroup1Tok)}`,{redirect:'manual',headers:{'User-Agent':'WhatsApp/2.24.24.79 A','Accept':'text/html'}});
+ assert.equal(waBotRes.status,200,'WhatsApp link preview crawler receives 200 HTML');
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
