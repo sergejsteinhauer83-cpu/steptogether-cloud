@@ -3,7 +3,7 @@ import {mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import vm from 'node:vm';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {createHomeServer} from './server.mjs';
+import {createHomeServer,readApkVersionMeta} from './server.mjs';
 const directory=mkdtempSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'test-data-'));
 const fakeApk=path.join(directory,'dummy.apk');writeFileSync(fakeApk,'APKDATA');
 const ownerSecret='Test-Owner-Secret-2026!';
@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261212c'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261212d'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -613,6 +613,27 @@ try{
  assert.equal((await request('invite-info?token='+encodeURIComponent(brandNewStudentTok),{cookie:pupil})).json.alreadyInGroup,true);
 
  assert.equal((await request('invite-info?token=deleted-or-missing-group-token',{cookie:parent})).status,400,'missing or deleted group invite recognized immediately');
+
+ // Автообновление APK внутри приложения (v29 / 1.0.8): авточтение манифеста APK на сервере (/api/app-version), плашка на Главной и раздел «Обновление приложения» в Настройках на всех 31 языках:
+ const appVerRes=await fetch(`${base}/api/app-version`);
+ assert.equal(appVerRes.status,200,'GET /api/app-version endpoint active');
+ const appVerJson=await appVerRes.json();
+ assert.equal(appVerJson.ok,true);
+ assert.equal(appVerJson.available,true);
+ assert.equal(appVerJson.apkUrl,'/download/StepTogether.apk');
+ assert.equal(appVerJson.googlePlayUrl,'https://play.google.com/store/apps/details?id=app.nashascena.demo');
+
+ const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
+ const realApkMeta=readApkVersionMeta(realApkPath);
+ assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
+ assert.equal(realApkMeta.versionCode,29,'real StepTogether.apk is versionCode 29');
+ assert.equal(realApkMeta.versionName,'1.0.8','real StepTogether.apk is versionName 1.0.8');
+ assert.equal(realApkMeta.packageName,'app.nashascena.demo');
+
+ const bridgeSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','app','bridge.js'),'utf8');
+ const appSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','app','app.js'),'utf8');
+ assert.ok(bridgeSrc.includes('window.checkForAppUpdates')&&bridgeSrc.includes('window.startInAppApkUpdate')&&bridgeSrc.includes('window.__onNativeApkUpdateState'),'in-app updater JS bridge wired');
+ assert.ok(appSrc.includes("openSettingsSection('updates')")&&appSrc.includes('renderAppUpdateBanner')&&appSrc.includes('renderAppUpdateSettingsCard'),'Home update banner and Settings update section wired');
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');

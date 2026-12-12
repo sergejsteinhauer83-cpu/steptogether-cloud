@@ -3,7 +3,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {randomBytes,randomUUID,createHash,createHmac,scrypt as derive,timingSafeEqual} from 'node:crypto';
 import {promisify} from 'node:util';
 import {createReadStream,existsSync,mkdirSync,readFileSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
-import {gzipSync} from 'node:zlib';
+import {gzipSync,inflateRawSync} from 'node:zlib';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,normalizeNoticeAudiences,resolveNoticeTargetUserIds} from './workspace-state.mjs';
@@ -61,6 +61,99 @@ const fail=(status,code,extra=null)=>{throw new Failure(status,code,extra)};
 const str=(v,max=200)=>typeof v==='string'?v.trim().slice(0,max):'';
 const own=(a,b)=>a===b;
 async function hashPassword(password,salt){return (await scrypt(password,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024})).toString('hex')}
+const apkMetaCache=new Map();
+export function readApkVersionMeta(apkPath){
+ if(!apkPath)return{available:false,versionCode:0,versionName:'',packageName:'',size:0,updatedAt:0};
+ const st=statSync(apkPath,{throwIfNoEntry:false});
+ if(!st||!st.isFile())return{available:false,versionCode:0,versionName:'',packageName:'',size:0,updatedAt:0};
+ const cacheKey=`${apkPath}:${st.mtimeMs}:${st.size}`;
+ const hit=apkMetaCache.get(cacheKey);
+ if(hit)return hit;
+ let versionCode=1,versionName='1.0.0',packageName='app.nashascena.demo';
+ try{
+  const buf=readFileSync(apkPath);
+  if(buf.length>=30&&buf.readUInt32LE(0)===0x04034b50){
+   let eocd=-1;
+   const minOff=Math.max(0,buf.length-65558);
+   for(let i=buf.length-22;i>=minOff;i--){
+    if(buf.readUInt32LE(i)===0x06054b50){eocd=i;break}
+   }
+   if(eocd>=0){
+    const cdSize=buf.readUInt32LE(eocd+12),cdOff=buf.readUInt32LE(eocd+16);
+    let pos=cdOff,axml=null;
+    while(pos+46<=cdOff+cdSize&&pos+46<=buf.length){
+     if(buf.readUInt32LE(pos)!==0x02014b50)break;
+     const method=buf.readUInt16LE(pos+10),compSize=buf.readUInt32LE(pos+20);
+     const nameLen=buf.readUInt16LE(pos+28),extraLen=buf.readUInt16LE(pos+30),commLen=buf.readUInt16LE(pos+32);
+     const lhOff=buf.readUInt32LE(pos+42);
+     const entryName=buf.subarray(pos+46,pos+46+nameLen).toString('utf8');
+     if(entryName==='AndroidManifest.xml'&&lhOff+30<=buf.length&&buf.readUInt32LE(lhOff)===0x04034b50){
+      const lName=buf.readUInt16LE(lhOff+26),lExtra=buf.readUInt16LE(lhOff+28);
+      const dataStart=lhOff+30+lName+lExtra;
+      const slice=buf.subarray(dataStart,dataStart+compSize);
+      axml=method===8?inflateRawSync(slice):method===0?slice:null;
+      break;
+     }
+     pos+=46+nameLen+extraLen+commLen;
+    }
+    if(axml&&axml.length>=16&&axml.readUInt16LE(0)===0x0003){
+     let poolChunk=0,poolHdr=0,strCount=0,strFlags=0,stringsStart=0;
+     let resIds=[];
+     const strAt=idx=>{
+      if(idx<0||idx>=strCount||!poolChunk)return '';
+      const strOff=axml.readUInt32LE(poolChunk+poolHdr+idx*4);
+      let p=stringsStart+strOff;
+      if(p>=axml.length)return '';
+      if(strFlags&0x100){
+       const u16=axml[p];p+=(u16&0x80)?2:1;
+       let bLen=axml[p];if(bLen&0x80){bLen=((bLen&0x7f)<<8)|axml[p+1];p+=2}else p+=1;
+       return axml.subarray(p,p+bLen).toString('utf8');
+      }
+      let uLen=axml.readUInt16LE(p);
+      if(uLen&0x8000){uLen=((uLen&0x7fff)<<16)|axml.readUInt16LE(p+2);p+=4}else p+=2;
+      return axml.subarray(p,p+uLen*2).toString('utf16le');
+     };
+     let off=axml.readUInt16LE(2);
+     while(off+8<=axml.length){
+      const cType=axml.readUInt16LE(off),cHdr=axml.readUInt16LE(off+2),cSize=axml.readUInt32LE(off+4);
+      if(cSize<8||off+cSize>axml.length)break;
+      if(cType===0x0001){
+       poolChunk=off;poolHdr=cHdr;
+       strCount=axml.readUInt32LE(off+8);
+       strFlags=axml.readUInt32LE(off+16);
+       stringsStart=off+axml.readUInt32LE(off+20);
+      }else if(cType===0x0180){
+       const cnt=Math.floor((cSize-cHdr)/4);
+       resIds=Array.from({length:cnt},(_,i)=>axml.readUInt32LE(off+cHdr+i*4));
+      }else if(cType===0x0102){
+       const tagName=strAt(axml.readInt32LE(off+20));
+       if(tagName==='manifest'){
+        const attrStart=axml.readUInt16LE(off+24),attrSize=axml.readUInt16LE(off+26),attrCount=axml.readUInt16LE(off+28);
+        for(let i=0;i<attrCount;i++){
+         const aOff=off+16+attrStart+i*attrSize;
+         if(aOff+20>off+cSize)break;
+         const nameIdx=axml.readInt32LE(aOff+4),rawIdx=axml.readInt32LE(aOff+8);
+         const valType=axml[aOff+15],valData=axml.readUInt32LE(aOff+16);
+         const resId=(nameIdx>=0&&nameIdx<resIds.length)?resIds[nameIdx]:0;
+         const aName=strAt(nameIdx);
+         if(resId===0x0101021b||aName==='versionCode')versionCode=valData;
+         else if(resId===0x0101021c||aName==='versionName')versionName=rawIdx>=0?strAt(rawIdx):(valType===3?strAt(valData):String(valData));
+         else if(aName==='package')packageName=rawIdx>=0?strAt(rawIdx):(valType===3?strAt(valData):packageName);
+        }
+        break;
+       }
+      }
+      off+=cSize;
+     }
+    }
+   }
+  }
+ }catch{}
+ const out={available:true,versionCode,versionName,packageName,size:st.size,updatedAt:Math.round(st.mtimeMs)};
+ if(apkMetaCache.size>8)apkMetaCache.clear();
+ apkMetaCache.set(cacheKey,out);
+ return out;
+}
 export function createHomeServer({directory=path.join(base,'data'),port=8790,host='127.0.0.1',downloadAPK,mailSender,pushSender,ownerSecret=process.env.OWNER_SECRET||'',supabaseUrl=process.env.SUPABASE_URL||'',supabaseKey=process.env.SUPABASE_SERVICE_KEY||''}={}){
  let publicOrigin='';
  ensureAssetsUnpacked();
@@ -198,6 +291,11 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     const dist=getAppDistributionConfig(db);
     const hasApk=Boolean(downloadAPK&&statSync(downloadAPK,{throwIfNoEntry:false})?.isFile());
     return response(res,200,{androidPackage:dist.androidPackage,googlePlayUrl:dist.googlePlayUrl,appleStoreUrl:dist.appleStoreUrl,macStoreUrl:dist.macStoreUrl,directApkUrl:hasApk?'/download/StepTogether.apk':''});
+   }
+   if(route==='/api/app-version'&&req.method==='GET'){
+    const dist=getAppDistributionConfig(db);
+    const meta=readApkVersionMeta(downloadAPK);
+    return response(res,200,{ok:true,available:meta.available,versionCode:meta.versionCode,versionName:meta.versionName,packageName:meta.packageName||dist.androidPackage,size:meta.size,updatedAt:meta.updatedAt,apkUrl:meta.available?'/download/StepTogether.apk':'',googlePlayUrl:dist.googlePlayUrl||'',appleStoreUrl:dist.appleStoreUrl||'',macStoreUrl:dist.macStoreUrl||''});
    }
    if(route==='/api/subscription-plan'&&req.method==='GET')return response(res,200,getPublicSubscriptionPlan(db));
    if(route==='/api/app-link'&&req.method==='GET'){const invite=str(url.searchParams.get('invite'),100);if(invite&&!get('SELECT hash FROM invites WHERE hash=? AND revoked=0',digest(invite)))fail(400,'invalid_invite');const dist=getAppDistributionConfig(db);const hasApk=Boolean(downloadAPK&&statSync(downloadAPK,{throwIfNoEntry:false})?.isFile());return response(res,200,{url:homeIdentity.appLink(publicOrigin||origin,invite),schemeUrl:'steptogether://open'+(invite?'?invite='+encodeURIComponent(invite):''),androidPackage:dist.androidPackage,googlePlayUrl:dist.googlePlayUrl,appleStoreUrl:dist.appleStoreUrl,macStoreUrl:dist.macStoreUrl,directApkUrl:hasApk?'/download/StepTogether.apk':''})}
