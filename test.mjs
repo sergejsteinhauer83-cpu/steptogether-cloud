@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261212f'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261212g'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -643,6 +643,11 @@ try{
  assert.equal(directQueryRes.status,200,'/?invite=... serves direct 200 HTML with instant Open-in-App button');
  const directPathRes=await fetch(`${base}/invite/${encodeURIComponent(parentGroup1Tok)}`,{redirect:'manual',headers:{'User-Agent':androidBrowserUa,'Accept':'text/html'}});
  assert.equal(directPathRes.status,200,'/invite/<token> serves direct 200 HTML without redirect chain');
+
+ // Проверка Варианта 1 яркой капсулы «✦ Занятие · Группа» без метки «Повторяется», автоперевода названий тренировок на 31 язык и фиксации цвета меню у родителей:
+ assert.ok(appSrc.includes('tag-bright-capsule')&&!appSrc.includes('tag-recurring'),'Variant 1 bright capsule active and repeatBadge removed from eventCard');
+ assert.ok(appSrc.includes('localizeGenericEventTitle')&&appSrc.includes("document.body.classList.remove('parent-view');document.body.style.cssText=''"),'generic training titles localized across 31 languages and parent body theme stays fixed');
+ assert.ok(appSrc.includes('kid-scoped-workspace')&&appSrc.includes('kid-scoped-selected')&&appSrc.includes('is-parent-kid-event'),'child color strictly scoped to child name card and child lesson cards');
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
