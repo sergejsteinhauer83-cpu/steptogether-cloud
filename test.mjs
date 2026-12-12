@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261212e'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261212f'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -562,6 +562,7 @@ try{
  // Прямое открытие ссылок в приложении (Android App Links assetlinks.json + Apple Universal Links + магазины Google Play / App Store / Mac + умная проверка «уже в группе / новой группы ещё нет»):
  const assetLinksRes=await fetch(`${base}/.well-known/assetlinks.json`);
  assert.equal(assetLinksRes.status,200,'Android Digital Asset Links endpoint active');
+ assert.match(String(assetLinksRes.headers.get('cache-control')||''),/public,\s*max-age=3600/,'assetlinks.json is publicly cacheable for Google StatementService');
  const assetLinks=await assetLinksRes.json();
  assert.equal(assetLinks[0].target.package_name,'app.nashascena.demo');
  assert.ok(assetLinks[0].target.sha256_cert_fingerprints.includes('0E:21:AB:4A:C5:83:30:14:7C:33:16:F5:EF:69:8B:89:7C:1D:F9:17:DC:BC:8B:80:FE:3E:2B:02:B1:14:38:43'),'APK SHA-256 signing fingerprint served for Android autoVerify');
@@ -626,31 +627,22 @@ try{
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,30,'real StepTogether.apk is versionCode 30');
- assert.equal(realApkMeta.versionName,'1.0.9','real StepTogether.apk is versionName 1.0.9');
+ assert.equal(realApkMeta.versionCode,31,'real StepTogether.apk is versionCode 31');
+ assert.equal(realApkMeta.versionName,'1.1.0','real StepTogether.apk is versionName 1.1.0');
  assert.equal(realApkMeta.packageName,'app.nashascena.demo');
 
  const bridgeSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','app','bridge.js'),'utf8');
  const appSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','app','app.js'),'utf8');
- assert.ok(bridgeSrc.includes('window.checkForAppUpdates')&&bridgeSrc.includes('window.startInAppApkUpdate')&&bridgeSrc.includes('window.__onNativeApkUpdateState'),'in-app updater JS bridge wired');
+ assert.ok(bridgeSrc.includes('window.checkForAppUpdates')&&bridgeSrc.includes('window.startInAppApkUpdate')&&bridgeSrc.includes('window.__onNativeApkUpdateState')&&bridgeSrc.includes('window.isNativeAppLinksEnabled')&&bridgeSrc.includes('window.openNativeAppLinksSettings'),'in-app updater & DomainVerificationManager JS bridges wired');
  assert.ok(!bridgeSrc.includes('t.me/share/url')&&!bridgeSrc.includes('mailto:?subject=')&&bridgeSrc.includes('window.StepTogetherShare'),'hardcoded Telegram/Email removed and native phone share bridge active');
  assert.ok(appSrc.includes("openSettingsSection('updates')")&&appSrc.includes('renderAppUpdateBanner')&&appSrc.includes('renderAppUpdateSettingsCard'),'Home update banner and Settings update section wired');
 
- // Проверка мгновенного серверного 302-перехвата ссылок приглашений прямо в приложение StepTogether на Android:
+ // Проверка прямых 200 OK ответов без блокируемого Chrome 302 intent:// на /?invite=... и /invite/... :
  const androidBrowserUa='Mozilla/5.0 (Linux; Android 14; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
- const redirRes=await fetch(`${base}/?invite=${encodeURIComponent(parentGroup1Tok)}`,{redirect:'manual',headers:{'User-Agent':androidBrowserUa,'Accept':'text/html'}});
- assert.equal(redirRes.status,302,'Android browser tap immediately 302-redirects into StepTogether app via intent://');
- const redirLoc=String(redirRes.headers.get('location')||'');
- assert.ok(redirLoc.startsWith(`intent://open?invite=${encodeURIComponent(parentGroup1Tok)}#Intent;scheme=steptogether;package=app.nashascena.demo;S.browser_fallback_url=`),'intent:// URI targets StepTogether app with clean fallback');
-
- const nativeAppRes=await fetch(`${base}/?invite=${encodeURIComponent(parentGroup1Tok)}`,{redirect:'manual',headers:{'User-Agent':androidBrowserUa+' OurStageNative/30','Accept':'text/html'}});
- assert.equal(nativeAppRes.status,200,'inside StepTogether native app WebView serves 200 HTML directly without redirect loop');
-
- const fallbackWebRes=await fetch(`${base}/?invite=${encodeURIComponent(parentGroup1Tok)}&web=1`,{redirect:'manual',headers:{'User-Agent':androidBrowserUa,'Accept':'text/html'}});
- assert.equal(fallbackWebRes.status,200,'when app is not installed, &web=1 fallback serves 200 HTML invite page');
-
- const waBotRes=await fetch(`${base}/?invite=${encodeURIComponent(parentGroup1Tok)}`,{redirect:'manual',headers:{'User-Agent':'WhatsApp/2.24.24.79 A','Accept':'text/html'}});
- assert.equal(waBotRes.status,200,'WhatsApp link preview crawler receives 200 HTML');
+ const directQueryRes=await fetch(`${base}/?invite=${encodeURIComponent(parentGroup1Tok)}`,{redirect:'manual',headers:{'User-Agent':androidBrowserUa,'Accept':'text/html'}});
+ assert.equal(directQueryRes.status,200,'/?invite=... serves direct 200 HTML with instant Open-in-App button');
+ const directPathRes=await fetch(`${base}/invite/${encodeURIComponent(parentGroup1Tok)}`,{redirect:'manual',headers:{'User-Agent':androidBrowserUa,'Accept':'text/html'}});
+ assert.equal(directPathRes.status,200,'/invite/<token> serves direct 200 HTML without redirect chain');
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');

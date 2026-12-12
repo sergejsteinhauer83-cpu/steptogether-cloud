@@ -280,7 +280,10 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    }
    if(route==='/.well-known/assetlinks.json'&&req.method==='GET'){
     const dist=getAppDistributionConfig(db);
-    return response(res,200,[{relation:['delegate_permission/common.handle_all_urls'],target:{namespace:'android_app',package_name:dist.androidPackage,sha256_cert_fingerprints:dist.sha256Fingerprints}}]);
+    const bodyJson=JSON.stringify([{relation:['delegate_permission/common.handle_all_urls'],target:{namespace:'android_app',package_name:dist.androidPackage,sha256_cert_fingerprints:dist.sha256Fingerprints}}]);
+    res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'public, max-age=3600','X-Content-Type-Options':'nosniff','Content-Length':Buffer.byteLength(bodyJson)});
+    res.end(bodyJson);
+    return;
    }
    if((route==='/.well-known/apple-app-site-association'||route==='/apple-app-site-association')&&req.method==='GET'){
     const dist=getAppDistributionConfig(db);
@@ -1871,33 +1874,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     return;
    }
    const rawPathInvite=route.startsWith('/invite/')?(()=>{try{return decodeURIComponent(route.slice('/invite/'.length)).split('/')[0]}catch{return ''}})():'';
-   const rawQueryInvite=route==='/'?String(url.searchParams.get('invite')||''):'';
-   const incomingInvite=/^[A-Za-z0-9_-]{8,160}$/.test(rawPathInvite)?rawPathInvite:(/^[A-Za-z0-9_-]{8,160}$/.test(rawQueryInvite)?rawQueryInvite:'');
-   if(incomingInvite&&req.method==='GET'){
-    const ua=String(req.headers['user-agent']||'');
-    const acceptHdr=String(req.headers['accept']||'');
-    const isNativeApp=/OurStageNative/i.test(ua);
-    const isPreviewBot=/WhatsApp|facebookexternalhit|TelegramBot|Twitterbot|Slackbot|Discordbot|bot|crawler|spider/i.test(ua);
-    const isAndroidBrowser=/\bAndroid\b/i.test(ua)&&!isNativeApp&&!isPreviewBot&&(!acceptHdr||acceptHdr.includes('text/html')||acceptHdr.includes('*/*'));
-    const forceWeb=url.searchParams.has('web')||url.searchParams.has('noapp');
-    if(isAndroidBrowser&&!forceWeb){
-     const dist=getAppDistributionConfig(db);
-     const pkg=dist.androidPackage||'app.nashascena.demo';
-     const webFallback=(publicOrigin||origin)+'/?invite='+encodeURIComponent(incomingInvite)+'&web=1';
-     const fallback=dist.googlePlayUrl||webFallback;
-     const intentUri='intent://open?invite='+encodeURIComponent(incomingInvite)+'#Intent;scheme=steptogether;package='+pkg+';S.browser_fallback_url='+encodeURIComponent(fallback)+';end';
-     res.writeHead(302,{'Location':intentUri,'Cache-Control':'no-store','Vary':'User-Agent'});
-     res.end();
-     return;
-    }
-    if(rawPathInvite){
-     const q=forceWeb?'&web=1':'';
-     res.writeHead(302,{'Location':'/?invite='+encodeURIComponent(incomingInvite)+q,'Cache-Control':'no-store'});
-     res.end();
-     return;
-    }
-   }
-   const file=Object.hasOwn(assets,route)?assets[route]:null;if(!file)fail(404,'not_found');
+   const validPathInvite=/^[A-Za-z0-9_-]{8,160}$/.test(rawPathInvite)?rawPathInvite:'';
+   const file=validPathInvite?'auth.html':(Object.hasOwn(assets,route)?assets[route]:null);if(!file)fail(404,'not_found');
    const inlineScript=route.startsWith('/app/')?" 'unsafe-inline'":'';
    const inlineStyle=(route.startsWith('/app/')||route.startsWith('/owner'))?" 'unsafe-inline'":'';
    const fullPath=path.join(base,'public',file),st=statSync(fullPath);
