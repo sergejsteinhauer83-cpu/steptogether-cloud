@@ -51,6 +51,7 @@ const assets={
  '/app/server.css':'app/server.css','/app/themes.css':'app/themes.css','/app/brand.css':'app/brand.css',
  '/app/theme-locales.js':'app/theme-locales.js','/app/themes.js':'app/themes.js',
  '/app/steptogether-favicon.png':'app/steptogether-favicon.png',
+ '/app/steptogether-badge-96.png':'app/steptogether-badge-96.png',
  '/app/steptogether-icon-192.png':'app/steptogether-icon-192.png',
  '/app/steptogether-icon.png':'app/steptogether-icon.png'
 };
@@ -820,11 +821,11 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
        if(pushTargets.length){
         const roomLabel=roomVal.title?roomVal.title+(gName?' · '+gName:''):(gName||'');
-        push.sendToUsers(pushTargets,lang=>({title:'☷ '+(roomLabel||pushText(lang,'newMessage')),body:`${user.name}: ${msgText}`,url:'/app/',tag:'msg-'+msgId})).catch(()=>{});
+        push.sendToUsers(pushTargets,lang=>({title:'☷ '+(roomLabel||pushText(lang,'newMessage')),body:`${user.name}: ${msgText}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'+chatId),ntf:'msg|'+msgId+'|'+gid+'|'+chatId,tag:'msg-'+msgId})).catch(()=>{});
        }
       }else{
        broadcastToGroup(gid,{kind:'message',groupId:gid,msgId,actorId:user.id,ts:nowMs});
-       push.notifyGroup(gid,user.id,lang=>({title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${msgText}`,url:'/app/',tag:'msg-'+msgId})).catch(()=>{});
+       push.notifyGroup(gid,user.id,lang=>({title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${msgText}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'),ntf:'msg|'+msgId+'|'+gid+'|',tag:'msg-'+msgId})).catch(()=>{});
       }
      }
      const state=getWorkspaceState(db,user);
@@ -903,7 +904,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      push.notifyGroup(ev.group_id,user.id,lang=>({
       title:(cancelled?'✕ '+pushText(lang,'cancelledEvent'):'↩ '+pushText(lang,'restoredEvent'))+(gName?' · '+gName:''),
       body:`${ev.title} · ${ev.date} ${ev.start}${reason?' · '+reason:''}`,
-      url:'/app/',
+      url:'/app/?ntf='+encodeURIComponent(`evt|${ev.id}|${ev.group_id}|${ev.date||''}`),
+      ntf:`evt|${ev.id}|${ev.group_id}|${ev.date||''}`,
       tag:`evt-cancel-${ev.id}`
      })).catch(()=>{});
      const state=getWorkspaceState(db,user);
@@ -977,7 +979,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        return{
         title:(absent?'✕ '+pushText(lang,'absenceReported'):'✓ '+pushText(lang,'absenceCleared'))+(gName?' · '+gName:''),
         body:`${whoText} · ${ev.title} (${ev.date} ${ev.start})${absent&&reason?' — '+reason.replace(/\s+/g,' '):''}${ts?' · '+ts:''}`,
-        url:'/app/',
+        url:'/app/?ntf='+encodeURIComponent(`evt|${ev.id}|${ev.group_id}|${ev.date||''}`),
+        ntf:`evt|${ev.id}|${ev.group_id}|${ev.date||''}`,
         tag:`evt-abs-${ev.id}-${memberKey}`
        };
       }).catch(()=>{});
@@ -1041,18 +1044,18 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
          newSeriesBuckets.get(bk).push(v);
         }else if(oldEv.date!==v.date||oldEv.start!==v.time||oldEv.title!==v.title){
          const gName=groupNameOf(v.group);
-         await push.notifyGroup(v.group,user.id,lang=>({title:'🔔 '+pushText(lang,'updatedEvent')+(gName?' · '+gName:''),body:`${v.title} · ${v.date} ${v.time}`,url:'/app/',tag:'evt-'+v.id}));
+         await push.notifyGroup(v.group,user.id,lang=>({title:'🔔 '+pushText(lang,'updatedEvent')+(gName?' · '+gName:''),body:`${v.title} · ${v.date} ${v.time}`,url:'/app/?ntf='+encodeURIComponent(`evt|${v.id}|${v.group}|${v.date||''}`),ntf:`evt|${v.id}|${v.group}|${v.date||''}`,tag:'evt-'+v.id}));
         }
        }else if(op.entity==='notice'&&!prevNotice.get(v.id)){
         const gName=groupNameOf(v.group);
-        await push.notifyGroup(v.group,user.id,lang=>({title:'☷ '+pushText(lang,'newNotice')+(gName?' · '+gName:''),body:(v.title?v.title+': ':'')+(v.text||''),url:'/app/',tag:'ntc-'+v.id}));
+        await push.notifyGroup(v.group,user.id,lang=>({title:'☷ '+pushText(lang,'newNotice')+(gName?' · '+gName:''),body:(v.title?v.title+': ':'')+(v.text||''),url:'/app/?ntf='+encodeURIComponent(`ntc|${v.id}|${v.group}`),ntf:`ntc|${v.id}|${v.group}`,tag:'ntc-'+v.id}));
        }else if(op.entity==='message'&&!prevMsg.get(v.id)){
         const gName=groupNameOf(v.group);
-        await push.notifyGroup(v.group,user.id,lang=>({title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${v.text||''}`,url:'/app/',tag:'msg-'+v.id}));
+        await push.notifyGroup(v.group,user.id,lang=>({title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${v.text||''}`,url:'/app/?ntf='+encodeURIComponent(`msg|${v.id}|${v.group}|${v.chatId||''}`),ntf:`msg|${v.id}|${v.group}|${v.chatId||''}`,tag:'msg-'+v.id}));
        }else if(op.entity==='payment'&&!prevPay.get(v.id)){
         const gName=groupNameOf(v.group);
         const recIds=[...new Set(all("SELECT DISTINCT m.user_id,u.email,m.role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.group_id=? AND m.role IN ('parent','student')",v.group).filter(r=>!(r.role==='student'&&/^child-[a-zA-Z0-9_-]+@invite\.local$/.test(String(r.email||'')))).map(r=>r.user_id).filter(uid=>uid&&uid!==user.id))];
-        if(recIds.length)await push.sendToUsers(recIds,lang=>({title:'€ '+pushText(lang,'newPayment')+(gName?' · '+gName:''),body:`${v.title}${v.amount?' · '+v.amount:''} · ${v.dueDate}`,url:'/app/',tag:'pay-'+v.id}));
+        if(recIds.length)await push.sendToUsers(recIds,lang=>({title:'€ '+pushText(lang,'newPayment')+(gName?' · '+gName:''),body:`${v.title}${v.amount?' · '+v.amount:''} · ${v.dueDate}`,url:'/app/?ntf='+encodeURIComponent(`pay|${v.id}|${v.group}`),ntf:`pay|${v.id}|${v.group}`,tag:'pay-'+v.id}));
        }else if(op.entity==='attendance'){
         let oldEntries={};try{oldEntries=JSON.parse(prevAtt.get(v.id)||'{}')?.entries||{}}catch{}
         const newEntries=v.entries&&typeof v.entries==='object'?v.entries:{};
@@ -1064,7 +1067,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
          const {uids,label}=resolveMemberUsers(v.group,mk);
          const targets=uids.filter(uid=>uid&&uid!==user.id);
          if(targets.length){
-          await push.sendToUsers(targets,lang=>({title:(nextHere?'✓ ':'! ')+(label?label+' — ':'')+pushText(lang,nextHere?'attPresent':'attAbsent'),body:`${gName?gName+' · ':''}${v.date}`,url:'/app/',tag:`att-${v.group}-${mk}`}));
+          await push.sendToUsers(targets,lang=>({title:(nextHere?'✓ ':'! ')+(label?label+' — ':'')+pushText(lang,nextHere?'attPresent':'attAbsent'),body:`${gName?gName+' · ':''}${v.date}`,url:'/app/?ntf='+encodeURIComponent(`att|${v.group}`),ntf:`att|${v.group}`,tag:`att-${v.group}-${mk}`}));
          }
         }
        }
@@ -1073,7 +1076,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        const first=arr[0];if(!first)continue;
        const gName=groupNameOf(first.group);
        const isSeries=arr.length>1;
-       await push.notifyGroup(first.group,user.id,lang=>({title:(isSeries?'🔁 '+pushText(lang,'newSeries'):'🔔 '+pushText(lang,'newEvent'))+(gName?' · '+gName:''),body:`${first.title}${isSeries?' ('+arr.length+')':''} · ${first.date} ${first.time}`,url:'/app/',tag:isSeries?'series-'+(first.seriesId||first.id):'evt-'+first.id}));
+       await push.notifyGroup(first.group,user.id,lang=>({title:(isSeries?'🔁 '+pushText(lang,'newSeries'):'🔔 '+pushText(lang,'newEvent'))+(gName?' · '+gName:''),body:`${first.title}${isSeries?' ('+arr.length+')':''} · ${first.date} ${first.time}`,url:'/app/?ntf='+encodeURIComponent(`evt|${first.id}|${first.group}|${first.date||''}`),ntf:`evt|${first.id}|${first.group}|${first.date||''}`,tag:isSeries?'series-'+(first.seriesId||first.id):'evt-'+first.id}));
       }
      }).catch(()=>{});
      return response(res,200,nextState);
@@ -1272,9 +1275,9 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       const gName=get('SELECT name FROM groups WHERE id=?',row.group_id)?.name||'';
       const whoSuffix=memberLabels.length?' · '+memberLabels.join(', '):'';
       if(paid){
-       push.sendToUsers(targets,lang=>({title:'✓ '+pushText(lang,'paidConfirmed')+(gName?' · '+gName:''),body:(val.title||'')+whoSuffix,url:'/app/',tag:'paid-'+pid+'-'+targetKeys[0]})).catch(()=>{});
+       push.sendToUsers(targets,lang=>({title:'✓ '+pushText(lang,'paidConfirmed')+(gName?' · '+gName:''),body:(val.title||'')+whoSuffix,url:'/app/?ntf='+encodeURIComponent(`pay|${pid}|${row.group_id}`),ntf:`pay|${pid}|${row.group_id}`,tag:'paid-'+pid+'-'+targetKeys[0]})).catch(()=>{});
       }else if(rejectClaim){
-       push.sendToUsers(targets,lang=>({title:'✕ '+pushText(lang,'payRejected')+(gName?' · '+gName:''),body:(val.title||'')+whoSuffix,url:'/app/',tag:'payrej-'+pid+'-'+targetKeys[0]})).catch(()=>{});
+       push.sendToUsers(targets,lang=>({title:'✕ '+pushText(lang,'payRejected')+(gName?' · '+gName:''),body:(val.title||'')+whoSuffix,url:'/app/?ntf='+encodeURIComponent(`pay|${pid}|${row.group_id}`),ntf:`pay|${pid}|${row.group_id}`,tag:'payrej-'+pid+'-'+targetKeys[0]})).catch(()=>{});
       }
      }
      const state=getWorkspaceState(db,user);
@@ -1342,7 +1345,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       const notifyTargets=[rowOwnerId].filter(uid=>uid&&uid!==user.id);
       if(notifyTargets.length){
        const gName=a.g?.name||'';
-       push.sendToUsers(notifyTargets,lang=>{let ts='';try{ts=new Intl.DateTimeFormat(lang||'ru',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Europe/Berlin'}).format(new Date(nowIso))}catch{}return{title:'💳 '+pushText(lang,'payClaimed')+(gName?' · '+gName:''),body:`${kidsNames.join(', ')} (${senderName}) · ${val.title||''}${totalText?' · '+totalText:''}${ts?' · '+ts:''}`,url:'/app/',tag:'payclm-'+pid+'-'+user.id}}).catch(()=>{});
+       push.sendToUsers(notifyTargets,lang=>{let ts='';try{ts=new Intl.DateTimeFormat(lang||'ru',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Europe/Berlin'}).format(new Date(nowIso))}catch{}return{title:'💳 '+pushText(lang,'payClaimed')+(gName?' · '+gName:''),body:`${kidsNames.join(', ')} (${senderName}) · ${val.title||''}${totalText?' · '+totalText:''}${ts?' · '+ts:''}`,url:'/app/?ntf='+encodeURIComponent(`pay|${pid}|${row.group_id}`),ntf:`pay|${pid}|${row.group_id}`,tag:'payclm-'+pid+'-'+user.id}}).catch(()=>{});
       }
      }
      const state=getWorkspaceState(db,user);
@@ -1911,7 +1914,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
      if(pushTargets.length){
       const gName=a.g?.name||'';
-      push.sendToUsers(pushTargets,lang=>({title:'📢 '+(title||pushText(lang,'newMessage'))+(gName?' · '+gName:''),body:noticeText||title,url:'/app/',tag:'ntc-'+nid})).catch(()=>{});
+      push.sendToUsers(pushTargets,lang=>({title:'📢 '+(title||pushText(lang,'newMessage'))+(gName?' · '+gName:''),body:noticeText||title,url:'/app/?ntf='+encodeURIComponent(`ntc|${nid}|${gid}`),ntf:`ntc|${nid}|${gid}`,tag:'ntc-'+nid})).catch(()=>{});
      }
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
@@ -2072,10 +2075,10 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
         const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
         if(pushTargets.length){
          const roomLabel=roomVal.title?roomVal.title+(gName?' · '+gName:''):(gName||'');
-         push.sendToUsers(pushTargets,lang=>({title:pushPrefix+pushText(lang,'newMedia')+(roomLabel?' · '+roomLabel:''),body:title,url:'/app/',tag:'med-'+mid})).catch(()=>{});
+         push.sendToUsers(pushTargets,lang=>({title:pushPrefix+pushText(lang,'newMedia')+(roomLabel?' · '+roomLabel:''),body:title,url:'/app/?ntf='+encodeURIComponent(`med|${mid}|${gid}|${chatId}`),ntf:`med|${mid}|${gid}|${chatId}`,tag:'med-'+mid})).catch(()=>{});
         }
        }else{
-        push.notifyGroup(gid,user.id,lang=>({title:pushPrefix+pushText(lang,'newMedia')+(gName?' · '+gName:''),body:title,url:'/app/',tag:'med-'+mid})).catch(()=>{});
+        push.notifyGroup(gid,user.id,lang=>({title:pushPrefix+pushText(lang,'newMedia')+(gName?' · '+gName:''),body:title,url:'/app/?ntf='+encodeURIComponent(`med|${mid}|${gid}|`),ntf:`med|${mid}|${gid}|`,tag:'med-'+mid})).catch(()=>{});
        }
       }
       if(chatId&&roomVal){
