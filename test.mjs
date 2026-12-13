@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261213c'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261213d'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -627,10 +627,11 @@ try{
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,31,'real StepTogether.apk is versionCode 31');
- assert.equal(realApkMeta.versionName,'1.1.0','real StepTogether.apk is versionName 1.1.0');
+ assert.equal(realApkMeta.versionCode,32,'real StepTogether.apk is versionCode 32');
+ assert.equal(realApkMeta.versionName,'1.1.1','real StepTogether.apk is versionName 1.1.1');
  assert.equal(realApkMeta.packageName,'app.nashascena.demo');
 
+ const authSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','auth.js'),'utf8');
  const bridgeSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','app','bridge.js'),'utf8');
  const appSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','app','app.js'),'utf8');
  assert.ok(bridgeSrc.includes('window.checkForAppUpdates')&&bridgeSrc.includes('window.startInAppApkUpdate')&&bridgeSrc.includes('window.__onNativeApkUpdateState')&&bridgeSrc.includes('window.isNativeAppLinksEnabled')&&bridgeSrc.includes('window.openNativeAppLinksSettings'),'in-app updater & DomainVerificationManager JS bridges wired');
@@ -679,21 +680,28 @@ try{
  assert.ok(!appSrc.includes('hero-banner')&&!appSrc.includes("t('hero')")&&!appHtml.includes('Dance together. Grow together.'),'hero slogan banner completely removed from Home page for all roles');
  assert.ok(bridgeSrc.includes('openChildPasswordDialog')&&bridgeSrc.includes('openChildSelfPasswordDialog'),'parent & child password dialogs present in bridge.js');
 
+ assert.ok(authSrc.includes('name="phone2Label"'),'phone2 owner label input present in registration');
+ assert.ok(appSrc.includes('handleParentPhoneTap')&&appSrc.includes('phoneDetailActionMarkup')&&appSrc.includes('inlinePhoneLinksMarkup')&&appSrc.includes('copyPhoneSync'),'phone dial transfer + copy helpers present in app.js');
+
  const pPhoneFail=await request('join-link',{body:{token:tok(parentURL),role:'parent',firstName:'Ольга',lastName:'Новак',childFirstName:'Никита',childLastName:'Новак',email:'olga@example.test',password}});
  assert.equal(pPhoneFail.status,400,'parent registration without phone rejected');
  assert.equal(pPhoneFail.json.error,'phone_required');
- const pPhoneOk=await request('join-link',{body:{token:tok(parentURL),role:'parent',firstName:'Ольга',lastName:'Новак',childFirstName:'Никита',childLastName:'Новак',phone:'+49 170 1112233',phone2:'+49 170 4445566',email:'olga@example.test',password}});
- assert.equal(pPhoneOk.status,200,'parent registration with required phone & optional 2nd phone succeeded');
+ const pPhoneOk=await request('join-link',{body:{token:tok(parentURL),role:'parent',firstName:'Ольга',lastName:'Новак',childFirstName:'Никита',childLastName:'Новак',phone:'+49 170 1112233',phone2:'+49 170 4445566',phone2Label:'Папа',email:'olga@example.test',password}});
+ assert.equal(pPhoneOk.status,200,'parent registration with required phone & optional 2nd phone + owner label succeeded');
 
  const olgaState1=(await request('state',{cookie:pPhoneOk.cookie})).json;
  assert.equal(olgaState1.data.parentProfile.phone,'+49 170 1112233');
  assert.equal(olgaState1.data.parentProfile.phone2,'+49 170 4445566');
- assert.equal((await request('state',{cookie:pPhoneOk.cookie,method:'PUT',body:{version:olgaState1.version,ops:[{entity:'profile',value:{firstName:'Ольга',lastName:'Новак',phone:'',phone2:'+49 170 4445566'}}]}})).status,400,'clearing primary phone on parent profile rejected');
+ assert.equal(olgaState1.data.parentProfile.phone2Label,'Папа');
+ assert.equal((await request('state',{cookie:pPhoneOk.cookie,method:'PUT',body:{version:olgaState1.version,ops:[{entity:'profile',value:{firstName:'Ольга',lastName:'Новак',phone:'',phone2:'+49 170 4445566',phone2Label:'Папа'}}]}})).status,400,'clearing primary phone on parent profile rejected');
+ assert.equal((await request('state',{cookie:pPhoneOk.cookie,method:'PUT',body:{version:olgaState1.version,ops:[{entity:'profile',value:{firstName:'Ольга',lastName:'Новак',phone:'+49 170 1112233',phone2:'+49 170 4445566',phone2Label:'Папа Алексей'}}]}})).status,200,'updating phone2Label succeeded');
 
  const ownerWithPhones=(await request('state',{cookie:login.cookie})).json.data.parentChildren.find(c=>c.firstName==='Никита'&&c.lastName==='Новак');
  assert.ok(ownerWithPhones,'admin sees newly joined child');
  assert.equal(ownerWithPhones.parentPhone,'+49 170 1112233','admin sees primary parent phone');
  assert.equal(ownerWithPhones.parentPhone2,'+49 170 4445566','admin sees optional second parent phone');
+ assert.equal(ownerWithPhones.parentPhone2Label,'Папа Алексей','admin sees updated second phone owner label');
+ assert.equal(ownerWithPhones.parentContacts[0].phone2Label,'Папа Алексей','admin sees owner label in structured parentContacts');
 
  const nikitaId=olgaState1.data.parentChildren[0].id;
  const nikitaInv=(await request('child-invite',{cookie:pPhoneOk.cookie,body:{childId:nikitaId}})).json;

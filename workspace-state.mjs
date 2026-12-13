@@ -281,6 +281,7 @@ export function getWorkspaceState(db,user){
   const canSeePhone=role==='teacher'||m.user_id===user.id||phoneAllowedGroups.has(m.group_id);
   const resolvedParentPhone=canSeePhone?text(parentPrefs.phone,40):'';
   const resolvedParentPhone2=canSeePhone?text(parentPrefs.phone2,40):'';
+  const resolvedParentPhone2Label=canSeePhone&&resolvedParentPhone2?text(parentPrefs.phone2Label,60):'';
   const resolvedParentEmail=m.email&&!String(m.email).endsWith('@invite.local')?m.email:'';
   const groupObj=groups.find(g=>g.id===m.group_id);
   const canonicalId=details.linkedFrom||m.id;
@@ -298,8 +299,9 @@ export function getWorkspaceState(db,user){
    name:m.child,parentName:resolvedParentName,
    parentPhone:resolvedParentPhone,
    parentPhone2:resolvedParentPhone2,
+   parentPhone2Label:resolvedParentPhone2Label,
    parentEmail:resolvedParentEmail,
-   parentContacts:[{name:resolvedParentName,phone:resolvedParentPhone,phone2:resolvedParentPhone2,email:resolvedParentEmail}],
+   parentContacts:[{name:resolvedParentName,phone:resolvedParentPhone,phone2:resolvedParentPhone2,phone2Label:resolvedParentPhone2Label,email:resolvedParentEmail}],
    group:m.group_id,groupName:groupObj?.name||'',
    groupIds:[m.group_id],groupList:groupObj?[{id:m.group_id,name:groupObj.name}]:[],
    coachId:groupObj?.owner_id,
@@ -323,6 +325,7 @@ export function getWorkspaceState(db,user){
     if(row.parentName&&!cur.parentName.split(', ').includes(row.parentName))cur.parentName=[cur.parentName,row.parentName].filter(Boolean).join(', ');
     if(row.parentPhone&&!cur.parentPhone.split(', ').includes(row.parentPhone))cur.parentPhone=[cur.parentPhone,row.parentPhone].filter(Boolean).join(', ');
     if(row.parentPhone2&&!cur.parentPhone2.split(', ').includes(row.parentPhone2))cur.parentPhone2=[cur.parentPhone2,row.parentPhone2].filter(Boolean).join(', ');
+    if(row.parentPhone2Label&&!cur.parentPhone2Label)cur.parentPhone2Label=row.parentPhone2Label;
     if(row.parentEmail&&!cur.parentEmail.split(', ').includes(row.parentEmail))cur.parentEmail=[cur.parentEmail,row.parentEmail].filter(Boolean).join(', ');
     const pc=row.parentContacts[0];
     if(pc&&!cur.parentContacts.some(x=>(pc.email&&x.email===pc.email)||(!pc.email&&x.name===pc.name)))cur.parentContacts.push(pc);
@@ -758,7 +761,7 @@ export function saveWorkspaceState(db,user,{version,ops},groupAccess){
     run('UPDATE users SET name=? WHERE email IN (?,?)',childName,'child-'+rootSameKey+'@invite.local','child-'+canonicalId+'@invite.local');
    }else if(['profile','colors','selection'].includes(entity)){
     const prefs=json(get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value);
-    if(entity==='profile'){const profile={firstName:text(v.firstName,100),lastName:text(v.lastName,100),phone:text(v.phone,40),phone2:text(v.phone2,40),birthDate:text(v.birthDate,10),shareBirthday:v.shareBirthday===true};if(!profile.firstName)deny('invalid',400);if(user.base_role!=='coach'&&!validPhone(profile.phone))deny('phone_required',400);if(profile.phone2&&!validPhone(profile.phone2))deny('phone_required',400);const pkey=user.base_role==='coach'?'coachProfile':'parentProfile';prefs[pkey]=profile;run('UPDATE users SET name=? WHERE id=?',[profile.firstName,profile.lastName].filter(Boolean).join(' '),user.id)}
+    if(entity==='profile'){const phone2=text(v.phone2,40);const profile={firstName:text(v.firstName,100),lastName:text(v.lastName,100),phone:text(v.phone,40),phone2,phone2Label:phone2?text(v.phone2Label,60):'',birthDate:text(v.birthDate,10),shareBirthday:v.shareBirthday===true};if(!profile.firstName)deny('invalid',400);if(user.base_role!=='coach'&&!validPhone(profile.phone))deny('phone_required',400);if(profile.phone2&&!validPhone(profile.phone2))deny('phone_required',400);const pkey=user.base_role==='coach'?'coachProfile':'parentProfile';prefs[pkey]=profile;run('UPDATE users SET name=? WHERE id=?',[profile.firstName,profile.lastName].filter(Boolean).join(' '),user.id)}
     if(entity==='colors'){const allowed=new Set(db.prepare('SELECT id FROM memberships WHERE user_id=? AND role=?').all(user.id,'parent').map(m=>'child-'+m.id));prefs.childColors=Object.fromEntries(Object.entries(v).filter(([k,c])=>allowed.has(k)&&/^#[a-f0-9]{6}$/i.test(c)))}
     if(entity==='selection')prefs.selectedChildId=text(v.child,150);
     run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
