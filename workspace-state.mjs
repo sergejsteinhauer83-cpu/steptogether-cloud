@@ -54,8 +54,8 @@ export const CHAT_POLICY_ROLES=['assistant','parent','student'];
 export const CHAT_CAP_KEYS=['chat','photo','files','voice'];
 export const DEFAULT_CHAT_POLICY={
  assistant:{chat:true,photo:true,files:true,voice:true},
- parent:{chat:true,photo:false,files:false,voice:false},
- student:{chat:true,photo:false,files:false,voice:false}
+ parent:{chat:true,photo:true,files:true,voice:true},
+ student:{chat:true,photo:true,files:true,voice:true}
 };
 export function normalizeChatPolicy(raw,allowedUserIds=null){
  const src=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
@@ -79,13 +79,8 @@ export function normalizeChatPolicy(raw,allowedUserIds=null){
  }
  return{roles,users};
 }
-export function effectiveChatCaps(policy,role,userId){
- if(role==='coach'||role==='teacher')return{chat:true,photo:true,files:true,voice:true};
- const base=policy?.roles?.[role]||DEFAULT_CHAT_POLICY[role]||DEFAULT_CHAT_POLICY.student;
- const ov=userId&&policy?.users?.[userId]&&typeof policy.users[userId]==='object'?policy.users[userId]:{};
- const out={};
- for(const k of CHAT_CAP_KEYS)out[k]=typeof ov[k]==='boolean'?ov[k]:Boolean(base[k]);
- return out;
+export function effectiveChatCaps(_policy,_role,_userId){
+ return{chat:true,photo:true,files:true,voice:true};
 }
 export const VALID_NOTICE_AUDIENCES=['all','kids','parents','participants','coaches'];
 export function normalizeNoticeAudiences(raw){
@@ -344,6 +339,9 @@ export function getWorkspaceState(db,user){
   const childPerms=normalizeChildPermissions(canonDet.childPermissions??details.childPermissions);
   const photoKey='child-'+canonicalId;
   const canSeeChildPhoto=(role==='parent'&&m.user_id===user.id)||childPerms.showPhoto;
+  const cParts=String(m.child||'').trim().split(/\s+/).filter(Boolean);
+  const resolvedChildFirst=details.firstName||(cParts.length>=2?cParts.slice(0,-1).join(' '):(cParts[0]||m.child));
+  const resolvedChildLast=details.lastName||(cParts.length>=2?cParts[cParts.length-1]:'');
   return{
    id:'child-'+m.id,canonicalKey:'child-'+canonicalId,sameChildKey:details.sameChildOf||canonicalId,photoKey,photoUrl:canSeeChildPhoto?photoUrlFor(photoKey):'',
    name:m.child,parentName:resolvedParentName,
@@ -351,12 +349,12 @@ export function getWorkspaceState(db,user){
    parentPhone2:resolvedParentPhone2,
    parentPhone2Label:resolvedParentPhone2Label,
    parentEmail:resolvedParentEmail,
-   parentContacts:[{name:resolvedParentName,phone:resolvedParentPhone,phone2:resolvedParentPhone2,phone2Label:resolvedParentPhone2Label,email:resolvedParentEmail}],
+   parentContacts:[{name:resolvedParentName,firstName:parentPrefs.firstName||'',lastName:parentPrefs.lastName||'',phone:resolvedParentPhone,phone2:resolvedParentPhone2,phone2Label:resolvedParentPhone2Label,email:resolvedParentEmail}],
    group:m.group_id,groupName:groupObj?.name||'',
    groupIds:[m.group_id],groupList:groupObj?[{id:m.group_id,name:groupObj.name}]:[],
    coachId:groupObj?.owner_id,
    coachName:db.prepare('SELECT name FROM users WHERE id=?').get(groupObj?.owner_id)?.name||'',
-   firstName:details.firstName||m.child,lastName:details.lastName||'',
+   firstName:resolvedChildFirst,lastName:resolvedChildLast,
    birthDate:visible?details.birthDate||'':'',shareBirthday:!!details.shareBirthday,
    shareBirthdayGroup:!!details.shareBirthdayGroup,
    ...(role==='parent'?{phoneConnected:Boolean(cu),hasPassword:Boolean(cPrefs.childPasswordSet),childPassword:cPrefs.childPasswordSet?decryptChildPassword(db,cPrefs.childPasswordEnc||''):'',childPermissions:childPerms,loginName:[details.firstName,details.lastName].filter(Boolean).join(' ').trim()||m.child}:{}),
@@ -432,6 +430,10 @@ export function getWorkspaceState(db,user){
  const standaloneStudentRows=rawStandalone.map(m=>{
   const groupObj=groups.find(g=>g.id===m.group_id);
   const photoKey='student-'+m.user_id;
+  const stuPrefs=json(db.prepare('SELECT value FROM preferences WHERE user_id=?').get(m.user_id)?.value)?.studentProfile||{};
+  const sParts=String(m.name||'').trim().split(/\s+/).filter(Boolean);
+  const stuFirst=stuPrefs.firstName||(sParts.length>=2?sParts.slice(0,-1).join(' '):(sParts[0]||m.name));
+  const stuLast=stuPrefs.lastName||(sParts.length>=2?sParts[sParts.length-1]:'');
   return{
    id:'student-'+m.id,photoKey,photoUrl:photoUrlFor(photoKey),
    name:m.name,parentName:'',parentEmail:m.email&&!String(m.email).endsWith('@invite.local')?m.email:'',
@@ -440,7 +442,7 @@ export function getWorkspaceState(db,user){
    allGroupIds:stuGroupIdsByUser.get(m.user_id)||[m.group_id].filter(Boolean),
    coachId:groupObj?.owner_id,
    coachName:db.prepare('SELECT name FROM users WHERE id=?').get(groupObj?.owner_id)?.name||'',
-   firstName:m.name,lastName:'',birthDate:'',shareBirthday:false,
+   firstName:stuFirst,lastName:stuLast,birthDate:'',shareBirthday:false,
    kind:'student'
   };
  });

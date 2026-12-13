@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261213h'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261213i'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -888,7 +888,30 @@ try{
   }
   assert.ok(appCss.includes('.child-workspace.is-compact-kid .child-settings summary')&&appCss.includes('color-mix(in srgb, var(--kid-color'),'child settings button matches selected child panel color');
   assert.ok(appSrc.includes('parentActiveGroupIds()')&&appSrc.includes("['groups','home','calendar','payments'].includes(p)")&&appSrc.includes("['home','calendar','payments','messages','upcoming'].includes(page)"),'parent calendar shows all children by default and keeps calendar page on child select / back-to-children');
+  assert.ok(appSrc.includes('sortMembersBySurname')&&appSrc.includes('[p?.lastName,p?.firstName]')&&appSrc.includes('is-clean-surname')&&appSrc.includes("startCopyApp('rosterChildBadge')")&&appSrc.includes('function canManageChatPolicy(){return false}'),'surname-first roster sorting without outer phones & unified chat permissions active');
+  assert.ok(authSrc.indexOf('name="lastName"')<authSrc.indexOf('name="firstName"')&&authSrc.indexOf('name="childLastName"')<authSrc.indexOf('name="childFirstName"')&&bridgeSrc.indexOf('id="directAddChildLast"')<bridgeSrc.indexOf('id="directAddChildFirst"'),'lastName on left and firstName on right across registration & add-child forms');
  }
+
+ // Проверка единых полных прав чата (текст, фото, видео/файлы, голосовые) для всех участников без разделения «Права чата»:
+ const olgaChatCaps=(await request('state',{cookie:pPhoneOk.cookie})).json.data.groupChatCaps[group];
+ assert.deepEqual(olgaChatCaps,{chat:true,photo:true,files:true,voice:true},'parents have full chat, photo, video/files, and voice capabilities equally');
+ const studentChatCaps=(await request('state',{cookie:childAfterReset.cookie})).json.data.groupChatCaps[group];
+ assert.deepEqual(studentChatCaps,{chat:true,photo:true,files:true,voice:true},'students/children have full chat, photo, video/files, and voice capabilities equally when parental allowChat=true');
+ const parentMediaUp=await fetch(`${base}/api/groups/${group}/media`,{
+  method:'POST',
+  headers:{
+   cookie:pPhoneOk.cookie,
+   'X-Our-Stage':'1',
+   'Content-Type':'application/octet-stream',
+   'X-Media-Mime':'audio/webm',
+   'X-Media-Kind':'voice',
+   'X-Media-Filename':encodeURIComponent('voice-test.webm'),
+   'X-Media-Title':encodeURIComponent('Голосовое сообщение (0:04)'),
+   'X-Media-Notify':'1'
+  },
+  body:Buffer.from('WEBM_VOICE_TEST_PAYLOAD')
+ });
+ assert.equal(parentMediaUp.status,201,'parent can directly send voice/photo/video/file attachments in group chat');
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
