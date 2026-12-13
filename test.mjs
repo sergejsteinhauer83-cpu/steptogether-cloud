@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261213b'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261213c'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -676,6 +676,7 @@ try{
  assert.ok(appSrc.includes("showCancelBtn=['teacher','assistant'].includes(role)&&canEditEvent(e)&&Boolean(renderingEventDetails)"),'edit/cancel buttons restricted strictly inside opened event details');
  assert.ok(bridgeSrc.includes('renderEventDetails()')&&bridgeSrc.includes('window.toggleEventCancelled'),'toggleEventCancelled updates open event details modal');
  assert.ok(appSrc.includes('toggleSwitchRowMarkup')&&appSrc.includes('renderGroupBirthdaysCard')&&appSrc.includes('child-quick-actions'),'toggle switches, group birthday strip, and quick child link/password buttons present');
+ assert.ok(!appSrc.includes('hero-banner')&&!appSrc.includes("t('hero')")&&!appHtml.includes('Dance together. Grow together.'),'hero slogan banner completely removed from Home page for all roles');
  assert.ok(bridgeSrc.includes('openChildPasswordDialog')&&bridgeSrc.includes('openChildSelfPasswordDialog'),'parent & child password dialogs present in bridge.js');
 
  const pPhoneFail=await request('join-link',{body:{token:tok(parentURL),role:'parent',firstName:'Ольга',lastName:'Новак',childFirstName:'Никита',childLastName:'Новак',email:'olga@example.test',password}});
