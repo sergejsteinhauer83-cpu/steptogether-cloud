@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261213d'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261213e'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -216,11 +216,12 @@ try{
  const setSecondPP=await request('group-paypal',{cookie:second,method:'PUT',body:{groupId:otherGroup,paypalUrl:'paypal.me/SecondStudioDE'}});
  assert.equal(setSecondPP.status,200,'second admin saved independent PayPal.Me');
  assert.equal(setSecondPP.json.data.groupPayPalUrls[otherGroup],'https://paypal.me/SecondStudioDE');
- assert.equal((await request('state',{cookie:login.cookie})).json.data.groupPayPalUrls[group],'https://paypal.me/CoachGroupPayPal','first group PayPal stays isolated');
+ assert.equal((await request('state',{cookie:login.cookie})).json.data.groupPayPalUrls[group],'https://paypal.me/StepTogetherAdmin','admin personal PayPal stays isolated from curator and second studio');
+ assert.equal((await request('state',{cookie:assistant})).json.data.groupPayPalUrls[group],'https://paypal.me/CoachGroupPayPal','curator personal PayPal stored independently');
 
  const parentPayBefore=(await request('state',{cookie:parent})).json.data.paymentReminders.find(p=>p.id==='payment-real-test');
  assert.ok(parentPayBefore,'parent sees active group payment');
- assert.equal(parentPayBefore.paypalUrl,'https://paypal.me/CoachGroupPayPal','existing group payment received updated PayPal.Me link');
+ assert.equal(parentPayBefore.paypalUrl,'https://paypal.me/StepTogetherAdmin','admin-authored group payment keeps admin PayPal.Me link');
  assert.equal(parentPayBefore.myTargets.length,2,'parent sees both children (Маша & Артём) for multi-child family selection');
  const bothKidKeys=parentPayBefore.myTargets.map(t=>t.memberKey);
 
@@ -258,7 +259,7 @@ try{
  assert.equal(pupilPayState.data.studentProfile.linkedChild,false,'standalone participant (Добавить участников) is NOT a child account');
  const pupilPayRec=pupilPayState.data.paymentReminders.find(p=>p.id==='payment-real-test');
  assert.ok(pupilPayRec&&pupilPayRec.myTargets.length===1,'standalone participant sees own payment target');
- assert.equal(pupilPayRec.paypalUrl,'https://paypal.me/CoachGroupPayPal','standalone participant receives PayPal.Me button');
+ assert.equal(pupilPayRec.paypalUrl,'https://paypal.me/StepTogetherAdmin','standalone participant receives creator PayPal.Me button');
  const pupilClaim=await request('payments/payment-real-test/claim',{cookie:pupil,method:'PUT',body:{memberKeys:[pupilPayRec.myTargets[0].memberKey],action:'claim',totalText:'25 €'}});
  assert.equal(pupilClaim.status,200,'standalone participant CAN pay and notify admin via PayPal');
 
@@ -749,6 +750,92 @@ try{
  assert.deepEqual((await request('state',{cookie:login.cookie})).json.data.groupBirthdays,{},'admin uses staff childDetails.shareBirthday instead of groupBirthdays');
  const nikitaStaffRow=(await request('state',{cookie:login.cookie})).json.data.parentChildren.find(c=>c.id===nikitaId);
  assert.equal(nikitaStaffRow.birthDate,'2017-07-19','admin still sees child birthday when shareBirthday=true even if shareBirthdayGroup=false');
+
+ // === Тесты 6 новых блоков: «Куратор» на 31 языке, авторские платежи и личный PayPal, фото-лайтбокс, видимый пароль ребёнка у родителя, 5 разрешений ребёнка ===
+ {
+  const locCheck={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
+  locCheck.globalThis=locCheck;
+  vm.runInNewContext(readFileSync('public/app/i18n.js','utf8')+'\n'+readFileSync('public/auth-locales.js','utf8')+'\nwindow.__i18n=I18N;window.__start=START_AUTH_COPY;',locCheck);
+  assert.equal(locCheck.window.__i18n.ru.assistant,'Куратор','Russian gender-neutral role is Куратор');
+  assert.equal(locCheck.window.__i18n.de.assistant,'Gruppenleitung','German gender-neutral role is Gruppenleitung');
+  assert.equal(locCheck.window.__i18n.en.assistant,'Coordinator','English gender-neutral role is Coordinator');
+  assert.equal(locCheck.window.__i18n.ru.permissionPayments,'Управление платежами и сборами участников','payment permission renamed accurately');
+  assert.ok(appJs.includes('openAssistantGroup')&&appJs.includes('is-danger-permission')&&appJs.includes('openPhotoLightbox')&&appJs.includes('paymentSavePayPalSwitch'),'2-step Curator groups, red danger frame, photo lightbox & savePayPal switch present in app.js');
+  assert.ok(bridgeJs.includes('openChildPermissionsDialog')&&bridgeJs.includes('childCurrentPwView'),'child permissions dialog and current child password view present in bridge.js');
+  assert.ok(appCss.includes('.bday-toggle-row.is-danger-permission')&&appCss.includes('.photo-lightbox-dialog')&&appCss.includes('input[type="checkbox"]'),'red/green switches, red danger frame & lightbox CSS present');
+ }
+
+ // Авторские платежи и личный PayPal каждого куратора + переключатель savePayPal:
+ await request('members/'+membership.id,{cookie:login.cookie,method:'PUT',body:{managePayments:true}});
+ const curAstSt1=(await request('state',{cookie:assistant})).json;
+ const saveOneTimePay=await request('state',{cookie:assistant,method:'PUT',body:{version:curAstSt1.version,ops:[{entity:'payment',value:{id:'payment-curator-onetime',group,title:'Билеты на автобус',amount:'15 €',currency:'EUR',dueDate:'2026-12-25',paypalUrl:'https://paypal.me/OneTimeBusTrip',savePayPal:false}}]}});
+ assert.equal(saveOneTimePay.status,200,'curator created payment with savePayPal=false');
+ assert.equal(saveOneTimePay.json.data.groupPayPalUrls[group],'https://paypal.me/CoachGroupPayPal','savePayPal=false did NOT overwrite curator saved PayPal');
+ assert.equal(saveOneTimePay.json.data.paymentReminders.find(p=>p.id==='payment-curator-onetime')?.paypalUrl,'https://paypal.me/OneTimeBusTrip','one-time payment kept its custom PayPal');
+
+ const saveSavedPay=await request('state',{cookie:assistant,method:'PUT',body:{version:saveOneTimePay.json.version,ops:[{entity:'payment',value:{id:'payment-curator-saved',group,title:'Форма группы',amount:'30 €',currency:'EUR',dueDate:'2026-12-26',paypalUrl:'https://paypal.me/SavedCuratorAccount',savePayPal:true}}]}});
+ assert.equal(saveSavedPay.status,200,'curator created payment with savePayPal=true');
+ assert.equal(saveSavedPay.json.data.groupPayPalUrls[group],'https://paypal.me/SavedCuratorAccount','savePayPal=true updated curator personal PayPal');
+ const adminCheckPay=(await request('state',{cookie:login.cookie})).json;
+ assert.equal(adminCheckPay.data.groupPayPalUrls[group],'https://paypal.me/StepTogetherAdmin','admin personal PayPal unaffected by curator savePayPal=true');
+ const adminViewOfCuratorPay=adminCheckPay.data.paymentReminders.find(p=>p.id==='payment-curator-saved');
+ assert.ok(adminViewOfCuratorPay,'admin sees curator payment card for transparency');
+ assert.equal(adminViewOfCuratorPay.authorName,'helper@example.test','admin sees creator name on curator payment');
+ assert.equal(adminViewOfCuratorPay.isMine,false,'isMine is false for admin on curator payment');
+ const curatorViewOfOwnPay=saveSavedPay.json.data.paymentReminders.find(p=>p.id==='payment-curator-saved');
+ assert.equal(curatorViewOfOwnPay.isMine,true,'isMine is true for curator on own payment');
+
+ // Подтверждать оплату и редактировать сбор может ТОЛЬКО его автор:
+ assert.equal((await request('payments/payment-curator-saved/paid',{cookie:login.cookie,method:'PUT',body:{memberKey:bothKidKeys[0],paid:true}})).status,403,'admin cannot mark paid on curator payment');
+ assert.equal((await request('payments/payment-real-test/paid',{cookie:assistant,method:'PUT',body:{memberKey:bothKidKeys[0],paid:false}})).status,403,'curator cannot mark paid on admin payment');
+ assert.equal((await request('state',{cookie:login.cookie,method:'PUT',body:{version:adminCheckPay.version,ops:[{entity:'payment',value:{id:'payment-curator-saved',group,title:'Взлом названия',amount:'30 €',dueDate:'2026-12-26'}}]}})).status,403,'admin cannot edit curator payment');
+ const curatorMarksOwn=await request('payments/payment-curator-saved/paid',{cookie:assistant,method:'PUT',body:{memberKey:bothKidKeys[0],paid:true}});
+ assert.equal(curatorMarksOwn.status,200,'curator CAN mark paid on own payment');
+ const adminSeesCuratorMarked=(await request('state',{cookie:login.cookie})).json.data.paymentReminders.find(p=>p.id==='payment-curator-saved');
+ assert.equal(Boolean(adminSeesCuratorMarked.paidEntries[bothKidKeys[0]]?.paid),true,'admin sees paid status updated by curator');
+
+ // Видимый текущий пароль ребёнка ТОЛЬКО для его родителя:
+ const olgaBeforeChildChange=(await request('state',{cookie:pPhoneOk.cookie})).json;
+ assert.equal(olgaBeforeChildChange.data.parentChildren.find(c=>c.id===nikitaId)?.childPassword,'ParentReset789','parent sees current child password');
+ const childNewPwRes=await request('account/child-password',{cookie:childAfterReset.cookie,method:'PUT',body:{password:'NikitaPhone2027'}});
+ assert.equal(childNewPwRes.status,200,'child changed password on phone');
+ const olgaAfterChildChange=(await request('state',{cookie:pPhoneOk.cookie})).json;
+ assert.equal(olgaAfterChildChange.data.parentChildren.find(c=>c.id===nikitaId)?.childPassword,'NikitaPhone2027','parent immediately sees new password set by child without resetting it');
+ assert.equal(JSON.stringify((await request('state',{cookie:login.cookie})).json).includes('NikitaPhone2027'),false,'admin never receives childPassword');
+ assert.equal(JSON.stringify((await request('state',{cookie:assistant})).json).includes('NikitaPhone2027'),false,'curator never receives childPassword');
+ assert.equal(JSON.stringify((await request('state',{cookie:parent})).json).includes('NikitaPhone2027'),false,'other parent never receives foreign childPassword');
+
+ // Панель родителя «Разрешения ребёнка» (5 переключателей):
+ const tinyPng='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+ const nikitaProfile0=(await request('state',{cookie:childAfterReset.cookie})).json.data.studentProfile;
+ const childPhotoKey=nikitaProfile0.photoKey;
+ assert.ok(childPhotoKey,'linked child has photoKey');
+ const childUploadOk=await request('photo/'+encodeURIComponent(childPhotoKey),{cookie:childAfterReset.cookie,method:'PUT',body:{dataUrl:tinyPng}});
+ assert.equal(childUploadOk.status,200,'child uploads photo when allowPhotoChange=true');
+ const uploadedPhotoUrl=childUploadOk.json.data.studentProfile.photoUrl;
+ assert.ok(uploadedPhotoUrl,'photoUrl populated after upload');
+ assert.ok((await request('state',{cookie:login.cookie})).json.data.parentChildren.find(c=>c.id===nikitaId)?.photoUrl,'admin sees child photo when showPhoto=true');
+
+ assert.equal((await request('parent/child-permissions',{cookie:parent,method:'PUT',body:{childId:nikitaId,permissions:{showPhoto:false}}})).status,403,'other parent cannot edit foreign child permissions');
+ const lockPermsRes=await request('parent/child-permissions',{cookie:pPhoneOk.cookie,method:'PUT',body:{childId:nikitaId,permissions:{showPhoto:false,allowPhotoChange:false,allowChat:false,allowAbsence:true,allowPasswordChange:false}}});
+ assert.equal(lockPermsRes.status,200,'parent updated all 5 child permissions');
+ assert.ok(lockPermsRes.json.data.parentChildren.find(c=>c.id===nikitaId)?.photoUrl,'parent still sees own child photo when showPhoto=false');
+ assert.equal((await request('state',{cookie:login.cookie})).json.data.parentChildren.find(c=>c.id===nikitaId)?.photoUrl,'','admin cannot see child photoUrl when showPhoto=false');
+ assert.equal((await fetch(base+uploadedPhotoUrl,{headers:{cookie:login.cookie}})).status,403,'direct photo GET blocked for non-parent when showPhoto=false');
+ assert.equal((await fetch(base+uploadedPhotoUrl,{headers:{cookie:pPhoneOk.cookie}})).status,200,'direct photo GET still allowed for child parent');
+ assert.equal((await request('photo/'+encodeURIComponent(childPhotoKey),{cookie:childAfterReset.cookie,method:'PUT',body:{dataUrl:tinyPng}})).status,403,'child blocked from changing photo when allowPhotoChange=false');
+ assert.equal((await request('messages',{cookie:childAfterReset.cookie,body:{id:'msg-kid-blocked',groupId:group,text:'Пишу без разрешения'}})).status,403,'child blocked from group chat when allowChat=false');
+ const childStLocked=(await request('state',{cookie:childAfterReset.cookie})).json;
+ assert.equal(childStLocked.data.groupChatCaps[group]?.chat,false,'child groupChatCaps.chat is false when allowChat=false');
+ const nikitaEvTarget=childStLocked.data.events.find(e=>e.id===eid)?.myAbsenceTargets?.[0];
+ assert.ok(nikitaEvTarget&&nikitaEvTarget.readonly===false,'child absence target becomes editable when allowAbsence=true');
+ assert.equal((await request(`events/${eid}/absence`,{cookie:childAfterReset.cookie,method:'PUT',body:{memberKey:nikitaEvTarget.memberKey,absent:true,reason:'У меня школьная олимпиада'}})).status,200,'child CAN report own absence when allowAbsence=true');
+ assert.equal((await request('account/child-password',{cookie:childAfterReset.cookie,method:'PUT',body:{password:'BlockedPw1'}})).status,403,'child blocked from changing password when allowPasswordChange=false');
+
+ const unlockChatRes=await request('parent/child-permissions',{cookie:pPhoneOk.cookie,method:'PUT',body:{childId:nikitaId,permissions:{showPhoto:true,allowPhotoChange:true,allowChat:true,allowAbsence:false,allowPasswordChange:true}}});
+ assert.equal(unlockChatRes.status,200,'parent restored default child permissions');
+ assert.equal((await request('messages',{cookie:childAfterReset.cookie,body:{id:'msg-kid-allowed',groupId:group,text:'Теперь родитель разрешил!'}})).status,201,'child chat works immediately when allowChat=true');
+ assert.equal((await request(`events/${eid}/absence`,{cookie:childAfterReset.cookie,method:'PUT',body:{memberKey:nikitaEvTarget.memberKey,absent:false,reason:''}})).status,403,'child absence blocked again when allowAbsence=false');
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');

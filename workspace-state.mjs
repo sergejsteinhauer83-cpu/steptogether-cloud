@@ -1,9 +1,55 @@
-import {createHash} from 'node:crypto';
+import {createCipheriv,createDecipheriv,createHash,randomBytes} from 'node:crypto';
 import {getAdminQuotaStatus} from './supabase-sync.mjs';
 const json=(v,fallback={})=>{try{return JSON.parse(v||'null')??fallback}catch{return fallback}};
 const deny=(message='forbidden',status=403)=>{const e=new Error(message);e.status=status;throw e};
 const text=(v,max=200)=>typeof v==='string'?v.trim().slice(0,max):'';
 const validPhone=v=>{const s=String(v||'').trim();return /^\+?[\d\s().-]{6,35}$/.test(s)&&s.replace(/\D/g,'').length>=6};
+export function normalizeChildPermissions(raw){
+ const p=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
+ return{
+  showPhoto:p.showPhoto!==false,
+  allowPhotoChange:p.allowPhotoChange!==false,
+  allowChat:p.allowChat!==false,
+  allowAbsence:p.allowAbsence===true,
+  allowPasswordChange:p.allowPasswordChange!==false
+ };
+}
+export function getLinkedChildPermissions(db,user){
+ const m=String(user?.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/);
+ if(!m)return null;
+ const row=db.prepare('SELECT details FROM memberships WHERE id=?').get(m[1]);
+ return normalizeChildPermissions(json(row?.details).childPermissions);
+}
+function getChildPwKey(db,createIfMissing=false){
+ let hex=db.prepare("SELECT value FROM platform_settings WHERE key='child_pw_cipher_key'").get()?.value||'';
+ if(!/^[0-9a-f]{64}$/i.test(hex)){
+  if(!createIfMissing)return null;
+  hex=randomBytes(32).toString('hex');
+  db.prepare("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('child_pw_cipher_key',?)").run(hex);
+ }
+ return Buffer.from(hex,'hex');
+}
+export function encryptChildPassword(db,plain){
+ if(typeof plain!=='string'||!plain)return '';
+ const key=getChildPwKey(db,true);
+ const iv=randomBytes(12);
+ const cipher=createCipheriv('aes-256-gcm',key,iv);
+ const ct=Buffer.concat([cipher.update(plain,'utf8'),cipher.final()]);
+ const tag=cipher.getAuthTag();
+ return `${iv.toString('hex')}:${tag.toString('hex')}:${ct.toString('hex')}`;
+}
+export function decryptChildPassword(db,enc){
+ if(typeof enc!=='string'||!enc.includes(':'))return '';
+ const parts=enc.split(':');
+ if(parts.length!==3)return '';
+ const key=getChildPwKey(db,false);
+ if(!key)return '';
+ try{
+  const decipher=createDecipheriv('aes-256-gcm',key,Buffer.from(parts[0],'hex'));
+  decipher.setAuthTag(Buffer.from(parts[1],'hex'));
+  return Buffer.concat([decipher.update(Buffer.from(parts[2],'hex')),decipher.final()]).toString('utf8');
+ }catch{return ''}
+}
 export const CHAT_POLICY_ROLES=['assistant','parent','student'];
 export const CHAT_CAP_KEYS=['chat','photo','files','voice'];
 export const DEFAULT_CHAT_POLICY={
@@ -293,9 +339,13 @@ export function getWorkspaceState(db,user){
   if(!rootChildId)rootChildId=canonicalId;
   const cu=(role==='parent')?db.prepare('SELECT id FROM users WHERE email=?').get('child-'+rootChildId+'@invite.local'):null;
   const cPrefs=cu?json(db.prepare('SELECT value FROM preferences WHERE user_id=?').get(cu.id)?.value):{};
+  const canonDetRow=(canonicalId!==m.id)?db.prepare('SELECT details FROM memberships WHERE id=?').get(canonicalId):null;
+  const canonDet=canonDetRow?json(canonDetRow.details):details;
+  const childPerms=normalizeChildPermissions(canonDet.childPermissions??details.childPermissions);
   const photoKey='child-'+canonicalId;
+  const canSeeChildPhoto=(role==='parent'&&m.user_id===user.id)||childPerms.showPhoto;
   return{
-   id:'child-'+m.id,canonicalKey:'child-'+canonicalId,sameChildKey:details.sameChildOf||canonicalId,photoKey,photoUrl:photoUrlFor(photoKey),
+   id:'child-'+m.id,canonicalKey:'child-'+canonicalId,sameChildKey:details.sameChildOf||canonicalId,photoKey,photoUrl:canSeeChildPhoto?photoUrlFor(photoKey):'',
    name:m.child,parentName:resolvedParentName,
    parentPhone:resolvedParentPhone,
    parentPhone2:resolvedParentPhone2,
@@ -309,7 +359,7 @@ export function getWorkspaceState(db,user){
    firstName:details.firstName||m.child,lastName:details.lastName||'',
    birthDate:visible?details.birthDate||'':'',shareBirthday:!!details.shareBirthday,
    shareBirthdayGroup:!!details.shareBirthdayGroup,
-   ...(role==='parent'?{phoneConnected:Boolean(cu),hasPassword:Boolean(cPrefs.childPasswordSet),loginName:[details.firstName,details.lastName].filter(Boolean).join(' ').trim()||m.child}:{}),
+   ...(role==='parent'?{phoneConnected:Boolean(cu),hasPassword:Boolean(cPrefs.childPasswordSet),childPassword:cPrefs.childPasswordSet?decryptChildPassword(db,cPrefs.childPasswordEnc||''):'',childPermissions:childPerms,loginName:[details.firstName,details.lastName].filter(Boolean).join(' ').trim()||m.child}:{}),
    kind:'child'
   };
  });
@@ -458,6 +508,7 @@ export function getWorkspaceState(db,user){
   }
  }
  const isLinkedChildAccount=role==='student'&&/^child-([a-zA-Z0-9_-]+)@invite\.local$/.test(String(user.email||''));
+ const linkedChildPerms=isLinkedChildAccount?getLinkedChildPermissions(db,user):null;
  const events=rawEvents.map(e=>{
   const det=json(e.details);
   const absMap=det.absences&&typeof det.absences==='object'&&!Array.isArray(det.absences)?det.absences:{};
@@ -478,7 +529,7 @@ export function getWorkspaceState(db,user){
    const hitKey=keys.find(k=>absMap[k]?.status==='absent')||keys[0]||'';
    if(hitKey){
     const info=absMap[hitKey]||null;
-    myAbsenceTargets=[{memberKey:hitKey,childId:user.id,name:user.name,readonly:isLinkedChildAccount,absent:info?.status==='absent',reason:info?.reason||'',updatedAt:info?.updatedAt||'',reportedBy:info?.reportedBy||''}];
+    myAbsenceTargets=[{memberKey:hitKey,childId:user.id,name:user.name,readonly:isLinkedChildAccount&&!linkedChildPerms?.allowAbsence,absent:info?.status==='absent',reason:info?.reason||'',updatedAt:info?.updatedAt||'',reportedBy:info?.reportedBy||''}];
    }
   }
   return{...baseEv,myAbsenceTargets};
@@ -507,22 +558,38 @@ export function getWorkspaceState(db,user){
   return ownerPrefsCache.get(uid);
  };
  const resolvedGroupPayPal={};
- for(const g of groups){
-  const op=getOwnerPrefs(g.owner_id);
-  const gMap=op.groupPayPalUrls&&typeof op.groupPayPalUrls==='object'&&!Array.isArray(op.groupPayPalUrls)?op.groupPayPalUrls:{};
-  const hasExplicit=Object.hasOwn(gMap,g.id);
-  const gp=sanitizePayPalUrl(hasExplicit?gMap[g.id]:(op.defaultPayPalUrl||''));
-  if(gp)resolvedGroupPayPal[g.id]=gp;
+ const myPPMap=prefs.groupPayPalUrls&&typeof prefs.groupPayPalUrls==='object'&&!Array.isArray(prefs.groupPayPalUrls)?prefs.groupPayPalUrls:{};
+ const myDefaultPP=sanitizePayPalUrl(prefs.defaultPayPalUrl||'');
+ if(role==='teacher'||role==='assistant'){
+  for(const g of groups){
+   const hasExplicit=Object.hasOwn(myPPMap,g.id);
+   const gp=sanitizePayPalUrl(hasExplicit?myPPMap[g.id]:myDefaultPP);
+   if(gp)resolvedGroupPayPal[g.id]=gp;
+  }
  }
  const groupPayPalUrls=(role==='teacher'||role==='assistant')?resolvedGroupPayPal:{};
- const defaultPayPalUrl=role==='teacher'?sanitizePayPalUrl(getOwnerPrefs(user.id).defaultPayPalUrl||''):(role==='assistant'?(resolvedGroupPayPal[groups[0]?.id]||''):'');
+ const defaultPayPalUrl=(role==='teacher'||role==='assistant')?(myDefaultPP||resolvedGroupPayPal[groups[0]?.id]||''):'';
  const isLinkedChildStudent=role==='student'&&/^child-([a-zA-Z0-9_-]+)@invite\.local$/.test(String(user.email||''));
+ const userRowCache=new Map();
+ const getUserRow=uid=>{
+  if(!uid)return null;
+  if(!userRowCache.has(uid))userRowCache.set(uid,db.prepare('SELECT id,name,base_role FROM users WHERE id=?').get(uid)||null);
+  return userRowCache.get(uid);
+ };
  const paymentReminders=isLinkedChildStudent?[]:notes.filter(n=>n.kind==='payment').map(n=>{
   const val=json(n.value);
   const paidEntries=val.paidEntries&&typeof val.paidEntries==='object'&&!Array.isArray(val.paidEntries)?val.paidEntries:{};
   const claimedEntries=val.claimedEntries&&typeof val.claimedEntries==='object'&&!Array.isArray(val.claimedEntries)?val.claimedEntries:{};
-  const cleanPayPal=sanitizePayPalUrl(val.paypalUrl||resolvedGroupPayPal[n.group_id]||'');
-  if(role==='teacher'||role==='assistant')return{...val,paypalUrl:cleanPayPal,id:n.id,group:n.group_id,paidEntries,claimedEntries};
+  const gOwnerId=groups.find(g=>g.id===n.group_id)?.owner_id||'';
+  const authorId=n.author_id||gOwnerId;
+  const authorPrefs=getOwnerPrefs(authorId);
+  const authorMap=authorPrefs.groupPayPalUrls&&typeof authorPrefs.groupPayPalUrls==='object'&&!Array.isArray(authorPrefs.groupPayPalUrls)?authorPrefs.groupPayPalUrls:{};
+  const authorFallbackPP=sanitizePayPalUrl(Object.hasOwn(authorMap,n.group_id)?authorMap[n.group_id]:(authorPrefs.defaultPayPalUrl||''));
+  const cleanPayPal=sanitizePayPalUrl(val.paypalUrl||authorFallbackPP||'');
+  const authorCP=authorPrefs.coachProfile||{};
+  const authorName=([authorCP.firstName,authorCP.lastName].filter(Boolean).join(' ').trim())||getUserRow(authorId)?.name||text(val.authorName,120)||'';
+  const isMine=Boolean(authorId&&authorId===user.id);
+  if(role==='teacher'||role==='assistant')return{...val,paypalUrl:cleanPayPal,id:n.id,group:n.group_id,authorId,authorName,isMine,paidEntries,claimedEntries};
   const {paidEntries:_omit,claimedEntries:_omitC,...publicVal}=val;
   let paidForMe=false,paidAt='',paidBy='',myTargets=[];
   if(role==='parent'){
@@ -552,11 +619,12 @@ export function getWorkspaceState(db,user){
    }
   }
   const claimStatusForMe=paidForMe?'paid':myTargets.some(t=>t.claimStatus==='claimed')?'claimed':myTargets.some(t=>t.claimStatus==='rejected')?'rejected':'unpaid';
-  return{...publicVal,paypalUrl:cleanPayPal,id:n.id,group:n.group_id,paidForMe,paidAt,paidBy,claimStatusForMe,myTargets};
+  return{...publicVal,paypalUrl:cleanPayPal,id:n.id,group:n.group_id,authorId,authorName,isMine:false,paidForMe,paidAt,paidBy,claimStatusForMe,myTargets};
  });
  const rawGroupMedia=groups.flatMap(g=>db.prepare('SELECT * FROM group_media WHERE group_id=? ORDER BY created_at DESC').all(g.id));
  const chatReadAt=prefs.chatReadAt&&typeof prefs.chatReadAt==='object'&&!Array.isArray(prefs.chatReadAt)?prefs.chatReadAt:{};
  const groupChatCaps=Object.fromEntries(groups.map(g=>{
+  if(linkedChildPerms&&!linkedChildPerms.allowChat)return[g.id,{chat:false,photo:false,files:false,voice:false}];
   const pol=normalizeChatPolicy(json(g.chat_policy));
   const effRole=(role==='teacher'||g.owner_id===user.id)?'coach':role;
   return[g.id,effectiveChatCaps(pol,effRole,user.id)];
@@ -651,7 +719,8 @@ export function getWorkspaceState(db,user){
    if(!d.shareBirthdayGroup||!/^\d{4}-\d{2}-\d{2}$/.test(bd))continue;
    const nm=[d.firstName,d.lastName].filter(Boolean).join(' ').trim()||String(r.child||'').trim();
    if(!nm)continue;
-   byCanon.set(canon,{id:'child-'+canon,name:nm,birthDate:bd,photoUrl:photoUrlFor('child-'+canon)});
+   const cPerms=normalizeChildPermissions(d.childPermissions);
+   byCanon.set(canon,{id:'child-'+canon,name:nm,birthDate:bd,photoUrl:cPerms.showPhoto?photoUrlFor('child-'+canon):''});
   }
   const sorted=[...byCanon.values()].sort((a,b)=>a.birthDate.slice(5).localeCompare(b.birthDate.slice(5))||a.name.localeCompare(b.name,'ru',{sensitivity:'base'}));
   return[g.id,sorted];
@@ -667,8 +736,9 @@ export function getWorkspaceState(db,user){
   const studentPhotoKey=linkedMatch?'child-'+linkedMatch[1]:'student-'+user.id;
   const rootParentRow=linkedMatch?db.prepare('SELECT child,details FROM memberships WHERE id=?').get(linkedMatch[1]):null;
   const rootDet=rootParentRow?json(rootParentRow.details):{};
+  const cPerms=linkedMatch?normalizeChildPermissions(rootDet.childPermissions):normalizeChildPermissions({});
   const loginName=linkedMatch?([rootDet.firstName,rootDet.lastName].filter(Boolean).join(' ').trim()||user.name):'';
-  data.studentProfile={id:user.id,name:user.name,loginName,hasPassword:Boolean(prefs.childPasswordSet),linkedChild:Boolean(linkedMatch),group:groups[0]?.id||'',groupIds:groups.map(g=>g.id),groupList:groups.map(g=>({id:g.id,name:g.name})),groupName:groups.map(g=>g.name).join(' · '),photoKey:studentPhotoKey,photoUrl:photoUrlFor(studentPhotoKey)};
+  data.studentProfile={id:user.id,name:user.name,loginName,hasPassword:Boolean(prefs.childPasswordSet),linkedChild:Boolean(linkedMatch),childPermissions:cPerms,group:groups[0]?.id||'',groupIds:groups.map(g=>g.id),groupList:groups.map(g=>({id:g.id,name:g.name})),groupName:groups.map(g=>g.name).join(' · '),photoKey:studentPhotoKey,photoUrl:(!linkedMatch||cPerms.showPhoto)?photoUrlFor(studentPhotoKey):''};
  }
  if(prefs.selectedChildId&&children.some(c=>c.id===prefs.selectedChildId))data.selectedChildId=prefs.selectedChildId;
  const state={role,data,user:{id:user.id,name:user.name,email:user.email},needsInvitation:user.base_role==='member'&&!groups.length};
@@ -705,23 +775,25 @@ export function saveWorkspaceState(db,user,{version,ops},groupAccess){
      const gPolRow=get('SELECT chat_policy FROM groups WHERE id=?',v.group);
      const caps=effectiveChatCaps(normalizeChatPolicy(json(gPolRow?.chat_policy)),a.role,user.id);
      if(!caps.chat)deny('forbidden',403);
+     const lcPerms=getLinkedChildPermissions(db,user);
+     if(lcPerms&&!lcPerms.allowChat)deny('forbidden',403);
     }
     let value;if(entity==='payment'){
+     if(old&&old.author_id&&old.author_id!==user.id)deny('forbidden',403);
      if(!text(v.title)||!/^\d{4}-\d{2}-\d{2}$/.test(v.dueDate)||!Number.isFinite(Date.parse(v.dueDate))||new Date(v.dueDate).toISOString().slice(0,10)!==v.dueDate)deny('invalid',400);
      const oldVal=old?json(old.value):{};
      const paidEntries=oldVal.paidEntries&&typeof oldVal.paidEntries==='object'&&!Array.isArray(oldVal.paidEntries)?oldVal.paidEntries:{};
      const claimedEntries=oldVal.claimedEntries&&typeof oldVal.claimedEntries==='object'&&!Array.isArray(oldVal.claimedEntries)?oldVal.claimedEntries:{};
      const paypalUrl=Object.hasOwn(v,'paypalUrl')?sanitizePayPalUrl(v.paypalUrl):sanitizePayPalUrl(oldVal.paypalUrl||'');
-     value={title:text(v.title),description:text(v.description,2000),amount:text(v.amount,30),currency:text(v.currency,8),dueDate:v.dueDate,paypalUrl,paidEntries,claimedEntries};
-     const gOwnerId=a.g?.owner_id||user.id;
-     if(gOwnerId&&Object.hasOwn(v,'paypalUrl')){
-      const rawOp=get('SELECT value FROM preferences WHERE user_id=?',gOwnerId)?.value;
-      const opPrefs=rawOp?json(rawOp):{};
-      const urlMap=opPrefs.groupPayPalUrls&&typeof opPrefs.groupPayPalUrls==='object'&&!Array.isArray(opPrefs.groupPayPalUrls)?opPrefs.groupPayPalUrls:{};
-      if(paypalUrl){urlMap[v.group]=paypalUrl;opPrefs.defaultPayPalUrl=paypalUrl;}
+     value={title:text(v.title),description:text(v.description,2000),amount:text(v.amount,30),currency:text(v.currency,8),dueDate:v.dueDate,paypalUrl,authorName:oldVal.authorName||user.name,paidEntries,claimedEntries};
+     if(Object.hasOwn(v,'paypalUrl')&&v.savePayPal!==false){
+      const rawMy=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+      const myPrefs=rawMy?json(rawMy):{};
+      const urlMap=myPrefs.groupPayPalUrls&&typeof myPrefs.groupPayPalUrls==='object'&&!Array.isArray(myPrefs.groupPayPalUrls)?myPrefs.groupPayPalUrls:{};
+      if(paypalUrl){urlMap[v.group]=paypalUrl;myPrefs.defaultPayPalUrl=paypalUrl;}
       else delete urlMap[v.group];
-      opPrefs.groupPayPalUrls=urlMap;
-      run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',gOwnerId,JSON.stringify(opPrefs));
+      myPrefs.groupPayPalUrls=urlMap;
+      run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(myPrefs));
      }
     }else{value={title:text(v.title),text:text(v.text,4000),author:user.name,from:user.name,createdAt:old?json(old.value).createdAt:new Date().toISOString(),date:new Date().toISOString()};if(entity==='notice')value.audiences=normalizeNoticeAudiences(v.audiences);const mid=text(v.mediaId,150);if(mid)value.mediaId=mid;}
     if(!value.title&&!value.text)deny('invalid',400);
@@ -748,7 +820,8 @@ export function saveWorkspaceState(db,user,{version,ops},groupAccess){
     const oldDetails=json(m.details),canonicalId=oldDetails.linkedFrom||m.id,rootSameKey=oldDetails.sameChildOf||canonicalId;
     const baseDetails={firstName:text(v.firstName,100),lastName:text(v.lastName,100),birthDate:birth,shareBirthday:v.shareBirthday===true,shareBirthdayGroup:v.shareBirthdayGroup===true};
     const childName=[baseDetails.lastName,baseDetails.firstName].filter(Boolean).join(' ');
-    const preserveMeta=(src,base)=>{const out={...base};if(src.linkedFrom)out.linkedFrom=src.linkedFrom;if(src.sameChildOf)out.sameChildOf=src.sameChildOf;return out};
+    const nextPerms=v.childPermissions?normalizeChildPermissions(v.childPermissions):undefined;
+    const preserveMeta=(src,base)=>{const out={...base};if(nextPerms)out.childPermissions=nextPerms;else if(src.childPermissions)out.childPermissions=normalizeChildPermissions(src.childPermissions);if(src.linkedFrom)out.linkedFrom=src.linkedFrom;if(src.sameChildOf)out.sameChildOf=src.sameChildOf;return out};
     run('UPDATE memberships SET child=?,details=? WHERE id=?',childName,JSON.stringify(preserveMeta(oldDetails,baseDetails)),m.id);
     for(const peer of db.prepare("SELECT id,details FROM memberships WHERE role='parent' AND id<>?").all(m.id)){
      const pd=json(peer.details);

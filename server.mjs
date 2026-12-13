@@ -6,7 +6,7 @@ import {createReadStream,existsSync,mkdirSync,readFileSync,statSync,unlinkSync,w
 import {gzipSync,inflateRawSync} from 'node:zlib';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,normalizeNoticeAudiences,resolveNoticeTargetUserIds} from './workspace-state.mjs';
+import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,normalizeNoticeAudiences,resolveNoticeTargetUserIds,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword} from './workspace-state.mjs';
 import {initPush,createPushService,pushText} from './web-push.mjs';
 import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
@@ -244,6 +244,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',cu.id)?.value;
    const prefs=rawPrefs?JSON.parse(rawPrefs):{};
    prefs.childPasswordSet=true;
+   prefs.childPasswordEnc=encryptChildPassword(db,password);
    run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',cu.id,JSON.stringify(prefs));
   }
   for(const gid of findChildAllGroupIds(rootRow.id,rootRow.group_id)){
@@ -286,11 +287,19 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     }
     return false;
    }
-   let sameChildOf='';try{sameChildOf=JSON.parse(m.details||'{}').sameChildOf||''}catch{}
+   let mDet={};try{mDet=JSON.parse(m.details||'{}')||{}}catch{}
+   const sameChildOf=mDet.sameChildOf||'';
+   const cPerms=normalizeChildPermissions(mDet.childPermissions);
    const isChildUser=user.email==='child-'+mid+'@invite.local'||(Boolean(sameChildOf)&&user.email==='child-'+sameChildOf+'@invite.local');
    const isPartnerParent=m.user_id!==user.id&&all('SELECT details FROM memberships WHERE user_id=? AND group_id=? AND role=?',user.id,m.group_id,'parent').some(r=>{try{return JSON.parse(r.details||'{}').linkedFrom===mid}catch{return false}});
-   if(write)return m.user_id===user.id||isChildUser||isPartnerParent;
-   if(m.user_id===user.id||isChildUser||isPartnerParent||m.owner_id===user.id)return true;
+   const isOwnParent=m.user_id===user.id||isPartnerParent;
+   if(write){
+    if(isChildUser&&!cPerms.allowPhotoChange)return false;
+    return isOwnParent||isChildUser;
+   }
+   if(isOwnParent)return true;
+   if(!cPerms.showPhoto)return false;
+   if(isChildUser||m.owner_id===user.id)return true;
    return Boolean(get('SELECT 1 FROM memberships WHERE user_id=? AND group_id=? AND role=?',user.id,m.group_id,'assistant'));
   }
   const sid=photoKey.slice(8);
@@ -776,6 +785,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      let rawPol={};try{rawPol=JSON.parse(a.g?.chat_policy||'{}')||{}}catch{}
      const caps=effectiveChatCaps(normalizeChatPolicy(rawPol),a.role,user.id);
      if(!caps.chat)fail(403,'forbidden');
+     const lcChatPerms=getLinkedChildPermissions(db,user);
+     if(lcChatPerms&&!lcChatPerms.allowChat)fail(403,'forbidden');
      const existing=get('SELECT id,group_id,kind FROM annotations WHERE id=?',msgId);
      if(existing&&(existing.group_id!==gid||existing.kind!=='message'))fail(409,'conflict');
      const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
@@ -902,7 +913,11 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(!ev)fail(404,'not_found');
      const a=groupAccess(user,ev.group_id);
      if(a.role!=='parent'&&a.role!=='student')fail(403,'forbidden');
-     if(a.role==='student'&&/^child-([a-zA-Z0-9_-]+)@invite\.local$/.test(String(user.email||'')))fail(403,'forbidden');
+     const linkedChildAbsMatch=a.role==='student'?String(user.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/):null;
+     if(linkedChildAbsMatch){
+      const lcAbsPerms=getLinkedChildPermissions(db,user);
+      if(!lcAbsPerms?.allowAbsence)fail(403,'forbidden');
+     }
      const b=await body(req),memberKey=str(b.memberKey,150),absent=b.absent===true,reason=str(b.reason,500);
      if(absent&&!reason)fail(400,'reason_required');
      const ownedKeys=new Map();
@@ -914,6 +929,13 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        let cd=d;if(canonRow&&canonRow!==m){try{cd=JSON.parse(canonRow.details||'{}')||{}}catch{}}
        const childFull=[cd.firstName,cd.lastName].filter(Boolean).join(' ').trim()||canonRow?.child||m.child;
        ownedKeys.set('child-'+canonId,childFull);
+      }
+     }else if(linkedChildAbsMatch){
+      const rootId=linkedChildAbsMatch[1];
+      ownedKeys.set('child-'+rootId,user.name);
+      for(const pm of all("SELECT id,details FROM memberships WHERE group_id=? AND role='parent'",ev.group_id)){
+       let pd={};try{pd=JSON.parse(pm.details||'{}')||{}}catch{}
+       if(pm.id===rootId||pd.sameChildOf===rootId)ownedKeys.set('child-'+(pd.linkedFrom||pm.id),user.name);
       }
      }else{
       for(const sm of all("SELECT id FROM memberships WHERE user_id=? AND group_id=? AND role='student'",user.id,ev.group_id)){
@@ -1128,16 +1150,22 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(gid){
       const a=groupAccess(user,gid);
       if(a.role!=='coach'&&a.role!=='assistant')fail(403,'forbidden');
-      const gOwnerId=a.g?.owner_id||user.id;
-      const rawOp=get('SELECT value FROM preferences WHERE user_id=?',gOwnerId)?.value;
-      const opPrefs=rawOp?JSON.parse(rawOp):{};
-      const urlMap=opPrefs.groupPayPalUrls&&typeof opPrefs.groupPayPalUrls==='object'&&!Array.isArray(opPrefs.groupPayPalUrls)?opPrefs.groupPayPalUrls:{};
-      const prevPP=sanitizePayPalUrl(Object.hasOwn(urlMap,gid)?urlMap[gid]:(opPrefs.defaultPayPalUrl||''));
-      urlMap[gid]=cleanPP;
-      if(cleanPP&&user.id===gOwnerId)opPrefs.defaultPayPalUrl=cleanPP;
-      opPrefs.groupPayPalUrls=urlMap;
-      run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',gOwnerId,JSON.stringify(opPrefs));
-      for(const pRow of all("SELECT id,value FROM annotations WHERE group_id=? AND kind='payment'",gid)){
+      const gOwnerId=a.g?.owner_id||'';
+      const rawMy=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+      const myPrefs=rawMy?JSON.parse(rawMy):{};
+      const urlMap=myPrefs.groupPayPalUrls&&typeof myPrefs.groupPayPalUrls==='object'&&!Array.isArray(myPrefs.groupPayPalUrls)?myPrefs.groupPayPalUrls:{};
+      const prevPP=sanitizePayPalUrl(Object.hasOwn(urlMap,gid)?urlMap[gid]:(myPrefs.defaultPayPalUrl||''));
+      if(cleanPP){
+       urlMap[gid]=cleanPP;
+       myPrefs.defaultPayPalUrl=cleanPP;
+      }else{
+       delete urlMap[gid];
+      }
+      myPrefs.groupPayPalUrls=urlMap;
+      run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(myPrefs));
+      for(const pRow of all("SELECT id,author_id,value FROM annotations WHERE group_id=? AND kind='payment'",gid)){
+       const rowOwner=pRow.author_id||gOwnerId;
+       if(rowOwner!==user.id)continue;
        try{
         const pv=JSON.parse(pRow.value||'{}');
         const curPP=sanitizePayPalUrl(pv.paypalUrl||'');
@@ -1149,7 +1177,6 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       }
       broadcastToGroup(gid,{kind:'payment-paypal',groupId:gid,actorId:user.id,ts:Date.now()},user.id);
      }else{
-      if(user.base_role!=='coach')fail(403,'forbidden');
       const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
       const prefs=rawPrefs?JSON.parse(rawPrefs):{};
       prefs.defaultPayPalUrl=cleanPP;
@@ -1188,7 +1215,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const row=get("SELECT * FROM annotations WHERE id=? AND kind='payment'",pid);
      if(!row)fail(404,'not_found');
      const a=groupAccess(user,row.group_id);
-     if(a.role!=='coach'&&!(a.role==='assistant'&&a.permissions.managePayments))fail(403,'forbidden');
+     const rowOwnerId=row.author_id||a.g?.owner_id||'';
+     if((a.role!=='coach'&&a.role!=='assistant')||rowOwnerId!==user.id)fail(403,'forbidden');
      const val=JSON.parse(row.value||'{}');
      const paidEntries=val.paidEntries&&typeof val.paidEntries==='object'&&!Array.isArray(val.paidEntries)?val.paidEntries:{};
      const claimedEntries=val.claimedEntries&&typeof val.claimedEntries==='object'&&!Array.isArray(val.claimedEntries)?val.claimedEntries:{};
@@ -1306,11 +1334,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(val),pid);
      broadcastToGroup(row.group_id,{kind:'payment-claimed',groupId:row.group_id,paymentId:pid,actorId:user.id,ts:Date.now()},user.id);
      if(action==='claim'){
-      const staffUids=[a.g?.owner_id];
-      for(const ar of all("SELECT user_id,permissions FROM memberships WHERE group_id=? AND role='assistant'",row.group_id)){
-       try{if(JSON.parse(ar.permissions||'{}')?.managePayments)staffUids.push(ar.user_id)}catch{}
-      }
-      const notifyTargets=[...new Set(staffUids)].filter(uid=>uid&&uid!==user.id);
+      const rowOwnerId=row.author_id||a.g?.owner_id||'';
+      const notifyTargets=[rowOwnerId].filter(uid=>uid&&uid!==user.id);
       if(notifyTargets.length){
        const gName=a.g?.name||'';
        push.sendToUsers(notifyTargets,lang=>{let ts='';try{ts=new Intl.DateTimeFormat(lang||'ru',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Europe/Berlin'}).format(new Date(nowIso))}catch{}return{title:'💳 '+pushText(lang,'payClaimed')+(gName?' · '+gName:''),body:`${kidsNames.join(', ')} (${senderName}) · ${val.title||''}${totalText?' · '+totalText:''}${ts?' · '+ts:''}`,url:'/app/',tag:'payclm-'+pid+'-'+user.id}}).catch(()=>{});
@@ -1493,6 +1518,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     }
     if(route==='/api/account/child-password'&&req.method==='PUT'){
      if(!/^child-([a-zA-Z0-9_-]+)@invite\.local$/.test(String(user.email||'')))fail(403,'forbidden');
+     const lcPwPerms=getLinkedChildPermissions(db,user);
+     if(lcPwPerms&&!lcPwPerms.allowPasswordChange)fail(403,'forbidden');
      const b=await body(req),pw=b.password;
      if(typeof pw!=='string'||pw.length<4||pw.length>128)fail(400,'invalid_registration');
      const salt=randomBytes(16).toString('hex'),hash=await hashPassword(pw,salt);
@@ -1500,7 +1527,39 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
      const prefs=rawPrefs?JSON.parse(rawPrefs):{};
      prefs.childPasswordSet=true;
+     prefs.childPasswordEnc=encryptChildPassword(db,pw);
      run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
+     for(const gr of all('SELECT DISTINCT group_id FROM memberships WHERE user_id=? AND group_id IS NOT NULL',user.id)){
+      broadcastToGroup(gr.group_id,{kind:'child-password',groupId:gr.group_id,actorId:user.id,ts:Date.now()},user.id);
+     }
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance,ok:true});
+    }
+    if(route==='/api/parent/child-permissions'&&req.method==='PUT'){
+     const b=await body(req),childId=str(b.childId,150).replace(/^child-/,'');
+     const m=get('SELECT * FROM memberships WHERE id=? AND user_id=? AND role=?',childId,user.id,'parent');
+     if(!m)fail(403,'forbidden');
+     const nextPerms=normalizeChildPermissions(b.permissions);
+     let oldDet={};try{oldDet=JSON.parse(m.details||'{}')||{}}catch{}
+     const canonicalId=oldDet.linkedFrom||m.id,rootSameKey=oldDet.sameChildOf||canonicalId;
+     const affectedGroups=new Set([m.group_id]);
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      for(const row of all("SELECT id,group_id,details FROM memberships WHERE role='parent'")){
+       let rd={};try{rd=JSON.parse(row.details||'{}')||{}}catch{}
+       const rCanon=rd.linkedFrom||row.id,rSame=rd.sameChildOf||rCanon;
+       if(row.id===m.id||rCanon===canonicalId||rSame===rootSameKey){
+        rd.childPermissions=nextPerms;
+        run('UPDATE memberships SET details=? WHERE id=?',JSON.stringify(rd),row.id);
+        if(row.group_id)affectedGroups.add(row.group_id);
+       }
+      }
+      db.exec('COMMIT');
+     }catch(err){db.exec('ROLLBACK');throw err}
+     const childUser=get('SELECT id FROM users WHERE email IN (?,?)','child-'+rootSameKey+'@invite.local','child-'+canonicalId+'@invite.local');
+     if(childUser?.id)broadcastToUsers([childUser.id],{kind:'child-permissions',actorId:user.id,ts:Date.now()});
+     for(const gid of affectedGroups)broadcastToGroup(gid,{kind:'child-permissions',groupId:gid,actorId:user.id,ts:Date.now()},user.id);
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{...state,appearance,ok:true});
@@ -1697,6 +1756,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     const groupChatsCreateMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/chats$/);
     if(groupChatsCreateMatch&&req.method==='POST'){
      const gid=groupChatsCreateMatch[1],a=groupAccess(user,gid);
+     const lcSubchatPerms=getLinkedChildPermissions(db,user);
+     if(lcSubchatPerms&&!lcSubchatPerms.allowChat)fail(403,'forbidden');
      const b=await body(req,32768);
      const isDirect=b?.isDirect===true;
      const autoTitle=b?.autoTitle===true||isDirect;
@@ -1855,6 +1916,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     const groupMediaPostMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/media$/);
     if(groupMediaPostMatch&&req.method==='POST'){
      const gid=groupMediaPostMatch[1],a=groupAccess(user,gid);
+     const lcMediaPerms=getLinkedChildPermissions(db,user);
+     if(lcMediaPerms&&!lcMediaPerms.allowChat)fail(403,'forbidden');
      let rawPol={};try{rawPol=JSON.parse(a.g.chat_policy||'{}')}catch{}
      const caps=effectiveChatCaps(normalizeChatPolicy(rawPol),a.role,user.id);
      const hdrDec=(name,max=160)=>{try{return str(decodeURIComponent(String(req.headers[name]||'')),max)}catch{return ''}};
