@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261213f'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261213g'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -677,7 +677,7 @@ try{
  // Проверка 4 доработок: 1) Редактировать/Отменить только внутри деталей события, 2) Обязательный 1-й + опц. 2-й телефон родителя, 3) Пароль ребёнка без email + сброс родителем, 4) Раздельные переключатели ДР (Админ/Коуч vs Дети/Родители группы):
  assert.ok(appSrc.includes("showCancelBtn=['teacher','assistant'].includes(role)&&canEditEvent(e)&&Boolean(renderingEventDetails)"),'edit/cancel buttons restricted strictly inside opened event details');
  assert.ok(bridgeSrc.includes('renderEventDetails()')&&bridgeSrc.includes('window.toggleEventCancelled'),'toggleEventCancelled updates open event details modal');
- assert.ok(appSrc.includes('toggleSwitchRowMarkup')&&appSrc.includes('renderGroupBirthdaysCard')&&appSrc.includes('child-quick-actions'),'toggle switches, group birthday strip, and quick child link/password buttons present');
+ assert.ok(appSrc.includes('toggleSwitchRowMarkup')&&appSrc.includes('renderGroupBirthdaysCard')&&appSrc.includes('is-compact-kid')&&appSrc.includes('child-settings-menu'),'toggle switches, compact child card, and child settings menu actions present');
  assert.ok(!appSrc.includes('hero-banner')&&!appSrc.includes("t('hero')")&&!appHtml.includes('Dance together. Grow together.'),'hero slogan banner completely removed from Home page for all roles');
  assert.ok(bridgeSrc.includes('openChildPasswordDialog')&&bridgeSrc.includes('openChildSelfPasswordDialog'),'parent & child password dialogs present in bridge.js');
 
@@ -845,7 +845,7 @@ try{
   assert.equal(bioLocCheck.window.__sec.ru.bioBtn,'Face ID / Отпечаток','Russian Face ID label active');
   assert.equal(bioLocCheck.window.__sec.de.bioBtn,'Face ID / Fingerabdruck','German Face ID label active');
   assert.equal(bioLocCheck.window.__start.ru.photoTakeCameraBtn,'Сфотографировать','Russian camera shoot button active');
-  assert.ok(appJs.includes('openPhotoSourceDialog')&&appJs.includes("input.setAttribute('capture','environment')")&&appJs.includes('moveCuratorGroupSelect'),'camera capture modal & multi-group curator move box present in app.js');
+  assert.ok(appJs.includes('openPhotoSourceDialog')&&appJs.includes("input.setAttribute('capture','environment')")&&appJs.includes('moveCuratorGroupSelect')&&appJs.includes('is-compact-kid')&&!appJs.includes('child-quick-actions'),'camera capture modal, compact child card without quick-actions clutter & multi-group curator move box present in app.js');
  }
  const coachesBeforeCopy=(await request('state',{cookie:login.cookie})).json.data.adminQuota.coachesUsed;
  const curatorGroupsBefore=(await request('state',{cookie:assistant})).json.data.coachGroups.length;
