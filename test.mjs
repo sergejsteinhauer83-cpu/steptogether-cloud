@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261213e'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261213f'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -836,6 +836,32 @@ try{
  assert.equal(unlockChatRes.status,200,'parent restored default child permissions');
  assert.equal((await request('messages',{cookie:childAfterReset.cookie,body:{id:'msg-kid-allowed',groupId:group,text:'Теперь родитель разрешил!'}})).status,201,'child chat works immediately when allowChat=true');
  assert.equal((await request(`events/${eid}/absence`,{cookie:childAfterReset.cookie,method:'PUT',body:{memberKey:nikitaEvTarget.memberKey,absent:false,reason:''}})).status,403,'child absence blocked again when allowAbsence=false');
+
+ // Face ID / Отпечаток на 31 языке, камера для съёмки ребёнка и 1-клик добавление куратора во вторую группу без ссылки:
+ {
+  const bioLocCheck={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
+  bioLocCheck.globalThis=bioLocCheck;
+  vm.runInNewContext(readFileSync('public/app/i18n.js','utf8')+'\n'+readFileSync('public/auth-locales.js','utf8')+'\nwindow.__sec=SECURITY_COPY;window.__start=START_AUTH_COPY;',bioLocCheck);
+  assert.equal(bioLocCheck.window.__sec.ru.bioBtn,'Face ID / Отпечаток','Russian Face ID label active');
+  assert.equal(bioLocCheck.window.__sec.de.bioBtn,'Face ID / Fingerabdruck','German Face ID label active');
+  assert.equal(bioLocCheck.window.__start.ru.photoTakeCameraBtn,'Сфотографировать','Russian camera shoot button active');
+  assert.ok(appJs.includes('openPhotoSourceDialog')&&appJs.includes("input.setAttribute('capture','environment')")&&appJs.includes('moveCuratorGroupSelect'),'camera capture modal & multi-group curator move box present in app.js');
+ }
+ const coachesBeforeCopy=(await request('state',{cookie:login.cookie})).json.data.adminQuota.coachesUsed;
+ const curatorGroupsBefore=(await request('state',{cookie:assistant})).json.data.coachGroups.length;
+ const group2=(await request('groups',{cookie:login.cookie,body:{name:'Юниоры 2'}})).json.id;
+ const copyCuratorRes=await request(`groups/${group}/members/assistant-${membership.id}/move`,{cookie:login.cookie,body:{targetGroupId:group2,copy:true}});
+ assert.equal(copyCuratorRes.status,200,'admin added existing curator to second group in 1 click without sending invite link');
+ assert.ok(copyCuratorRes.json.assistantId,'new membership id returned for second group');
+ assert.equal(copyCuratorRes.json.data.adminQuota.coachesUsed,coachesBeforeCopy,'same curator across multiple groups still counts as 1 unique curator in quota');
+ const curatorMultiState=(await request('state',{cookie:assistant})).json;
+ assert.equal(curatorMultiState.data.coachGroups.length,curatorGroupsBefore+1,'curator immediately sees newly assigned group in workspace');
+ assert.ok(curatorMultiState.data.coachGroups.some(g=>g.id===group2&&g.name==='Юниоры 2'),'second group appears automatically for curator');
+ const removeCuratorFromG2=await request(`groups/${group2}/members/assistant-${copyCuratorRes.json.assistantId}`,{cookie:login.cookie,method:'DELETE',body:{}});
+ assert.equal(removeCuratorFromG2.status,200,'admin removed curator from second group');
+ const curatorAfterG2Remove=(await request('state',{cookie:assistant})).json;
+ assert.equal(curatorAfterG2Remove.data.coachGroups.length,curatorGroupsBefore,'removed group immediately disappears from curator group choices');
+ assert.equal(curatorAfterG2Remove.data.coachGroups.some(g=>g.id===group2),false,'curator no longer sees removed group');
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');

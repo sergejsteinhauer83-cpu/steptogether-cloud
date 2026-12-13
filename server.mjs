@@ -1345,11 +1345,13 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{...state,appearance});
     }
-    const memberMoveMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/members\/((?:child|student)-[a-zA-Z0-9_-]{1,150})\/move$/);
+    const memberMoveMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/members\/((?:child|student|assistant)-[a-zA-Z0-9_-]{1,150})\/move$/);
     if(memberMoveMatch&&req.method==='POST'){
      const gid=memberMoveMatch[1],memberKey=memberMoveMatch[2],b=await body(req),targetGroupId=str(b.targetGroupId,150),copy=b.copy===true;
      if(!targetGroupId||targetGroupId===gid)fail(400,'invalid');
      if(groupAccess(user,gid).role!=='coach'||groupAccess(user,targetGroupId).role!=='coach')fail(403,'forbidden');
+     let movedAssistantId='';
+     const affectedMoveUsers=new Set();
      db.exec('BEGIN IMMEDIATE');
      try{
       if(memberKey.startsWith('child-')){
@@ -1388,17 +1390,43 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        const mid=memberKey.slice(8);
        const m=get("SELECT id,user_id FROM memberships WHERE id=? AND group_id=? AND role='student'",mid,gid);
        if(!m)fail(404,'not_found');
+       affectedMoveUsers.add(m.user_id);
        if(copy){
         if(!get("SELECT 1 FROM memberships WHERE user_id=? AND group_id=? AND role='student'",m.user_id,targetGroupId)){
          run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),m.user_id,targetGroupId,'student','','{}');
         }
        }else run('UPDATE memberships SET group_id=? WHERE id=?',targetGroupId,m.id);
+      }else if(memberKey.startsWith('assistant-')){
+       const mid=memberKey.slice(10);
+       const m=get("SELECT id,user_id,permissions FROM memberships WHERE id=? AND group_id=? AND role='assistant'",mid,gid);
+       if(!m)fail(404,'not_found');
+       affectedMoveUsers.add(m.user_id);
+       const existingTarget=get("SELECT id FROM memberships WHERE user_id=? AND group_id=? AND role='assistant'",m.user_id,targetGroupId);
+       if(copy){
+        if(!existingTarget){
+         movedAssistantId=id();
+         run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,permissions,details) VALUES(?,?,?,?,?,?,?)',movedAssistantId,m.user_id,targetGroupId,'assistant','',m.permissions||'{}','{}');
+        }else{
+         movedAssistantId=existingTarget.id;
+        }
+       }else{
+        if(existingTarget){
+         movedAssistantId=existingTarget.id;
+         run('DELETE FROM memberships WHERE id=?',m.id);
+        }else{
+         movedAssistantId=m.id;
+         run('UPDATE memberships SET group_id=? WHERE id=?',targetGroupId,m.id);
+        }
+       }
       }
       db.exec('COMMIT');
      }catch(error){db.exec('ROLLBACK');throw error}
+     broadcastToGroup(gid,{kind:'member-move',groupId:gid,actorId:user.id,ts:Date.now()},user.id);
+     broadcastToGroup(targetGroupId,{kind:'member-move',groupId:targetGroupId,actorId:user.id,ts:Date.now()},user.id);
+     if(affectedMoveUsers.size)broadcastToUsers([...affectedMoveUsers],{kind:'member-move',groupId:targetGroupId,actorId:user.id,ts:Date.now()});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
-     return response(res,200,{...state,appearance});
+     return response(res,200,{...state,appearance,...(movedAssistantId?{assistantId:movedAssistantId}:{})});
     }
     const archiveActionMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/archive\/([a-zA-Z0-9_-]{1,150})(?:\/(restore))?$/);
     if(archiveActionMatch&&(req.method==='POST'||req.method==='DELETE')){
@@ -1484,6 +1512,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       run('UPDATE invites SET revoked=1 WHERE group_id=? AND revoked=0',gid);
       db.exec('COMMIT');
      }catch(error){db.exec('ROLLBACK');throw error}
+     broadcastToGroup(gid,{kind:'member-remove',groupId:gid,actorId:user.id,ts:Date.now()},user.id);
+     if(affectedUsers.size)broadcastToUsers([...affectedUsers],{kind:'member-remove',groupId:gid,actorId:user.id,ts:Date.now()});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{...state,appearance});
