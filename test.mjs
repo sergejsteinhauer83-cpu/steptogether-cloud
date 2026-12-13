@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261213k'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261213l'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -165,7 +165,7 @@ try{
   for(let attempt=0;attempt<25&&(parentStream.events.length===0||pupilStream.events.length===0);attempt++){
    await new Promise(r=>setTimeout(r,20));
   }
-  assert.ok(parentStream.events.some(e=>e.msgId==='message-live-1'),'parent received instant SSE message event');
+  assert.ok(parentStream.events.some(e=>e.msgId==='message-live-1'&&e.msg?.text==='Всем привет на репетиции!'&&e.msg?.author),'parent received instant SSE message event with embedded full message payload');
   assert.ok(pupilStream.events.some(e=>e.msgId==='message-live-1'),'student received instant SSE message event');
   assert.equal(outsiderStream.events.length,0,'outsider group received zero SSE events');
 
@@ -630,8 +630,8 @@ try{
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,33,'real StepTogether.apk is versionCode 33');
- assert.equal(realApkMeta.versionName,'1.1.2','real StepTogether.apk is versionName 1.1.2');
+ assert.equal(realApkMeta.versionCode,34,'real StepTogether.apk is versionCode 34');
+ assert.equal(realApkMeta.versionName,'1.1.3','real StepTogether.apk is versionName 1.1.3');
  assert.equal(realApkMeta.packageName,'app.nashascena.demo');
 
  const authSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','auth.js'),'utf8');

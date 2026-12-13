@@ -314,13 +314,19 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  function isSecureReq(req){return req.headers['x-forwarded-proto']==='https'||Boolean(publicOrigin&&(req.headers.origin===publicOrigin||req.headers.host===new URL(publicOrigin).host))}
  function session(req,res,user,days=30){const raw=token(),seconds=86400*days;run('DELETE FROM sessions WHERE expires<?',Date.now());run('INSERT INTO sessions VALUES(?,?,?)',digest(raw),user.id,Date.now()+seconds*1000);void cloudSync.flush();const secure=isSecureReq(req);response(res,200,{user},{'Set-Cookie':`ourstage=${raw}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure?'; Secure':''}`})}
  const sseClients=new Set();
- const ssePingTimer=setInterval(()=>{for(const c of sseClients){try{c.res.write(': ping\n\n')}catch{sseClients.delete(c)}}},20000);
+ const SSE_PAD=': '+' '.repeat(1024);
+ const ssePingTimer=setInterval(()=>{const hb=': ping '+' '.repeat(256)+'\n\n';for(const c of sseClients){try{c.res.write(hb)}catch{sseClients.delete(c)}}},12000);
  if(typeof ssePingTimer.unref==='function')ssePingTimer.unref();
+ const extKeepAliveUrl=String(process.env.RENDER_EXTERNAL_URL||'').trim().replace(/\/+$/,'');
+ if(extKeepAliveUrl.startsWith('https://')){
+  const kaTimer=setInterval(()=>{fetch(extKeepAliveUrl+'/api/health',{signal:AbortSignal.timeout(8000)}).catch(()=>{})},9*60*1000);
+  if(typeof kaTimer.unref==='function')kaTimer.unref();
+ }
  function broadcastToUsers(userIds,payload,excludeUserId=''){
   if(!sseClients.size)return;
   const targets=new Set((userIds||[]).filter(uid=>uid&&uid!==excludeUserId));
   if(!targets.size)return;
-  const frame=`event: sync\ndata: ${JSON.stringify(payload)}\n\n`;
+  const frame=`event: sync\ndata: ${JSON.stringify(payload)}\n${SSE_PAD}\n\n`;
   for(const c of sseClients){
    if(targets.has(c.userId)){
     try{c.res.write(frame)}catch{sseClients.delete(c)}
@@ -732,9 +738,10 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     const user=needUser(req);
     requireCoachPaid(user);
     if(route==='/api/stream'&&req.method==='GET'){
-     try{req.socket?.setTimeout?.(0);req.socket?.setNoDelay?.(true);req.socket?.setKeepAlive?.(true)}catch{}
-     res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no'});
-     res.write(`retry: 2500\n: connected ${Date.now()}\n\n`);
+     try{req.socket?.setTimeout?.(0);req.socket?.setNoDelay?.(true);req.socket?.setKeepAlive?.(true,10000)}catch{}
+     res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-store, no-transform, must-revalidate','Connection':'keep-alive','Content-Encoding':'identity','X-Accel-Buffering':'no'});
+     res.flushHeaders?.();
+     res.write(`retry: 1200\n: connected ${Date.now()} ${' '.repeat(2048)}\n\n`);
      const client={res,userId:user.id};
      sseClients.add(client);
      const cleanup=()=>{sseClients.delete(client)};
@@ -815,16 +822,17 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      }catch(err){db.exec('ROLLBACK');throw err}
      if(createdNew){
       const gName=a.g?.name||'';
+      const liveMsg={id:msgId,group:gid,chatId:chatId||'',title:'',text:msgText,author:user.name,from:user.name,authorId:user.id,createdAt:nowIso,date:nowIso};
       if(chatId&&roomVal){
        const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
-       broadcastToUsers(targetUids,{kind:'message',groupId:gid,chatId,msgId,actorId:user.id,ts:nowMs});
+       broadcastToUsers(targetUids,{kind:'message',groupId:gid,groupName:gName,chatId,chatTitle:roomVal.title||'',msgId,actorId:user.id,ts:nowMs,msg:liveMsg});
        const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
        if(pushTargets.length){
         const roomLabel=roomVal.title?roomVal.title+(gName?' · '+gName:''):(gName||'');
         push.sendToUsers(pushTargets,lang=>({title:'☷ '+(roomLabel||pushText(lang,'newMessage')),body:`${user.name}: ${msgText}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'+chatId),ntf:'msg|'+msgId+'|'+gid+'|'+chatId,tag:'msg-'+msgId})).catch(()=>{});
        }
       }else{
-       broadcastToGroup(gid,{kind:'message',groupId:gid,msgId,actorId:user.id,ts:nowMs});
+       broadcastToGroup(gid,{kind:'message',groupId:gid,groupName:gName,chatId:'',chatTitle:'',msgId,actorId:user.id,ts:nowMs,msg:liveMsg});
        push.notifyGroup(gid,user.id,lang=>({title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${msgText}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'),ntf:'msg|'+msgId+'|'+gid+'|',tag:'msg-'+msgId})).catch(()=>{});
       }
      }
@@ -1910,7 +1918,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const val={title,text:noticeText,audiences,author:user.name,from:user.name,createdAt:nowIso,date:nowIso};
      run('INSERT INTO annotations VALUES(?,?,?,?,?)','notice',nid,gid,user.id,JSON.stringify(val));
      const targetUids=resolveNoticeTargetUserIds(db,gid,a.g?.owner_id,audiences);
-     broadcastToUsers(targetUids,{kind:'notice',groupId:gid,noticeId:nid,actorId:user.id,ts:nowMs});
+     broadcastToUsers(targetUids,{kind:'notice',groupId:gid,groupName:a.g?.name||'',noticeId:nid,actorId:user.id,ts:nowMs,notice:{...val,id:nid,group:gid,authorId:user.id}});
      const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
      if(pushTargets.length){
       const gName=a.g?.name||'';
@@ -2063,12 +2071,15 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      try{
       run('INSERT INTO group_media(id,group_id,author_id,author_name,kind,title,note,filename,mime,size,storage_name,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',mid,gid,user.id,user.name,resolved.kind,title,note,safeFilename,resolved.mime,buf.length,storageName,nowMs);
       let msgId='';
+      let liveMediaMsg=null;
+      const gNameMedia=a.g?.name||'';
       if(notifyChat){
        msgId='message-'+id();
        const msgVal={title:'',text:title+(note?' — '+note:''),mediaId:mid,author:user.name,from:user.name,createdAt:new Date(nowMs).toISOString(),date:new Date(nowMs).toISOString()};
        if(chatId)msgVal.chatId=chatId;
        run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',msgId,gid,user.id,JSON.stringify(msgVal));
-       const gName=a.g?.name||'';
+       liveMediaMsg={...msgVal,id:msgId,group:gid,chatId:chatId||'',authorId:user.id};
+       const gName=gNameMedia;
        const pushPrefix=resolved.kind==='voice'?'🎤 ':'🎵 ';
        if(chatId&&roomVal){
         const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
@@ -2081,10 +2092,11 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
         push.notifyGroup(gid,user.id,lang=>({title:pushPrefix+pushText(lang,'newMedia')+(gName?' · '+gName:''),body:title,url:'/app/?ntf='+encodeURIComponent(`med|${mid}|${gid}|`),ntf:`med|${mid}|${gid}|`,tag:'med-'+mid})).catch(()=>{});
        }
       }
+      const liveMediaItem={id:mid,group:gid,groupId:gid,chatId:chatId||'',chatTitle:roomVal?.title||'',authorId:user.id,authorName:user.name,kind:resolved.kind,title,note,filename:safeFilename,mime:resolved.mime,size:buf.length,createdAt:nowMs};
       if(chatId&&roomVal){
-       broadcastToUsers(resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal),{kind:'media',groupId:gid,chatId,mediaId:mid,msgId,actorId:user.id,ts:nowMs});
+       broadcastToUsers(resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal),{kind:'media',groupId:gid,groupName:gNameMedia,chatId,chatTitle:roomVal.title||'',mediaId:mid,msgId,actorId:user.id,ts:nowMs,mediaItem:liveMediaItem,msg:liveMediaMsg});
       }else{
-       broadcastToGroup(gid,{kind:'media',groupId:gid,mediaId:mid,msgId,actorId:user.id,ts:nowMs});
+       broadcastToGroup(gid,{kind:'media',groupId:gid,groupName:gNameMedia,chatId:'',chatTitle:'',mediaId:mid,msgId,actorId:user.id,ts:nowMs,mediaItem:liveMediaItem,msg:liveMediaMsg});
       }
      }catch(err){
       try{unlinkSync(path.join(mediaDir,storageName))}catch{}
