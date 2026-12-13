@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261212g'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261213a'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -190,7 +190,7 @@ try{
  assert.ok(dismissRes.json.data.seenEventAlerts[`ser:${group}:series-rec-1`],'series dismissKey persisted for parent');
  assert.ok(appCss.includes('.choice-card-list')&&appCss.includes('.time-keypad-grid'),'themed select & keypad styles present');
  const themesCss=await (await fetch(base+'/app/themes.css')).text();
- for(const th of ['neo-studio','stage-glow','warm-family','nordic-light','aurora-glass','sage-olive','rose-ballet','soft-clay','emerald-lounge']){
+ for(const th of ['classic-white','night-mode','neo-studio','stage-glow','warm-family','nordic-light','aurora-glass','sage-olive','rose-ballet','soft-clay','emerald-lounge']){
   assert.ok(themesCss.includes(`html[data-stage-theme="${th}"] select option`),`theme option styled for ${th}`);
  }
 
@@ -648,6 +648,29 @@ try{
  assert.ok(appSrc.includes('tag-bright-capsule')&&!appSrc.includes('tag-recurring'),'Variant 1 bright capsule active and repeatBadge removed from eventCard');
  assert.ok(appSrc.includes('localizeGenericEventTitle')&&appSrc.includes("document.body.classList.remove('parent-view');document.body.style.cssText=''"),'generic training titles localized across 31 languages and parent body theme stays fixed');
  assert.ok(appSrc.includes('kid-scoped-workspace')&&appSrc.includes('kid-scoped-selected')&&appSrc.includes('is-parent-kid-event'),'child color strictly scoped to child name card and child lesson cards');
+
+ // Проверка 2 новых тем («Обычный белый» classic-white и «Ночной режим» night-mode) и 24 насыщенных детских цветов на всех 31 языках:
+ assert.equal((await request('appearance',{cookie:login.cookie,method:'PUT',body:{theme:'classic-white'}})).status,200,'PUT /api/appearance accepts classic-white');
+ assert.equal((await request('appearance',{cookie:login.cookie,method:'PUT',body:{theme:'night-mode'}})).status,200,'PUT /api/appearance accepts night-mode');
+ assert.ok(appCss.includes('linear-gradient(135deg, var(--kid-color')&&appCss.includes('html[data-stage-theme="night-mode"]'),'saturated child cards and night-mode CSS rules present');
+ assert.ok(bridgeSrc.includes('directAddChildCustomColor'),'custom child color input wired inside direct add-child modal');
+ {
+  const colorCheckCtx={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
+  colorCheckCtx.globalThis=colorCheckCtx;
+  vm.runInNewContext(readFileSync('public/app/i18n.js','utf8')+'\n'+readFileSync('public/app/theme-locales.js','utf8')+'\nwindow.__langs=LANGUAGES;window.__i18n=I18N;window.__themes=STAGE_THEME_I18N;',colorCheckCtx);
+  const childMatch=appSrc.match(/const CHILD_COLOR_OPTIONS=(\[[^\]]+\]);/);
+  assert.ok(childMatch,'CHILD_COLOR_OPTIONS found in app.js');
+  const childOpts=vm.runInNewContext(childMatch[1]);
+  assert.equal(childOpts.length,24,'exactly 24 saturated child colors defined');
+  assert.equal(new Set(childOpts.map(o=>o.value.toLowerCase())).size,24,'all 24 child color hex values are unique');
+  for(const [code] of colorCheckCtx.window.__langs){
+   const thDict=colorCheckCtx.window.__themes[code];
+   assert.ok(thDict&&thDict['classic-white']&&thDict['night-mode']&&thDict['classic-white']!==thDict['night-mode'],`classic-white & night-mode theme labels present in ${code}`);
+   for(const opt of childOpts){
+    assert.ok(colorCheckCtx.window.__i18n[code]?.[opt.key],`Missing child color key ${opt.key} in locale ${code}`);
+   }
+  }
+ }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
