@@ -227,6 +227,7 @@ export function sanitizeChatMemberSpecs(db,gid,ownerId,rawSpecs,{actorRole='coac
 }
 export function isUserInChatRoom(db,gid,ownerId,roomVal,user){
  if(!user?.id||!gid)return false;
+ if(Array.isArray(roomVal?.leftBy)&&roomVal.leftBy.includes(user.id))return false;
  if(roomVal?.createdBy){
   if(roomVal.createdBy===user.id)return true;
  }else if(user.id===ownerId){
@@ -273,7 +274,8 @@ export function resolveChatRoomUserIds(db,gid,ownerId,memberSpecs,roomVal=null){
    }
   }
  }
- return[...uids];
+ const leftSet=new Set(Array.isArray(roomVal?.leftBy)?roomVal.leftBy:[]);
+ return[...uids].filter(uid=>!leftSet.has(uid));
 }
 export function initWorkspace(db){
  db.exec(`CREATE TABLE IF NOT EXISTS preferences(user_id TEXT PRIMARY KEY REFERENCES users(id),value TEXT NOT NULL DEFAULT '{}');
@@ -631,35 +633,8 @@ export function getWorkspaceState(db,user){
   const effRole=(role==='teacher'||g.owner_id===user.id)?'coach':role;
   return[g.id,effectiveChatCaps(pol,effRole,user.id)];
  }));
- const canManageChat=(role==='teacher'||role==='assistant');
- const groupChatPolicies=canManageChat?Object.fromEntries(groups.map(g=>[g.id,normalizeChatPolicy(json(g.chat_policy))])):{};
- const roleRank=r=>r==='assistant'?0:r==='parent'?1:2;
- const groupChatMembers=canManageChat?Object.fromEntries(groups.map(g=>{
-  const byUser=new Map();
-  for(const m of groupRoster){
-   if(m.group_id!==g.id||m.user_id===g.owner_id)continue;
-   if(role==='assistant'&&m.role==='assistant')continue;
-   let cur=byUser.get(m.user_id);
-   const isChildStu=m.role==='student'&&/^child-[a-zA-Z0-9_-]+@invite\.local$/.test(String(m.email||''));
-   let displayName=m.name;
-   if(m.role==='parent'){
-    const pp=json(db.prepare('SELECT value FROM preferences WHERE user_id=?').get(m.user_id)?.value).parentProfile||{};
-    const resolved=[pp.firstName,pp.lastName].filter(Boolean).join(' ').trim();
-    if(resolved)displayName=resolved;
-   }
-   if(!cur){
-    cur={userId:m.user_id,name:displayName,role:m.role,children:[],isChild:isChildStu};
-    byUser.set(m.user_id,cur);
-   }else if(roleRank(m.role)<roleRank(cur.role)){
-    cur.role=m.role;
-    cur.name=displayName;
-   }
-   if(m.role==='parent'&&m.child&&!cur.children.includes(m.child))cur.children.push(m.child);
-   if(isChildStu)cur.isChild=true;
-  }
-  const rows=[...byUser.values()].map(x=>({userId:x.userId,name:x.name,role:x.role,sublabel:x.children.join(', '),isChild:x.isChild})).sort((a,b)=>roleRank(a.role)-roleRank(b.role)||a.name.localeCompare(b.name));
-  return[g.id,rows];
- })):{};
+ const groupChatPolicies={};
+ const groupChatMembers={};
  const groupByIdMap=new Map(groups.map(g=>[g.id,g]));
  const fullCandidatesByGroup=new Map(groups.map(g=>[g.id,buildGroupChatCandidates(db,g.id,g.owner_id,{includeOwner:true})]));
  const ownSpecsByGroup=new Map(groups.map(g=>[g.id,new Set(viewerOwnChatSpecs(db,g.id,user))]));
@@ -680,10 +655,10 @@ export function getWorkspaceState(db,user){
   if(val.autoTitle&&peerNames.length){
    resolvedTitle=peerNames.slice(0,4).join(', ')+(peerNames.length>4?'…':'');
   }
-  const canEditRoom=(role==='teacher'||role==='assistant'||val.createdBy===user.id||Boolean(val.isDirect));
+  const canStaffView=(role==='teacher'||role==='assistant');
   const canDeleteRoom=(role==='teacher'||role==='assistant'||val.createdBy===user.id);
   const memberNames=cleanSpecs.map(s=>candBySpec.get(s)?.name||'').filter(Boolean);
-  return{id:n.id,group:n.group_id,title:resolvedTitle,rawTitle:text(val.title,100),isDirect:Boolean(val.isDirect),autoTitle:Boolean(val.autoTitle),canEdit:canEditRoom,canDelete:canDeleteRoom,memberCount:cleanSpecs.length,memberSpecs:cleanSpecs,memberNames:canManageChat?memberNames:peerNames,createdAt:val.createdAt||'',updatedAt:val.updatedAt||val.createdAt||''};
+  return{id:n.id,group:n.group_id,title:resolvedTitle,rawTitle:text(val.title,100),isDirect:Boolean(val.isDirect),autoTitle:Boolean(val.autoTitle),canEdit:true,canDelete:canDeleteRoom,memberCount:cleanSpecs.length,memberSpecs:cleanSpecs,memberNames:canStaffView?memberNames:peerNames,createdAt:val.createdAt||'',updatedAt:val.updatedAt||val.createdAt||''};
  });
  const accessibleChatRoomIds=new Set(groupChats.map(c=>c.id));
  const accessibleChatTitleById=new Map(groupChats.map(c=>[c.id,c.title]));
@@ -704,6 +679,7 @@ export function getWorkspaceState(db,user){
  const visibleMessageNotes=notes.filter(n=>{
   if(n.kind!=='message')return false;
   const mv=json(n.value);
+  if(Array.isArray(mv.deletedFor)&&mv.deletedFor.includes(user.id))return false;
   if(mv.chatId)return accessibleChatRoomIds.has(mv.chatId);
   return true;
  }).map(n=>({...json(n.value),id:n.id,group:n.group_id,authorId:n.author_id}));

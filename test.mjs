@@ -84,7 +84,8 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261213i'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261213j'),'cache-busting version query present');
+ assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -888,7 +889,7 @@ try{
   }
   assert.ok(appCss.includes('.child-workspace.is-compact-kid .child-settings summary')&&appCss.includes('color-mix(in srgb, var(--kid-color'),'child settings button matches selected child panel color');
   assert.ok(appSrc.includes('parentActiveGroupIds()')&&appSrc.includes("['groups','home','calendar','payments'].includes(p)")&&appSrc.includes("['home','calendar','payments','messages','upcoming'].includes(page)"),'parent calendar shows all children by default and keeps calendar page on child select / back-to-children');
-  assert.ok(appSrc.includes('sortMembersBySurname')&&appSrc.includes('[p?.lastName,p?.firstName]')&&appSrc.includes('is-clean-surname')&&appSrc.includes("startCopyApp('rosterChildBadge')")&&appSrc.includes('function canManageChatPolicy(){return false}'),'surname-first roster sorting without outer phones & unified chat permissions active');
+  assert.ok(appSrc.includes('sortMembersBySurname')&&appSrc.includes('[p?.lastName,p?.firstName]')&&appSrc.includes('is-clean-surname')&&appSrc.includes("startCopyApp('rosterChildBadge')")&&appSrc.includes('function canManageChatPolicy(){return false}')&&!appSrc.includes('openChatPolicyDialog')&&appSrc.includes('chat-head-gear')&&appSrc.includes('subchat-hold-fab')&&appSrc.includes('openMsgDeleteChoiceDialog')&&!appSrc.includes('subchat-act-btn'),'surname-first roster sorting, clean subchat list, single gear button inside chat, long-press selection & zero chatPolicy UI active');
   assert.ok(authSrc.indexOf('name="lastName"')<authSrc.indexOf('name="firstName"')&&authSrc.indexOf('name="childLastName"')<authSrc.indexOf('name="childFirstName"')&&bridgeSrc.indexOf('id="directAddChildLast"')<bridgeSrc.indexOf('id="directAddChildFirst"'),'lastName on left and firstName on right across registration & add-child forms');
  }
 
@@ -912,6 +913,42 @@ try{
   body:Buffer.from('WEBM_VOICE_TEST_PAYLOAD')
  });
  assert.equal(parentMediaUp.status,201,'parent can directly send voice/photo/video/file attachments in group chat');
+
+ // Тест отсутствия эндпоинта chat-policy, удаления сообщений долгим нажатием («Удалить у меня» / «Удалить у всех») и выхода/удаления чата долгим нажатием:
+ assert.equal((await request(`groups/${group}/chat-policy`,{cookie:login.cookie,method:'PUT',body:{}})).status,404,'chat-policy endpoint permanently removed so nobody can disable chat permissions');
+ const freshParentSpecs=((await request('state',{cookie:login.cookie})).json.data.groupChatCandidates[group]||[]).filter(c=>c.category==='parent').map(c=>c.spec);
+ const holdRoomRes=await request(`groups/${group}/chats`,{cookie:login.cookie,body:{title:'Общий диалог родителей',memberSpecs:freshParentSpecs}});
+ assert.equal(holdRoomRes.status,201,'created test chat room for message deletion & leave tests');
+ const holdChatId=holdRoomRes.json.chatId;
+ assert.equal((await request('messages',{cookie:login.cookie,body:{id:'msg-hold-admin-1',groupId:group,chatId:holdChatId,text:'Сообщение администратора'}})).status,201);
+ assert.equal((await request('messages',{cookie:parent,body:{id:'msg-hold-parent-1',groupId:group,chatId:holdChatId,text:'Сообщение родителя 1'}})).status,201);
+ assert.equal((await request('messages',{cookie:pPhoneOk.cookie,body:{id:'msg-hold-parent-2',groupId:group,chatId:holdChatId,text:'Сообщение родителя 2'}})).status,201);
+
+ // Чужое сообщение родитель НЕ может «Удалить у всех» (403), но МОЖЕТ «Удалить у меня» (200) — у остальных оно остаётся:
+ assert.equal((await request(`groups/${group}/messages/delete`,{cookie:parent,body:{messageIds:['msg-hold-admin-1'],mode:'everyone'}})).status,403,'participant cannot delete another users message for everyone');
+ const delForMeRes=await request(`groups/${group}/messages/delete`,{cookie:parent,body:{messageIds:['msg-hold-admin-1'],mode:'me'}});
+ assert.equal(delForMeRes.status,200,'participant deleted message for self only');
+ assert.equal(delForMeRes.json.data.messages.some(m=>m.id==='msg-hold-admin-1'),false,'message hidden for caller after Delete for me');
+ assert.equal((await request('state',{cookie:login.cookie})).json.data.messages.some(m=>m.id==='msg-hold-admin-1'),true,'message remains visible to other chat members');
+
+ // Своё сообщение автор МОЖЕТ «Удалить у всех» (200) — исчезает у всех:
+ const delOwnAllRes=await request(`groups/${group}/messages/delete`,{cookie:parent,body:{messageIds:['msg-hold-parent-1'],mode:'everyone'}});
+ assert.equal(delOwnAllRes.status,200,'author deleted own message for everyone');
+ assert.equal((await request('state',{cookie:login.cookie})).json.data.messages.some(m=>m.id==='msg-hold-parent-1'),false,'deleted-for-everyone message removed for admin too');
+ assert.equal((await request('state',{cookie:pPhoneOk.cookie})).json.data.messages.some(m=>m.id==='msg-hold-parent-1'),false,'deleted-for-everyone message removed for second parent too');
+
+ // Администратор группы тоже может «Удалить у всех»:
+ assert.equal((await request(`groups/${group}/messages/delete`,{cookie:login.cookie,body:{messageIds:['msg-hold-parent-2'],mode:'everyone'}})).status,200,'group administrator can delete message for everyone');
+ assert.equal((await request('state',{cookie:pPhoneOk.cookie})).json.data.messages.some(m=>m.id==='msg-hold-parent-2'),false,'admin delete-for-everyone propagated');
+
+ // Любой участник может долгим нажатием выйти/удалить чат у себя (/chats/leave), а через шестерёнку (Добавить человека / addSpecs) его можно снова добавить:
+ const leaveChatRes=await request(`groups/${group}/chats/leave`,{cookie:parent,body:{chatIds:[holdChatId]}});
+ assert.equal(leaveChatRes.status,200,'parent left/deleted chat from own chat list');
+ assert.equal(leaveChatRes.json.data.groupChats.some(c=>c.id===holdChatId),false,'chat no longer appears in leaving users chat list');
+ assert.equal((await request('state',{cookie:pPhoneOk.cookie})).json.data.groupChats.some(c=>c.id===holdChatId),true,'remaining members still see the chat');
+ const reAddRes=await request(`groups/${group}/chats/${holdChatId}`,{cookie:pPhoneOk.cookie,method:'PUT',body:{addSpecs:[parentSpecs[0]]}});
+ assert.equal(reAddRes.status,200,'existing chat member added participant via gear -> Add person');
+ assert.equal((await request('state',{cookie:parent})).json.data.groupChats.some(c=>c.id===holdChatId),true,'re-added participant immediately sees chat again');
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');

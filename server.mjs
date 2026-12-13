@@ -797,6 +797,10 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        const val={title:'',text:msgText,author:user.name,from:user.name,createdAt:nowIso,date:nowIso};
        if(chatId)val.chatId=chatId;
        run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',msgId,gid,user.id,JSON.stringify(val));
+       if(chatId&&roomVal?.isDirect&&Array.isArray(roomVal.leftBy)&&roomVal.leftBy.length){
+        roomVal={...roomVal,leftBy:[],updatedAt:nowIso};
+        run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(roomVal),chatId);
+       }
        createdNew=true;
       }
       const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
@@ -1814,6 +1818,10 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        const cSpecs=cRow?viewerOwnChatSpecs(db,gid,cRow):[];
        const rSpecs=new Set([...(Array.isArray(rv.memberSpecs)?rv.memberSpecs:[]),...cSpecs]);
        if(rSpecs.size===pairSet.size&&[...pairSet].every(x=>rSpecs.has(x))){
+        if(Array.isArray(rv.leftBy)&&rv.leftBy.includes(user.id)){
+         rv.leftBy=rv.leftBy.filter(uid=>uid!==user.id);
+         run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(rv),rRow.id);
+        }
         const state=getWorkspaceState(db,user);
         const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
         return response(res,200,{...state,appearance,chatId:rRow.id});
@@ -1842,12 +1850,13 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(req.method==='DELETE'){
       if(!isStaff&&!isCreator)fail(403,'forbidden');
      }else{
-      if(!isStaff&&!isCreator&&!(oldVal.isDirect&&inRoom))fail(403,'forbidden');
+      if(!isStaff&&!isCreator&&!inRoom)fail(403,'forbidden');
      }
      const oldUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,oldVal.memberSpecs,oldVal);
      const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
      if(req.method==='PUT'){
       const b=await body(req,32768);
+      if(!isStaff&&!isCreator&&!Array.isArray(b?.addSpecs))fail(403,'forbidden');
       const keepOld=Array.isArray(oldVal.memberSpecs)?oldVal.memberSpecs:[];
       const rawNextSpecs=Array.isArray(b?.addSpecs)?[...keepOld,...b.addSpecs]:b?.memberSpecs;
       let memberSpecs=sanitizeChatMemberSpecs(db,gid,a.g?.owner_id,rawNextSpecs,{actorRole:a.role,keepSpecs:keepOld,includeOwner:a.role!=='coach'||Boolean(oldVal.isDirect)});
@@ -1855,12 +1864,15 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        for(const ks of keepOld)if(!memberSpecs.includes(ks))memberSpecs.push(ks);
        if(Array.isArray(b?.addSpecs)&&b.addSpecs.length>0&&memberSpecs.length===keepOld.length)fail(403,'forbidden');
       }
+      const addedOnlySpecs=memberSpecs.filter(s=>!keepOld.includes(s));
+      const reAddedUids=addedOnlySpecs.length?new Set(resolveChatRoomUserIds(db,gid,a.g?.owner_id,addedOnlySpecs,null)):new Set();
+      const cleanedLeftBy=(Array.isArray(oldVal.leftBy)?oldVal.leftBy:[]).filter(uid=>!reAddedUids.has(uid));
       const nextAutoTitle=b?.autoTitle!==undefined?Boolean(b.autoTitle):Boolean(oldVal.autoTitle&&(!b?.title||b.title===oldVal.title));
       const title=str(b?.title,100)||oldVal.title||'Диалог';
       const mySpecs=viewerOwnChatSpecs(db,gid,user);
       const peerCount=memberSpecs.filter(s=>!mySpecs.includes(s)).length;
       const stillDirect=Boolean(oldVal.isDirect)&&peerCount<=1&&memberSpecs.length<=2;
-      const nextVal={...oldVal,title,memberSpecs,isDirect:stillDirect,autoTitle:nextAutoTitle,updatedAt:nowIso};
+      const nextVal={...oldVal,leftBy:cleanedLeftBy,title,memberSpecs,isDirect:stillDirect,autoTitle:nextAutoTitle,updatedAt:nowIso};
       run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(nextVal),chatId);
       const newUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,memberSpecs,nextVal);
       broadcastToUsers([...new Set([...oldUids,...newUids])],{kind:'chatroom',groupId:gid,chatId,actorId:user.id,ts:nowMs});
@@ -1918,27 +1930,88 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{...state,appearance});
     }
-    const chatPolicyMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/chat-policy$/);
-    if(chatPolicyMatch&&req.method==='PUT'){
-     const gid=chatPolicyMatch[1],a=groupAccess(user,gid);
-     if(a.role!=='coach'&&a.role!=='assistant')fail(403,'forbidden');
-     const b=await body(req,65536);
-     const memberRows=all('SELECT DISTINCT user_id,role FROM memberships WHERE group_id=?',gid);
-     const validUids=new Set(memberRows.map(r=>r.user_id));
-     const incoming=normalizeChatPolicy(b,validUids);
-     let rawExisting={};
-     try{rawExisting=JSON.parse(a.g.chat_policy||'{}')}catch{}
-     const existing=normalizeChatPolicy(rawExisting,validUids);
-     let finalPolicy=incoming;
-     if(a.role==='assistant'){
-      const assistantUids=new Set(memberRows.filter(r=>r.role==='assistant').map(r=>r.user_id));
-      const mergedUsers={};
-      for(const [uid,ov]of Object.entries(existing.users))if(assistantUids.has(uid))mergedUsers[uid]=ov;
-      for(const [uid,ov]of Object.entries(incoming.users))if(!assistantUids.has(uid))mergedUsers[uid]=ov;
-      finalPolicy={roles:{assistant:existing.roles.assistant,parent:incoming.roles.parent,student:incoming.roles.student},users:mergedUsers};
+    const chatsLeaveMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/chats\/leave$/);
+    if(chatsLeaveMatch&&req.method==='POST'){
+     const gid=chatsLeaveMatch[1],a=groupAccess(user,gid);
+     const b=await body(req,32768);
+     const rawIds=Array.isArray(b?.chatIds)?b.chatIds:[];
+     const chatIds=[...new Set(rawIds.map(x=>str(x,150)).filter(Boolean))].slice(0,100);
+     if(!chatIds.length)fail(400,'invalid');
+     const mySpecs=new Set(viewerOwnChatSpecs(db,gid,user));
+     const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
+     const notifyUids=new Set([user.id]);
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      for(const cid of chatIds){
+       const row=get("SELECT * FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",cid,gid);
+       if(!row)continue;
+       let rv={};try{rv=JSON.parse(row.value||'{}')||{}}catch{}
+       if(!isUserInChatRoom(db,gid,a.g?.owner_id,rv,user))continue;
+       const leftBy=Array.isArray(rv.leftBy)?[...rv.leftBy]:[];
+       if(!leftBy.includes(user.id))leftBy.push(user.id);
+       const nextSpecs=rv.isDirect?(Array.isArray(rv.memberSpecs)?rv.memberSpecs:[]):(Array.isArray(rv.memberSpecs)?rv.memberSpecs:[]).filter(s=>!mySpecs.has(s));
+       const nextVal={...rv,leftBy,memberSpecs:nextSpecs,updatedAt:nowIso};
+       const remaining=resolveChatRoomUserIds(db,gid,a.g?.owner_id,nextSpecs,nextVal);
+       if(!remaining.length){
+        run('DELETE FROM annotations WHERE id=?',cid);
+        for(const mRow of all("SELECT id,value FROM annotations WHERE group_id=? AND kind='message'",gid)){
+         let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{}
+         if(mv.chatId===cid)run('DELETE FROM annotations WHERE id=?',mRow.id);
+        }
+       }else{
+        run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(nextVal),cid);
+        for(const uid of remaining)notifyUids.add(uid);
+       }
+      }
+      db.exec('COMMIT');
+     }catch(err){db.exec('ROLLBACK');throw err}
+     broadcastToUsers([...notifyUids],{kind:'chatroom-leave',groupId:gid,actorId:user.id,ts:nowMs});
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    const msgsDeleteMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/messages\/delete$/);
+    if(msgsDeleteMatch&&req.method==='POST'){
+     const gid=msgsDeleteMatch[1],a=groupAccess(user,gid);
+     const b=await body(req,32768);
+     const mode=b?.mode==='everyone'?'everyone':'me';
+     const rawIds=Array.isArray(b?.messageIds)?b.messageIds:[];
+     const messageIds=[...new Set(rawIds.map(x=>str(x,150)).filter(Boolean))].slice(0,200);
+     if(!messageIds.length)fail(400,'invalid');
+     const targetRows=[];
+     for(const mid of messageIds){
+      const mRow=get("SELECT * FROM annotations WHERE id=? AND group_id=? AND kind='message'",mid,gid);
+      if(!mRow)continue;
+      if(mode==='everyone'&&mRow.author_id!==user.id&&a.role!=='coach')fail(403,'forbidden');
+      targetRows.push(mRow);
      }
-     run('UPDATE groups SET chat_policy=? WHERE id=?',JSON.stringify(finalPolicy),gid);
-     broadcastToGroup(gid,{kind:'chat-policy',groupId:gid,actorId:user.id,ts:Date.now()});
+     const notifyUids=new Set([user.id]);
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      for(const mRow of targetRows){
+       let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{}
+       if(mode==='everyone'){
+        run('DELETE FROM annotations WHERE id=?',mRow.id);
+        if(mv.chatId){
+         const rRow=get("SELECT value FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",mv.chatId,gid);
+         if(rRow){
+          let rv={};try{rv=JSON.parse(rRow.value||'{}')||{}}catch{}
+          for(const uid of resolveChatRoomUserIds(db,gid,a.g?.owner_id,rv.memberSpecs,rv))notifyUids.add(uid);
+         }
+        }else{
+         for(const uid of push.getGroupMemberUserIds(gid))notifyUids.add(uid);
+        }
+       }else{
+        const deletedFor=Array.isArray(mv.deletedFor)?[...mv.deletedFor]:[];
+        if(!deletedFor.includes(user.id)){
+         deletedFor.push(user.id);
+         run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify({...mv,deletedFor}),mRow.id);
+        }
+       }
+      }
+      db.exec('COMMIT');
+     }catch(err){db.exec('ROLLBACK');throw err}
+     broadcastToUsers([...notifyUids],{kind:'message-delete',groupId:gid,mode,actorId:user.id,ts:Date.now()});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{...state,appearance});
