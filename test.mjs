@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261213g'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261213h'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -649,7 +649,7 @@ try{
  // Проверка Варианта 1 яркой капсулы «✦ Занятие · Группа» без метки «Повторяется», автоперевода названий тренировок на 31 язык и фиксации цвета меню у родителей:
  assert.ok(appSrc.includes('tag-bright-capsule')&&!appSrc.includes('tag-recurring'),'Variant 1 bright capsule active and repeatBadge removed from eventCard');
  assert.ok(appSrc.includes('localizeGenericEventTitle')&&appSrc.includes("document.body.classList.remove('parent-view');document.body.style.cssText=''"),'generic training titles localized across 31 languages and parent body theme stays fixed');
- assert.ok(appSrc.includes('kid-scoped-workspace')&&appSrc.includes('kid-scoped-selected')&&appSrc.includes('is-parent-kid-event'),'child color strictly scoped to child name card and child lesson cards');
+ assert.ok(appSrc.includes('kid-scoped-workspace')&&!appSrc.includes("t('showChild')")&&appSrc.includes('is-parent-kid-event'),'child color strictly scoped to child name card and child lesson cards without redundant showChild banner on parent home');
 
  // Проверка 2 новых тем («Обычный белый» classic-white и «Ночной режим» night-mode) и 24 насыщенных детских цветов на всех 31 языках:
  assert.equal((await request('appearance',{cookie:login.cookie,method:'PUT',body:{theme:'classic-white'}})).status,200,'PUT /api/appearance accepts classic-white');
@@ -862,6 +862,33 @@ try{
  const curatorAfterG2Remove=(await request('state',{cookie:assistant})).json;
  assert.equal(curatorAfterG2Remove.data.coachGroups.length,curatorGroupsBefore,'removed group immediately disappears from curator group choices');
  assert.equal(curatorAfterG2Remove.data.coachGroups.some(g=>g.id===group2),false,'curator no longer sees removed group');
+
+ // Полный аудит всех 31 языков, цвета кнопки ⚙ Настройки под выбранную панель и навигации всех детей в Календаре родителя:
+ {
+  const fullLocCtx={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
+  fullLocCtx.globalThis=fullLocCtx;
+  vm.runInNewContext(readFileSync('public/app/i18n.js','utf8')+'\n'+readFileSync('public/auth-locales.js','utf8')+'\n'+readFileSync('public/app/theme-locales.js','utf8')+'\nwindow.__all={LANGUAGES,I18N,AUTH,COACH_AUTH_COPY,SECURITY_COPY,PASSWORD_CONFIRMATION,PHOTO_AUTH_COPY,START_AUTH_COPY,EXTRA_COPY,STAGE_THEME_I18N};',fullLocCtx);
+  const {LANGUAGES:allLangs,...allDicts}=fullLocCtx.window.__all;
+  assert.equal(allLangs.length,31,'31 languages configured');
+  for(const [dName,dict] of Object.entries(allDicts)){
+   const refKeys=Object.keys(dict.ru||dict.en);
+   for(const [code] of allLangs){
+    assert.ok(dict[code],`${dName} has locale ${code}`);
+    for(const k of refKeys){
+     const val=dict[code][k];
+     assert.ok(val!==undefined&&val!==null&&String(val).trim()!=='',`${dName}.${code}.${k} is non-empty`);
+    }
+   }
+  }
+  for(const [k,v] of Object.entries(fullLocCtx.window.__all.I18N.ru)){
+   assert.ok(!/(коуч|тренер)/i.test(String(v)),`I18N.ru.${k} free of legacy coach/trainer term`);
+  }
+  for(const [k,v] of Object.entries(fullLocCtx.window.__all.START_AUTH_COPY.ru)){
+   assert.ok(!/(коуч|тренер)/i.test(String(v)),`START_AUTH_COPY.ru.${k} free of legacy coach/trainer term`);
+  }
+  assert.ok(appCss.includes('.child-workspace.is-compact-kid .child-settings summary')&&appCss.includes('color-mix(in srgb, var(--kid-color'),'child settings button matches selected child panel color');
+  assert.ok(appSrc.includes('parentActiveGroupIds()')&&appSrc.includes("['groups','home','calendar','payments'].includes(p)")&&appSrc.includes("['home','calendar','payments','messages','upcoming'].includes(page)"),'parent calendar shows all children by default and keeps calendar page on child select / back-to-children');
+ }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
