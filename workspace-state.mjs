@@ -3,6 +3,7 @@ import {getAdminQuotaStatus} from './supabase-sync.mjs';
 const json=(v,fallback={})=>{try{return JSON.parse(v||'null')??fallback}catch{return fallback}};
 const deny=(message='forbidden',status=403)=>{const e=new Error(message);e.status=status;throw e};
 const text=(v,max=200)=>typeof v==='string'?v.trim().slice(0,max):'';
+const validPhone=v=>{const s=String(v||'').trim();return /^\+?[\d\s().-]{6,35}$/.test(s)&&s.replace(/\D/g,'').length>=6};
 export const CHAT_POLICY_ROLES=['assistant','parent','student'];
 export const CHAT_CAP_KEYS=['chat','photo','files','voice'];
 export const DEFAULT_CHAT_POLICY={
@@ -279,22 +280,34 @@ export function getWorkspaceState(db,user){
   const resolvedParentName=[parentPrefs.firstName,parentPrefs.lastName].filter(Boolean).join(' ').trim()||m.name;
   const canSeePhone=role==='teacher'||m.user_id===user.id||phoneAllowedGroups.has(m.group_id);
   const resolvedParentPhone=canSeePhone?text(parentPrefs.phone,40):'';
+  const resolvedParentPhone2=canSeePhone?text(parentPrefs.phone2,40):'';
   const resolvedParentEmail=m.email&&!String(m.email).endsWith('@invite.local')?m.email:'';
   const groupObj=groups.find(g=>g.id===m.group_id);
   const canonicalId=details.linkedFrom||m.id;
+  let rootChildId=details.sameChildOf||'';
+  if(!rootChildId&&details.linkedFrom){
+   const lr=db.prepare('SELECT details FROM memberships WHERE id=?').get(details.linkedFrom);
+   rootChildId=json(lr?.details).sameChildOf||details.linkedFrom;
+  }
+  if(!rootChildId)rootChildId=canonicalId;
+  const cu=(role==='parent')?db.prepare('SELECT id FROM users WHERE email=?').get('child-'+rootChildId+'@invite.local'):null;
+  const cPrefs=cu?json(db.prepare('SELECT value FROM preferences WHERE user_id=?').get(cu.id)?.value):{};
   const photoKey='child-'+canonicalId;
   return{
    id:'child-'+m.id,canonicalKey:'child-'+canonicalId,sameChildKey:details.sameChildOf||canonicalId,photoKey,photoUrl:photoUrlFor(photoKey),
    name:m.child,parentName:resolvedParentName,
    parentPhone:resolvedParentPhone,
+   parentPhone2:resolvedParentPhone2,
    parentEmail:resolvedParentEmail,
-   parentContacts:[{name:resolvedParentName,phone:resolvedParentPhone,email:resolvedParentEmail}],
+   parentContacts:[{name:resolvedParentName,phone:resolvedParentPhone,phone2:resolvedParentPhone2,email:resolvedParentEmail}],
    group:m.group_id,groupName:groupObj?.name||'',
    groupIds:[m.group_id],groupList:groupObj?[{id:m.group_id,name:groupObj.name}]:[],
    coachId:groupObj?.owner_id,
    coachName:db.prepare('SELECT name FROM users WHERE id=?').get(groupObj?.owner_id)?.name||'',
    firstName:details.firstName||m.child,lastName:details.lastName||'',
    birthDate:visible?details.birthDate||'':'',shareBirthday:!!details.shareBirthday,
+   shareBirthdayGroup:!!details.shareBirthdayGroup,
+   ...(role==='parent'?{phoneConnected:Boolean(cu),hasPassword:Boolean(cPrefs.childPasswordSet),loginName:[details.firstName,details.lastName].filter(Boolean).join(' ').trim()||m.child}:{}),
    kind:'child'
   };
  });
@@ -309,6 +322,7 @@ export function getWorkspaceState(db,user){
     const cur=merged.get(key);
     if(row.parentName&&!cur.parentName.split(', ').includes(row.parentName))cur.parentName=[cur.parentName,row.parentName].filter(Boolean).join(', ');
     if(row.parentPhone&&!cur.parentPhone.split(', ').includes(row.parentPhone))cur.parentPhone=[cur.parentPhone,row.parentPhone].filter(Boolean).join(', ');
+    if(row.parentPhone2&&!cur.parentPhone2.split(', ').includes(row.parentPhone2))cur.parentPhone2=[cur.parentPhone2,row.parentPhone2].filter(Boolean).join(', ');
     if(row.parentEmail&&!cur.parentEmail.split(', ').includes(row.parentEmail))cur.parentEmail=[cur.parentEmail,row.parentEmail].filter(Boolean).join(', ');
     const pc=row.parentContacts[0];
     if(pc&&!cur.parentContacts.some(x=>(pc.email&&x.email===pc.email)||(!pc.email&&x.name===pc.name)))cur.parentContacts.push(pc);
@@ -624,8 +638,23 @@ export function getWorkspaceState(db,user){
   const nv=json(n.value);
   return{...nv,audiences:normalizeNoticeAudiences(nv.audiences),id:n.id,group:n.group_id,authorId:n.author_id};
  });
+ const groupBirthdays=(role==='parent'||isLinkedChildStudent)?Object.fromEntries(groups.map(g=>{
+  const byCanon=new Map();
+  for(const r of db.prepare("SELECT id,child,details FROM memberships WHERE group_id=? AND role='parent'").all(g.id)){
+   const d=json(r.details);
+   const canon=d.linkedFrom||r.id;
+   if(byCanon.has(canon)&&d.linkedFrom)continue;
+   const bd=text(d.birthDate,10);
+   if(!d.shareBirthdayGroup||!/^\d{4}-\d{2}-\d{2}$/.test(bd))continue;
+   const nm=[d.firstName,d.lastName].filter(Boolean).join(' ').trim()||String(r.child||'').trim();
+   if(!nm)continue;
+   byCanon.set(canon,{id:'child-'+canon,name:nm,birthDate:bd,photoUrl:photoUrlFor('child-'+canon)});
+  }
+  const sorted=[...byCanon.values()].sort((a,b)=>a.birthDate.slice(5).localeCompare(b.birthDate.slice(5))||a.name.localeCompare(b.name,'ru',{sensitivity:'base'}));
+  return[g.id,sorted];
+ })):{};
  const adminQuota=role==='teacher'?getAdminQuotaStatus(db,user.id):null;
- const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,groupChats,groupChatCandidates,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:prefs.parentProfile||{firstName:user.name,lastName:''},coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,shareBirthday:c.shareBirthday}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
+ const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,groupChats,groupChatCandidates,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,groupBirthdays,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:prefs.parentProfile||{firstName:user.name,lastName:''},coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,shareBirthday:c.shareBirthday,shareBirthdayGroup:Boolean(c.shareBirthdayGroup)}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
  if(role==='assistant'){
   const assistantPhotoKey='assistant-'+user.id;
   data.assistantProfile={id:user.id,name:user.name,photoKey:assistantPhotoKey,photoUrl:photoUrlFor(assistantPhotoKey)};
@@ -633,7 +662,10 @@ export function getWorkspaceState(db,user){
  if(role==='student'){
   const linkedMatch=String(user.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/);
   const studentPhotoKey=linkedMatch?'child-'+linkedMatch[1]:'student-'+user.id;
-  data.studentProfile={id:user.id,name:user.name,linkedChild:Boolean(linkedMatch),group:groups[0]?.id||'',groupIds:groups.map(g=>g.id),groupList:groups.map(g=>({id:g.id,name:g.name})),groupName:groups.map(g=>g.name).join(' · '),photoKey:studentPhotoKey,photoUrl:photoUrlFor(studentPhotoKey)};
+  const rootParentRow=linkedMatch?db.prepare('SELECT child,details FROM memberships WHERE id=?').get(linkedMatch[1]):null;
+  const rootDet=rootParentRow?json(rootParentRow.details):{};
+  const loginName=linkedMatch?([rootDet.firstName,rootDet.lastName].filter(Boolean).join(' ').trim()||user.name):'';
+  data.studentProfile={id:user.id,name:user.name,loginName,hasPassword:Boolean(prefs.childPasswordSet),linkedChild:Boolean(linkedMatch),group:groups[0]?.id||'',groupIds:groups.map(g=>g.id),groupList:groups.map(g=>({id:g.id,name:g.name})),groupName:groups.map(g=>g.name).join(' · '),photoKey:studentPhotoKey,photoUrl:photoUrlFor(studentPhotoKey)};
  }
  if(prefs.selectedChildId&&children.some(c=>c.id===prefs.selectedChildId))data.selectedChildId=prefs.selectedChildId;
  const state={role,data,user:{id:user.id,name:user.name,email:user.email},needsInvitation:user.base_role==='member'&&!groups.length};
@@ -711,7 +743,7 @@ export function saveWorkspaceState(db,user,{version,ops},groupAccess){
     const m=get('SELECT * FROM memberships WHERE id=? AND user_id=? AND role=?',id.replace(/^child-/,''),user.id,'parent');if(!m)deny();
     if(!text(v.firstName,100))deny('invalid',400);const birth=text(v.birthDate,10);if(birth&&(!/^\d{4}-\d{2}-\d{2}$/.test(birth)||!Number.isFinite(Date.parse(birth))||birth>new Date().toISOString().slice(0,10)))deny('invalid',400);
     const oldDetails=json(m.details),canonicalId=oldDetails.linkedFrom||m.id,rootSameKey=oldDetails.sameChildOf||canonicalId;
-    const baseDetails={firstName:text(v.firstName,100),lastName:text(v.lastName,100),birthDate:birth,shareBirthday:v.shareBirthday===true};
+    const baseDetails={firstName:text(v.firstName,100),lastName:text(v.lastName,100),birthDate:birth,shareBirthday:v.shareBirthday===true,shareBirthdayGroup:v.shareBirthdayGroup===true};
     const childName=[baseDetails.lastName,baseDetails.firstName].filter(Boolean).join(' ');
     const preserveMeta=(src,base)=>{const out={...base};if(src.linkedFrom)out.linkedFrom=src.linkedFrom;if(src.sameChildOf)out.sameChildOf=src.sameChildOf;return out};
     run('UPDATE memberships SET child=?,details=? WHERE id=?',childName,JSON.stringify(preserveMeta(oldDetails,baseDetails)),m.id);
@@ -723,9 +755,10 @@ export function saveWorkspaceState(db,user,{version,ops},groupAccess){
       run('UPDATE memberships SET child=?,details=? WHERE id=?',childName,JSON.stringify(preserveMeta(pd,baseDetails)),peer.id);
      }
     }
+    run('UPDATE users SET name=? WHERE email IN (?,?)',childName,'child-'+rootSameKey+'@invite.local','child-'+canonicalId+'@invite.local');
    }else if(['profile','colors','selection'].includes(entity)){
     const prefs=json(get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value);
-    if(entity==='profile'){const profile={firstName:text(v.firstName,100),lastName:text(v.lastName,100),phone:text(v.phone,40),birthDate:text(v.birthDate,10),shareBirthday:v.shareBirthday===true};if(!profile.firstName)deny('invalid',400);const pkey=user.base_role==='coach'?'coachProfile':'parentProfile';prefs[pkey]=profile;run('UPDATE users SET name=? WHERE id=?',[profile.firstName,profile.lastName].filter(Boolean).join(' '),user.id)}
+    if(entity==='profile'){const profile={firstName:text(v.firstName,100),lastName:text(v.lastName,100),phone:text(v.phone,40),phone2:text(v.phone2,40),birthDate:text(v.birthDate,10),shareBirthday:v.shareBirthday===true};if(!profile.firstName)deny('invalid',400);if(user.base_role!=='coach'&&!validPhone(profile.phone))deny('phone_required',400);if(profile.phone2&&!validPhone(profile.phone2))deny('phone_required',400);const pkey=user.base_role==='coach'?'coachProfile':'parentProfile';prefs[pkey]=profile;run('UPDATE users SET name=? WHERE id=?',[profile.firstName,profile.lastName].filter(Boolean).join(' '),user.id)}
     if(entity==='colors'){const allowed=new Set(db.prepare('SELECT id FROM memberships WHERE user_id=? AND role=?').all(user.id,'parent').map(m=>'child-'+m.id));prefs.childColors=Object.fromEntries(Object.entries(v).filter(([k,c])=>allowed.has(k)&&/^#[a-f0-9]{6}$/i.test(c)))}
     if(entity==='selection')prefs.selectedChildId=text(v.child,150);
     run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));

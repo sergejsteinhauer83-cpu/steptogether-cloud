@@ -59,6 +59,7 @@ const contentTypes={'.js':'text/javascript; charset=utf-8','.css':'text/css; cha
 class Failure extends Error{constructor(status,code,extra=null){super(code);this.status=status;this.extra=extra}}
 const fail=(status,code,extra=null)=>{throw new Failure(status,code,extra)};
 const str=(v,max=200)=>typeof v==='string'?v.trim().slice(0,max):'';
+const validPhone=v=>{const s=String(v||'').trim();return /^\+?[\d\s().-]{6,35}$/.test(s)&&s.replace(/\D/g,'').length>=6};
 const own=(a,b)=>a===b;
 async function hashPassword(password,salt){return (await scrypt(password,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024})).toString('hex')}
 const apkMetaCache=new Map();
@@ -182,6 +183,76 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  const push=createPushService(db,{sender:pushSender});
  const webauthn=createWebAuthnService(db,fail);
  const get=(sql,...p)=>db.prepare(sql).get(...p),all=(sql,...p)=>db.prepare(sql).all(...p),run=(sql,...p)=>db.prepare(sql).run(...p);
+ const normChildLoginName=v=>String(v||'').trim().replace(/\s+/g,' ').toLowerCase();
+ function resolveRootChildRow(m){
+  let cur=m;
+  for(let step=0;step<4&&cur;step++){
+   let d={};try{d=JSON.parse(cur.details||'{}')||{}}catch{}
+   const nextId=d.linkedFrom||d.sameChildOf||'';
+   if(!nextId||nextId===cur.id)break;
+   const nxt=get("SELECT * FROM memberships WHERE id=? AND role='parent'",nextId);
+   if(!nxt)break;
+   cur=nxt;
+  }
+  return cur;
+ }
+ function findChildAllGroupIds(rootChildId,fallbackGid=''){
+  const gids=new Set(fallbackGid?[fallbackGid]:[]);
+  for(const r of all("SELECT id,group_id,details FROM memberships WHERE role='parent'")){
+   let d={};try{d=JSON.parse(r.details||'{}')||{}}catch{}
+   const canon=d.linkedFrom||r.id;
+   const root=d.sameChildOf||canon;
+   if(r.id===rootChildId||canon===rootChildId||root===rootChildId){
+    if(r.group_id)gids.add(r.group_id);
+   }
+  }
+  return[...gids];
+ }
+ function childLoginNameVariants(u,rootRow){
+  const out=new Set();
+  const add=s=>{const n=normChildLoginName(s);if(n)out.add(n)};
+  add(u?.name);
+  if(rootRow){
+   add(rootRow.child);
+   let d={};try{d=JSON.parse(rootRow.details||'{}')||{}}catch{}
+   if(d.firstName||d.lastName){
+    add([d.firstName,d.lastName].filter(Boolean).join(' '));
+    add([d.lastName,d.firstName].filter(Boolean).join(' '));
+   }
+  }
+  return out;
+ }
+ async function ensureChildUserAndMemberships(rootRow,{password=''}={}){
+  const childEmail=`child-${rootRow.id}@invite.local`;
+  const displayName=String(rootRow.child||'').trim()||'Student';
+  let cu=get('SELECT id,name,email,base_role FROM users WHERE email=?',childEmail);
+  if(cu){
+   if(cu.name!==displayName)run('UPDATE users SET name=? WHERE id=?',displayName,cu.id);
+   if(password){
+    const salt=randomBytes(16).toString('hex'),hash=await hashPassword(password,salt);
+    run('UPDATE users SET salt=?,password_hash=? WHERE id=?',salt,hash,cu.id);
+   }
+   cu={...cu,name:displayName};
+  }else{
+   const uid=id();
+   const salt=password?randomBytes(16).toString('hex'):token();
+   const hash=await hashPassword(password||token(),salt);
+   run('INSERT INTO users(id,email,name,salt,password_hash,base_role,created_at) VALUES(?,?,?,?,?,?,?)',uid,childEmail,displayName,salt,hash,'member',Date.now());
+   cu={id:uid,name:displayName,email:childEmail,base_role:'member'};
+  }
+  if(password){
+   const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',cu.id)?.value;
+   const prefs=rawPrefs?JSON.parse(rawPrefs):{};
+   prefs.childPasswordSet=true;
+   run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',cu.id,JSON.stringify(prefs));
+  }
+  for(const gid of findChildAllGroupIds(rootRow.id,rootRow.group_id)){
+   if(!get("SELECT 1 FROM memberships WHERE user_id=? AND group_id=? AND role='student'",cu.id,gid)){
+    run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),cu.id,gid,'student','','{}');
+   }
+  }
+  return cu;
+ }
  const limits=new Map();
  function limited(req,key,max){const now=Date.now(),ip=(req.headers['x-forwarded-for']||'').split(',')[0].trim()||req.socket.remoteAddress||'',k=ip+':'+key;let b=limits.get(k);if(!b||b.until<now)b={until:now+600000,count:0};b.count++;limits.set(k,b);if(limits.size>10000)for(const [lk,v]of limits)if(v.until<now)limits.delete(lk);if(b.count>max)fail(429,'rate_limit')}
  function signOwnerToken(expMs){const payload=String(expMs),sig=createHmac('sha256',ownerSecret).update('owner:'+payload).digest('base64url');return`${payload}.${sig}`}
@@ -307,21 +378,29 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     const i=get('SELECT i.group_id,i.role,i.child_id,g.name,g.owner_id FROM invites i JOIN groups g ON i.group_id=g.id WHERE i.hash=? AND i.revoked=0',digest(rawTok));
     if(!i)fail(400,'invalid_invite');
     const isPartner=String(i.child_id||'').startsWith('partner:');
-    const linked=!isPartner&&i.child_id?get('SELECT child,details FROM memberships WHERE id=?',i.child_id):null;
-    let childFirstName='',childLastName='';
+    const linkedRaw=!isPartner&&i.child_id?get("SELECT * FROM memberships WHERE id=? AND role='parent'",i.child_id):null;
+    const linked=linkedRaw?resolveRootChildRow(linkedRaw):null;
+    let childFirstName='',childLastName='',hasChildPassword=false,childLoginName='';
     if(linked){
      try{const d=JSON.parse(linked.details||'{}');childFirstName=d.firstName||'';childLastName=d.lastName||''}catch{}
      if(!childFirstName&&linked.child){const parts=linked.child.trim().split(/\s+/);childFirstName=parts[0]||'';childLastName=parts.slice(1).join(' ')}
+     childLoginName=[childFirstName,childLastName].filter(Boolean).join(' ').trim()||linked.child||'';
+     const childUser=get('SELECT id FROM users WHERE email=?',`child-${linked.id}@invite.local`);
+     if(childUser){
+      try{hasChildPassword=Boolean(JSON.parse(get('SELECT value FROM preferences WHERE user_id=?',childUser.id)?.value||'{}').childPasswordSet)}catch{}
+     }
     }
     const viewer=identity(req);
     let authMeta={authenticated:false};
     if(viewer){
      const isOwnAdminGroup=viewer.id===i.owner_id;
-     let alreadyInGroup=isOwnAdminGroup;
+     let alreadyInGroup=linked?(viewer.email===`child-${linked.id}@invite.local`):isOwnAdminGroup;
      let existingRole=isOwnAdminGroup?'teacher':'';
      const existingChildren=[];
      const familyChildren=[];
-     if(isPartner){
+     if(linked){
+      if(alreadyInGroup)existingRole='student';
+     }else if(isPartner){
       const srcUid=String(i.child_id).slice(8);
       if(viewer.id===srcUid){
        alreadyInGroup=true;existingRole='parent';
@@ -371,14 +450,14 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       viewerEmail:viewer.email,
       viewerBaseRole:viewer.base_role,
       isOwnAdminGroup,
-      requiresMemberAccount:viewer.base_role==='coach'&&!isOwnAdminGroup,
+      requiresMemberAccount:linked?false:(viewer.base_role==='coach'&&!isOwnAdminGroup),
       alreadyInGroup,
       existingRole,
       existingChildren,
       familyChildren
      };
     }
-    return response(res,200,{groupId:i.group_id,role:i.role,name:i.name,linkedChild:Boolean(linked),partnerInvite:isPartner,childFirstName,childLastName,...authMeta});
+    return response(res,200,{groupId:i.group_id,role:i.role,name:i.name,linkedChild:Boolean(linked),partnerInvite:isPartner,childFirstName,childLastName,childLoginName,hasChildPassword,...authMeta});
    }
    if(route==='/api/webhooks/bank-incoming'&&req.method==='POST'){
     limited(req,'bank_webhook',60);
@@ -476,31 +555,62 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     return session(req,res,{id:uid,email,name});
    }
    if(route==='/api/login'&&req.method==='POST'){
-    limited(req,'auth',20);const b=await body(req),email=str(b.email,254).toLowerCase(),u=get('SELECT * FROM users WHERE email=?',email);const password=typeof b.password==='string'&&b.password.length<=128?b.password:'';
-    const candidate=await hashPassword(password,u?.salt||'missing-account-salt');if(!u||!timingSafeEqual(Buffer.from(candidate,'hex'),Buffer.from(u.password_hash,'hex')))fail(401,'wrong_login');return session(req,res,{id:u.id,email:u.email,name:u.name});
+    limited(req,'auth',20);const b=await body(req),rawIdent=str(b.email,254),password=typeof b.password==='string'&&b.password.length<=128?b.password:'';
+    if(rawIdent.includes('@')){
+     const email=rawIdent.toLowerCase(),u=get('SELECT * FROM users WHERE email=?',email);
+     const candidate=await hashPassword(password,u?.salt||'missing-account-salt');
+     if(!u||!timingSafeEqual(Buffer.from(candidate,'hex'),Buffer.from(u.password_hash,'hex')))fail(401,'wrong_login');
+     return session(req,res,{id:u.id,email:u.email,name:u.name});
+    }
+    const target=normChildLoginName(rawIdent);
+    if(!target||!password){await hashPassword(password,'missing-account-salt');fail(401,'wrong_login')}
+    const childUsers=all("SELECT * FROM users WHERE email LIKE 'child-%@invite.local'");
+    const cands=[];
+    for(const u of childUsers){
+     let p={};try{p=JSON.parse(get('SELECT value FROM preferences WHERE user_id=?',u.id)?.value||'{}')}catch{}
+     if(!p.childPasswordSet)continue;
+     const cm=String(u.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/);
+     const rootRow=cm?get("SELECT * FROM memberships WHERE id=? AND role='parent'",cm[1]):null;
+     if(childLoginNameVariants(u,rootRow).has(target)){cands.push(u);if(cands.length>=10)break}
+    }
+    if(!cands.length){await hashPassword(password,'missing-account-salt');fail(401,'wrong_login')}
+    const matched=[];
+    for(const u of cands){
+     const candidate=await hashPassword(password,u.salt||'missing-account-salt');
+     if(timingSafeEqual(Buffer.from(candidate,'hex'),Buffer.from(u.password_hash,'hex')))matched.push(u);
+    }
+    if(matched.length!==1)fail(401,'wrong_login');
+    const mu=matched[0];
+    return session(req,res,{id:mu.id,email:mu.email,name:mu.name});
    }
    if(route==='/api/join-link'&&req.method==='POST'){
     limited(req,'auth',20);const b=await body(req,700000),i=get('SELECT * FROM invites WHERE hash=? AND revoked=0',digest(str(b.token,100)));if(!i||i.role!==b.role)fail(400,'invalid_invite');
     const isPartnerInvite=i.role==='parent'&&String(i.child_id||'').startsWith('partner:');
-    const linkedChild=!isPartnerInvite&&i.child_id?get('SELECT id,child FROM memberships WHERE id=?',i.child_id):null;
+    const linkedChildRaw=!isPartnerInvite&&i.child_id?get("SELECT * FROM memberships WHERE id=? AND role='parent'",i.child_id):null;
+    const linkedChild=linkedChildRaw?resolveRootChildRow(linkedChildRaw):null;
     const firstName=str(b.firstName,100),lastName=str(b.lastName,100);
     if(!linkedChild&&(!firstName||!lastName))fail(400,'name_required');
+    const joinPhone=str(b.phone,40),joinPhone2=str(b.phone2,40);
+    if(joinPhone&&!validPhone(joinPhone))fail(400,'phone_required');
+    if(joinPhone2&&!validPhone(joinPhone2))fail(400,'phone_required');
+    const childPw=typeof b.password==='string'?b.password:'';
+    if(linkedChild&&b.password!==undefined&&b.password!==''&&(typeof b.password!=='string'||b.password.length<4||b.password.length>128))fail(400,'invalid_registration');
     const childFirst=str(b.childFirstName,100),childLast=str(b.childLastName,100);
     const name=linkedChild?.child||`${firstName} ${lastName}`,child=i.role==='parent'&&childFirst?[childFirst,childLast].filter(Boolean).join(' '):'';
-    const childDetails=i.role==='parent'&&childFirst?JSON.stringify({firstName:childFirst,lastName:childLast,birthDate:'',shareBirthday:false}):'{}';
+    const childDetails=i.role==='parent'&&childFirst?JSON.stringify({firstName:childFirst,lastName:childLast,birthDate:'',shareBirthday:false,shareBirthdayGroup:false}):'{}';
     let user=identity(req);
     const gOwnerForJoin=i.role==='assistant'?get('SELECT owner_id FROM groups WHERE id=?',i.group_id)?.owner_id:null;
-    if(linkedChild){
-     const childEmail=`child-${linkedChild.id}@invite.local`;
-     const existingChildUser=get('SELECT id,name,email,base_role FROM users WHERE email=?',childEmail);
-     if(existingChildUser){
-      if(existingChildUser.name!==name)run('UPDATE users SET name=? WHERE id=?',name,existingChildUser.id);
-      user={...existingChildUser,name};
-     }else{
-      const uid=id(),salt=token();const hash=await hashPassword(token(),salt);
-      run('INSERT INTO users(id,email,name,salt,password_hash,base_role,created_at) VALUES(?,?,?,?,?,?,?)',uid,childEmail,name,salt,hash,'member',Date.now());
-      user={id:uid,name,email:childEmail,base_role:'member'};
+    if(!linkedChild&&i.role==='parent'){
+     let existingPhone='';
+     const emailLower=str(b.email,254).toLowerCase();
+     const targetUid=emailLower?get('SELECT id FROM users WHERE email=?',emailLower)?.id:(user&&user.base_role!=='coach'?user.id:'');
+     if(targetUid){
+      try{existingPhone=JSON.parse(get('SELECT value FROM preferences WHERE user_id=?',targetUid)?.value||'{}')?.parentProfile?.phone||''}catch{}
      }
+     if(!validPhone(joinPhone||existingPhone))fail(400,'phone_required');
+    }
+    if(linkedChild){
+     user=await ensureChildUserAndMemberships(linkedChild,{password:childPw});
     }else if(!user||user.base_role==='coach'){
      const email=str(b.email,254).toLowerCase(),password=b.password;
      if(email||password!==undefined){
@@ -526,8 +636,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     }else if(gOwnerForJoin&&!isExistingAssistantOfOwner(db,gOwnerForJoin,user.id)){
      const q=getAdminQuotaStatus(db,gOwnerForJoin);if(q.coachesUsed>=q.maxCoaches)fail(403,'coach_limit_reached',{quota:q});
     }
-    const joinPhone=str(b.phone,40);
-    if(!linkedChild&&firstName&&lastName){const existingPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;const prefs=existingPrefs?JSON.parse(existingPrefs):{};if(i.role==='parent'){prefs.parentProfile={...(prefs.parentProfile||{}),firstName:prefs.parentProfile?.firstName||firstName,lastName:prefs.parentProfile?.lastName||lastName,phone:joinPhone||prefs.parentProfile?.phone||'',birthDate:prefs.parentProfile?.birthDate||'',shareBirthday:Boolean(prefs.parentProfile?.shareBirthday)}}else if(joinPhone){prefs.phone=joinPhone}run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs))}
+    if(!linkedChild&&firstName&&lastName){const existingPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;const prefs=existingPrefs?JSON.parse(existingPrefs):{};if(i.role==='parent'){prefs.parentProfile={...(prefs.parentProfile||{}),firstName:prefs.parentProfile?.firstName||firstName,lastName:prefs.parentProfile?.lastName||lastName,phone:joinPhone||prefs.parentProfile?.phone||'',phone2:joinPhone2||prefs.parentProfile?.phone2||'',birthDate:prefs.parentProfile?.birthDate||'',shareBirthday:Boolean(prefs.parentProfile?.shareBirthday)}}else if(joinPhone){prefs.phone=joinPhone}run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs))}
     if(isPartnerInvite){
      const sourceParentId=i.child_id.slice(8);
      const srcRows=all("SELECT * FROM memberships WHERE user_id=? AND role='parent'",sourceParentId);
@@ -1363,9 +1472,38 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     }
     if(route==='/api/child-invite'&&req.method==='POST'){
      const b=await body(req),childId=str(b.childId,150).replace(/^child-/,''),m=get('SELECT * FROM memberships WHERE id=? AND user_id=? AND role=?',childId,user.id,'parent');if(!m)fail(403,'forbidden');
-     if(b.rotate===true)run("UPDATE invites SET revoked=1 WHERE child_id=? AND role='student' AND revoked=0",m.id);
-     const old=b.rotate!==true?get("SELECT token FROM invites WHERE child_id=? AND role='student' AND revoked=0",m.id):null;
-     const raw=old?.token||token();if(!old)run('INSERT INTO invites(hash,group_id,role,revoked,token,child_id) VALUES(?,?,?,0,?,?)',digest(raw),m.group_id,'student',raw,m.id);return response(res,201,{url:origin+'/?invite='+raw,group:get('SELECT name FROM groups WHERE id=?',m.group_id).name,child:m.child});
+     const rootRow=resolveRootChildRow(m);
+     if(b.rotate===true){
+      run("UPDATE invites SET revoked=1 WHERE child_id=? AND role='student' AND revoked=0",rootRow.id);
+      if(m.id!==rootRow.id)run("UPDATE invites SET revoked=1 WHERE child_id=? AND role='student' AND revoked=0",m.id);
+     }
+     const old=b.rotate!==true?get("SELECT token FROM invites WHERE child_id=? AND role='student' AND revoked=0",rootRow.id):null;
+     const raw=old?.token||token();if(!old)run('INSERT INTO invites(hash,group_id,role,revoked,token,child_id) VALUES(?,?,?,0,?,?)',digest(raw),rootRow.group_id,'student',raw,rootRow.id);return response(res,201,{url:origin+'/?invite='+raw,group:get('SELECT name FROM groups WHERE id=?',rootRow.group_id).name,child:rootRow.child});
+    }
+    if(route==='/api/parent/child-password'&&req.method==='PUT'){
+     const b=await body(req),childId=str(b.childId,150).replace(/^child-/,''),pw=b.password;
+     if(typeof pw!=='string'||pw.length<4||pw.length>128)fail(400,'invalid_registration');
+     const m=get('SELECT * FROM memberships WHERE id=? AND user_id=? AND role=?',childId,user.id,'parent');if(!m)fail(403,'forbidden');
+     const rootRow=resolveRootChildRow(m);
+     const cu=await ensureChildUserAndMemberships(rootRow,{password:pw});
+     run('DELETE FROM sessions WHERE user_id=?',cu.id);
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance,ok:true});
+    }
+    if(route==='/api/account/child-password'&&req.method==='PUT'){
+     if(!/^child-([a-zA-Z0-9_-]+)@invite\.local$/.test(String(user.email||'')))fail(403,'forbidden');
+     const b=await body(req),pw=b.password;
+     if(typeof pw!=='string'||pw.length<4||pw.length>128)fail(400,'invalid_registration');
+     const salt=randomBytes(16).toString('hex'),hash=await hashPassword(pw,salt);
+     run('UPDATE users SET salt=?,password_hash=? WHERE id=?',salt,hash,user.id);
+     const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+     const prefs=rawPrefs?JSON.parse(rawPrefs):{};
+     prefs.childPasswordSet=true;
+     run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance,ok:true});
     }
     if(route==='/api/partner-invite'&&req.method==='POST'){
      const b=await body(req),rows=all("SELECT * FROM memberships WHERE user_id=? AND role='parent'",user.id);
@@ -1500,9 +1638,10 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const rawBirth=str(b?.birthDate,20);
      const birthDate=/^\d{4}-\d{2}-\d{2}$/.test(rawBirth)?rawBirth:'';
      const shareBirthday=Boolean(b?.shareBirthday);
+     const shareBirthdayGroup=Boolean(b?.shareBirthdayGroup);
      const color=str(b?.color,20);
      const newMid=id();
-     const detJson=JSON.stringify({firstName,lastName,birthDate,shareBirthday});
+     const detJson=JSON.stringify({firstName,lastName,birthDate,shareBirthday,shareBirthdayGroup});
      const partnerUids=new Set();
      for(const myRow of existingParentRows){
       let md={};try{md=JSON.parse(myRow.details||'{}')}catch{}
@@ -1518,7 +1657,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      try{
       run('INSERT INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',newMid,user.id,targetGid,'parent',fullChild,detJson);
       for(const pUid of partnerUids){
-       run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),pUid,targetGid,'parent',fullChild,JSON.stringify({firstName,lastName,birthDate,shareBirthday,linkedFrom:newMid}));
+       run('INSERT OR IGNORE INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),pUid,targetGid,'parent',fullChild,JSON.stringify({firstName,lastName,birthDate,shareBirthday,shareBirthdayGroup,linkedFrom:newMid}));
       }
       if(/^#[0-9a-f]{6}$/i.test(color)){
        const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;

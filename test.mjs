@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261213a'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261213b'),'cache-busting version query present');
  const appJs=await (await fetch(base+'/app/app.js')).text();
  assert.ok(!appJs.includes('${groupMessagesSection('),'inline messages section removed from inside Groups view');
  assert.ok(appJs.includes('accountUserName')&&!appJs.includes("${esc(t('hello'))}, ${esc(name)} ☀"),'clean header name and home greeting removed');
@@ -671,6 +671,75 @@ try{
    }
   }
  }
+
+ // Проверка 4 доработок: 1) Редактировать/Отменить только внутри деталей события, 2) Обязательный 1-й + опц. 2-й телефон родителя, 3) Пароль ребёнка без email + сброс родителем, 4) Раздельные переключатели ДР (Админ/Коуч vs Дети/Родители группы):
+ assert.ok(appSrc.includes("showCancelBtn=['teacher','assistant'].includes(role)&&canEditEvent(e)&&Boolean(renderingEventDetails)"),'edit/cancel buttons restricted strictly inside opened event details');
+ assert.ok(bridgeSrc.includes('renderEventDetails()')&&bridgeSrc.includes('window.toggleEventCancelled'),'toggleEventCancelled updates open event details modal');
+ assert.ok(appSrc.includes('toggleSwitchRowMarkup')&&appSrc.includes('renderGroupBirthdaysCard')&&appSrc.includes('child-quick-actions'),'toggle switches, group birthday strip, and quick child link/password buttons present');
+ assert.ok(bridgeSrc.includes('openChildPasswordDialog')&&bridgeSrc.includes('openChildSelfPasswordDialog'),'parent & child password dialogs present in bridge.js');
+
+ const pPhoneFail=await request('join-link',{body:{token:tok(parentURL),role:'parent',firstName:'Ольга',lastName:'Новак',childFirstName:'Никита',childLastName:'Новак',email:'olga@example.test',password}});
+ assert.equal(pPhoneFail.status,400,'parent registration without phone rejected');
+ assert.equal(pPhoneFail.json.error,'phone_required');
+ const pPhoneOk=await request('join-link',{body:{token:tok(parentURL),role:'parent',firstName:'Ольга',lastName:'Новак',childFirstName:'Никита',childLastName:'Новак',phone:'+49 170 1112233',phone2:'+49 170 4445566',email:'olga@example.test',password}});
+ assert.equal(pPhoneOk.status,200,'parent registration with required phone & optional 2nd phone succeeded');
+
+ const olgaState1=(await request('state',{cookie:pPhoneOk.cookie})).json;
+ assert.equal(olgaState1.data.parentProfile.phone,'+49 170 1112233');
+ assert.equal(olgaState1.data.parentProfile.phone2,'+49 170 4445566');
+ assert.equal((await request('state',{cookie:pPhoneOk.cookie,method:'PUT',body:{version:olgaState1.version,ops:[{entity:'profile',value:{firstName:'Ольга',lastName:'Новак',phone:'',phone2:'+49 170 4445566'}}]}})).status,400,'clearing primary phone on parent profile rejected');
+
+ const ownerWithPhones=(await request('state',{cookie:login.cookie})).json.data.parentChildren.find(c=>c.firstName==='Никита'&&c.lastName==='Новак');
+ assert.ok(ownerWithPhones,'admin sees newly joined child');
+ assert.equal(ownerWithPhones.parentPhone,'+49 170 1112233','admin sees primary parent phone');
+ assert.equal(ownerWithPhones.parentPhone2,'+49 170 4445566','admin sees optional second parent phone');
+
+ const nikitaId=olgaState1.data.parentChildren[0].id;
+ const nikitaInv=(await request('child-invite',{cookie:pPhoneOk.cookie,body:{childId:nikitaId}})).json;
+ const nikitaTok=tok(nikitaInv.url);
+ const invInfoPre=(await request('invite-info?token='+encodeURIComponent(nikitaTok))).json;
+ assert.equal(invInfoPre.linkedChild,true);
+ assert.equal(invInfoPre.childLoginName,'Никита Новак');
+ assert.equal(invInfoPre.hasChildPassword,false);
+
+ const nikitaJoinPw=await request('join-link',{body:{token:nikitaTok,role:'student',password:'KidPass123'}});
+ assert.equal(nikitaJoinPw.status,200,'child enters immediately and saves password without email');
+ const invInfoPostPw=(await request('invite-info?token='+encodeURIComponent(nikitaTok))).json;
+ assert.equal(invInfoPostPw.hasChildPassword,true,'invite-info reflects password now set');
+
+ assert.equal((await request('login',{body:{email:'Никита Новак',password:'WrongKidPw'}})).status,401,'wrong child password rejected');
+ const childNameLogin1=await request('login',{body:{email:'Никита Новак',password:'KidPass123'}});
+ assert.equal(childNameLogin1.status,200,'child logs in by full name without email');
+ const childNameLogin2=await request('login',{body:{email:' новак   никита ',password:'KidPass123'}});
+ assert.equal(childNameLogin2.status,200,'child logs in with reversed/whitespace-tolerant name');
+
+ assert.equal((await request('account/child-password',{cookie:pPhoneOk.cookie,method:'PUT',body:{password:'Hack456'}})).status,403,'parent cannot call child-self endpoint directly');
+ const selfUpd=await request('account/child-password',{cookie:childNameLogin1.cookie,method:'PUT',body:{password:'KidSelf456'}});
+ assert.equal(selfUpd.status,200,'child updated own password from Settings');
+ assert.equal((await request('login',{body:{email:'Никита Новак',password:'KidSelf456'}})).status,200,'child logs in with self-updated password');
+
+ assert.equal((await request('parent/child-password',{cookie:parent,method:'PUT',body:{childId:nikitaId,password:'Foreign999'}})).status,403,'another parent cannot reset foreign child password');
+ const parentReset=await request('parent/child-password',{cookie:pPhoneOk.cookie,method:'PUT',body:{childId:nikitaId,password:'ParentReset789'}});
+ assert.equal(parentReset.status,200,'child parent reset forgotten child password');
+ assert.equal((await request('state',{cookie:childNameLogin1.cookie})).status,401,'previous child session revoked after parent password reset');
+ const childAfterReset=await request('login',{body:{email:'Никита Новак',password:'ParentReset789'}});
+ assert.equal(childAfterReset.status,200,'child signs in with parent-reset password');
+
+ // Раздельная видимость ДР: Маша видна и Админу и группе; Никита только Админу/Коучу (не группе); взрослый участник вообще не видит ДР детей группы:
+ const stMasha=(await request('state',{cookie:parent})).json;
+ await request('state',{cookie:parent,method:'PUT',body:{version:stMasha.version,ops:[{entity:'child',value:{id:childId,firstName:'Маша',lastName:'Тест',birthDate:'2018-01-02',shareBirthday:true,shareBirthdayGroup:true}}]}});
+ const stOlgaForBday=(await request('state',{cookie:pPhoneOk.cookie})).json;
+ await request('state',{cookie:pPhoneOk.cookie,method:'PUT',body:{version:stOlgaForBday.version,ops:[{entity:'child',value:{id:nikitaId,firstName:'Никита',lastName:'Новак',birthDate:'2017-07-19',shareBirthday:true,shareBirthdayGroup:false}}]}});
+
+ const grpBdaysForParent=(await request('state',{cookie:pPhoneOk.cookie})).json.data.groupBirthdays[group]||[];
+ assert.ok(grpBdaysForParent.some(b=>b.name==='Маша Тест'&&b.birthDate==='2018-01-02'),'parent sees shared group member birthday');
+ assert.ok(!grpBdaysForParent.some(b=>b.name==='Никита Новак'),'child with shareBirthdayGroup=false stays hidden from group kids & parents');
+ const grpBdaysForChild=(await request('state',{cookie:childAfterReset.cookie})).json.data.groupBirthdays[group]||[];
+ assert.ok(grpBdaysForChild.some(b=>b.name==='Маша Тест'),'linked child account sees group kids birthdays');
+ assert.deepEqual((await request('state',{cookie:pupil})).json.data.groupBirthdays,{},'standalone adult participant does NOT see group kids birthdays');
+ assert.deepEqual((await request('state',{cookie:login.cookie})).json.data.groupBirthdays,{},'admin uses staff childDetails.shareBirthday instead of groupBirthdays');
+ const nikitaStaffRow=(await request('state',{cookie:login.cookie})).json.data.parentChildren.find(c=>c.id===nikitaId);
+ assert.equal(nikitaStaffRow.birthDate,'2017-07-19','admin still sees child birthday when shareBirthday=true even if shareBirthdayGroup=false');
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
