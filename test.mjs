@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261214c'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261214d'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -991,7 +991,7 @@ try{
   const trBatchRes=await request('translate',{cookie:pPhoneOk.cookie,body:{targetLang:'de',texts:['Завтра тренировка','Тренировка отменена']}});
   assert.equal(trBatchRes.status,200);
   assert.deepEqual(trBatchRes.json.translations,['Morgen Training','Training abgesagt'],'POST /api/translate translates single messages on demand across languages');
-  assert.ok(appSrc.includes('toggleChatAutoTranslate')&&appSrc.includes('toggleChatOutTranslate')&&appSrc.includes('setChatOutTranslateLang')&&appSrc.includes('toggleSingleMsgTranslate'),'gear incoming/outgoing switches + target language selector + 1-tap bubble translate active in app.js');
+  assert.ok(appSrc.includes('toggleChatAutoTranslate')&&appSrc.includes('toggleChatOutTranslate')&&appSrc.includes('setChatOutTranslateLang')&&!appSrc.includes('msg-bubble-tr-row'),'gear incoming/outgoing switches + target language selector active in app.js, with clean message bubbles without per-message Translate button');
  }
  // 3) Ближайшие события на Главной — с воскресенья по следующее воскресенье включительно, и 4) Жёлтые неоплаченные платежи в Календаре + выразительная сумма:
  {
