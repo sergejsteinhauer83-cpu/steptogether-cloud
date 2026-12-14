@@ -8,7 +8,7 @@ import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,normalizeNoticeAudiences,resolveNoticeTargetUserIds,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword} from './workspace-state.mjs';
 import {initPush,createPushService,pushText} from './web-push.mjs';
-import {initTranslationCache,normalizeAppLang,translateText,translateBatch,buildStateTranslationsMap,localizeStateDataForLang} from './translate.mjs';
+import {initTranslationCache,normalizeAppLang,CHAT_TRANSLATION_ENABLED,translateText,translateBatch,buildStateTranslationsMap,localizeStateDataForLang} from './translate.mjs';
 import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {sendConfiguredMail} from './registration-mail.mjs';
@@ -197,7 +197,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
   }catch{return ''}
  }
  function getUserAutoTranslate(uid){
-  if(!uid)return false;
+  if(!CHAT_TRANSLATION_ENABLED||!uid)return false;
   try{
    const raw=get('SELECT value FROM preferences WHERE user_id=?',uid)?.value;
    return Boolean(raw&&JSON.parse(raw)?.autoTranslate);
@@ -214,15 +214,16 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     prefs.appLang=clean;
     dirty=true;
    }
-   if(typeof autoTranslateOpt==='boolean'&&Boolean(prefs.autoTranslate)!==autoTranslateOpt){
-    prefs.autoTranslate=autoTranslateOpt;
+   const nextAutoOpt=CHAT_TRANSLATION_ENABLED?autoTranslateOpt:(prefs.autoTranslate?false:undefined);
+   if(typeof nextAutoOpt==='boolean'&&Boolean(prefs.autoTranslate)!==nextAutoOpt){
+    prefs.autoTranslate=nextAutoOpt;
     dirty=true;
    }
    if(dirty){
     run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',uid,JSON.stringify(prefs));
    }
    if(clean)push.updateUserLang(uid,clean);
-   const effAuto=Boolean(prefs.autoTranslate);
+   const effAuto=CHAT_TRANSLATION_ENABLED&&Boolean(prefs.autoTranslate);
    for(const c of sseClients){
     if(c.userId===uid){
      if(clean)c.lang=clean;
@@ -908,7 +909,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      let msgText=str(b?.text,4000);
      if(!gid||!msgText)fail(400,'invalid');
      const rawSenderLang=normalizeAppLang(b?.lang||req.headers['x-app-lang'],'')||getUserAppLang(user.id);
-     const outTargetLang=normalizeAppLang(b?.translateTo,'');
+     const outTargetLang=CHAT_TRANSLATION_ENABLED?normalizeAppLang(b?.translateTo,''):'';
      if(outTargetLang&&outTargetLang!==rawSenderLang){
       const trOut=await translateText(db,msgText,outTargetLang,{sourceLang:rawSenderLang});
       if(trOut)msgText=str(trOut,4000)||msgText;

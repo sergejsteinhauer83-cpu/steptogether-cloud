@@ -16,6 +16,9 @@ export function normalizeAppLang(raw, fallback = '') {
   return SUPPORTED_APP_LANGS.has(code) ? code : fallback;
 }
 
+// Единый выключатель функции автоперевода сообщений (код оставлен в запасе, отображение и перевод отключены):
+export const CHAT_TRANSLATION_ENABLED = false;
+
 const PHRASE_TABLE = {
   training: {
     en: 'Training', ru: 'Тренировка', de: 'Training', fr: 'Entraînement', es: 'Entrenamiento',
@@ -192,6 +195,7 @@ function needsTranslation(text) {
 }
 
 export async function translateText(db, rawText, targetLang, { sourceLang = '', allowNetwork = true } = {}) {
+  if (!CHAT_TRANSLATION_ENABLED) return typeof rawText === 'string' ? rawText : '';
   const tl = normalizeAppLang(targetLang);
   if (!tl || typeof rawText !== 'string') return rawText;
   const trimmed = rawText.trim();
@@ -261,6 +265,7 @@ export async function translateText(db, rawText, targetLang, { sourceLang = '', 
 }
 
 export async function translateBatch(db, items, targetLang, opts = {}) {
+  if (!CHAT_TRANSLATION_ENABLED) return Array.isArray(items) ? items.map((x) => (typeof x === 'string' ? x : x?.text || '')) : [];
   const tl = normalizeAppLang(targetLang);
   if (!tl || !Array.isArray(items) || !items.length) return items.map((x) => (typeof x === 'string' ? x : x?.text || ''));
   const unique = new Map();
@@ -288,6 +293,7 @@ export async function translateBatch(db, items, targetLang, opts = {}) {
 }
 
 export async function buildStateTranslationsMap(db, data, targetLang, viewerUserId = '', opts = {}) {
+  if (!CHAT_TRANSLATION_ENABLED) return {};
   const tl = normalizeAppLang(targetLang);
   const out = {};
   if (!tl || !data || typeof data !== 'object') return out;
@@ -339,6 +345,7 @@ export async function buildStateTranslationsMap(db, data, targetLang, viewerUser
 }
 
 export async function localizeStateDataForLang(db, data, targetLang, viewerUserId = '', opts = {}) {
+  if (!CHAT_TRANSLATION_ENABLED) return data;
   const tl = normalizeAppLang(targetLang);
   if (!tl || !data || typeof data !== 'object') return data;
 

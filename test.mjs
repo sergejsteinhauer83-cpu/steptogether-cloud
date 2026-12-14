@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261214d'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261214e'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -961,37 +961,37 @@ try{
   assert.ok(appSrc.includes("if(!isFullChat&&page!=='messages')html+=parentChildPanel();"),'parentChildPanel omitted on page===messages');
   assert.ok(appSrc.includes('for(const gid of childGroupIds(c))add(gid,groupNameById(gid));'),'accessibleMessageGroups omits child subtitle chips for parents');
  }
- // 2) Язык уведомлений и автоперевод сообщений по выбранному языку приложения (на всех 31 языках):
+ // 2) Язык системных уведомлений на всех 31 языках активен, а автоперевод сообщений скрыт и отключён во всей системе (код сохранён в запасе под CHAT_TRANSLATION_ENABLED=false):
  {
   const {pushText:ptTest}=await import('./web-push.mjs');
+  const {CHAT_TRANSLATION_ENABLED:srvTrFlag}=await import('./translate.mjs');
+  assert.equal(srvTrFlag,false,'CHAT_TRANSLATION_ENABLED master switch is false on server');
   for(const code of ['en','ru','de','fr','es','it','pl','uk','cs','sk','pt','nl','da','sv','nb','fi','et','lv','lt','ro','bg','hu','el','hr','sl','sr','bs','sq','mk','tr','is']){
    assert.ok(ptTest(code,'newEvent')&&ptTest(code,'newMessage')&&ptTest(code,'newPayment'),`pushText covers ${code}`);
   }
   assert.equal(ptTest('de','newEvent'),'Neuer Termin');
   assert.equal(ptTest('tr','newEvent'),'Yeni antrenman');
-  assert.equal((await request('lang',{cookie:pPhoneOk.cookie,body:{lang:'de'}})).status,200,'parent set app language to de (autoTranslate defaults to false)');
+  assert.equal((await request('lang',{cookie:pPhoneOk.cookie,body:{lang:'de'}})).status,200,'parent set app language to de');
   assert.equal((await request('messages',{cookie:login.cookie,body:{id:'msg-tr-train-1',groupId:group,chatId:holdChatId,text:'Завтра тренировка в 17:00',lang:'ru'}})).status,201);
   const deStateDefaultOff=(await request('state',{cookie:pPhoneOk.cookie})).json;
   assert.equal(deStateDefaultOff.appLang,'de','state returns persisted appLang=de');
-  assert.equal(deStateDefaultOff.autoTranslate,false,'autoTranslate is OFF by default so messages arrive in original language');
-  assert.deepEqual(deStateDefaultOff.translations,{},'no forced auto-translation when switch is OFF');
-  // Включаем переключатель автоперевода входящих сообщений на язык приложения (autoTranslate: true):
-  assert.equal((await request('lang',{cookie:pPhoneOk.cookie,body:{lang:'de',autoTranslate:true}})).status,200,'parent enabled autoTranslate switch');
-  const deStateOn=(await request('state',{cookie:pPhoneOk.cookie})).json;
-  assert.equal(deStateOn.autoTranslate,true,'autoTranslate is ON after enabling switch');
-  assert.equal(deStateOn.translations?.['Завтра тренировка в 17:00'],'Morgen Training um 17:00','Russian message translated into German app language when autoTranslate is ON');
+  assert.equal(deStateDefaultOff.autoTranslate,false,'autoTranslate is OFF');
+  assert.deepEqual(deStateDefaultOff.translations,{},'no forced auto-translation');
+  // Даже если клиент присылает autoTranslate: true или translateTo: 'de', пока флаг выключен — сообщения остаются строго в оригинале:
+  assert.equal((await request('lang',{cookie:pPhoneOk.cookie,body:{lang:'de',autoTranslate:true}})).status,200,'lang request accepted while autoTranslate disabled');
+  const deStateStillOff=(await request('state',{cookie:pPhoneOk.cookie})).json;
+  assert.equal(deStateStillOff.autoTranslate,false,'autoTranslate remains false while CHAT_TRANSLATION_ENABLED=false');
+  assert.deepEqual(deStateStillOff.translations,{},'translations map remains empty while CHAT_TRANSLATION_ENABLED=false');
   const syncJobRes=await fetch(base+'/api/state',{headers:{cookie:pPhoneOk.cookie,'User-Agent':'OurStageNative/36 SyncJob','X-App-Lang':'de'}});
   const syncJobJson=await syncJobRes.json();
-  assert.equal(syncJobJson.data.messages.find(m=>m.id==='msg-tr-train-1')?.text,'Morgen Training um 17:00','Android SyncJob receives translated German message text when autoTranslate is ON');
-  // Выключаем обратно и проверяем автоперевод ИСХОДЯЩЕГО сообщения на выбранный язык собеседника (translateTo: 'de'):
-  assert.equal((await request('lang',{cookie:pPhoneOk.cookie,body:{lang:'de',autoTranslate:false}})).status,200);
+  assert.equal(syncJobJson.data.messages.find(m=>m.id==='msg-tr-train-1')?.text,'Завтра тренировка в 17:00','Android SyncJob receives original message text without translation');
   const outTrSend=await request('messages',{cookie:login.cookie,body:{id:'msg-out-tr-1',groupId:group,chatId:holdChatId,text:'Завтра тренировка',lang:'ru',translateTo:'de'}});
-  assert.equal(outTrSend.status,201,'outgoing message with translateTo=de sent');
-  assert.equal(outTrSend.json.data.messages.find(m=>m.id==='msg-out-tr-1')?.text,'Morgen Training','outgoing message automatically translated into recipient language (de) on send');
+  assert.equal(outTrSend.status,201,'outgoing message sent');
+  assert.equal(outTrSend.json.data.messages.find(m=>m.id==='msg-out-tr-1')?.text,'Завтра тренировка','outgoing message stays in original language while CHAT_TRANSLATION_ENABLED=false');
   const trBatchRes=await request('translate',{cookie:pPhoneOk.cookie,body:{targetLang:'de',texts:['Завтра тренировка','Тренировка отменена']}});
   assert.equal(trBatchRes.status,200);
-  assert.deepEqual(trBatchRes.json.translations,['Morgen Training','Training abgesagt'],'POST /api/translate translates single messages on demand across languages');
-  assert.ok(appSrc.includes('toggleChatAutoTranslate')&&appSrc.includes('toggleChatOutTranslate')&&appSrc.includes('setChatOutTranslateLang')&&!appSrc.includes('msg-bubble-tr-row'),'gear incoming/outgoing switches + target language selector active in app.js, with clean message bubbles without per-message Translate button');
+  assert.deepEqual(trBatchRes.json.translations,['Завтра тренировка','Тренировка отменена'],'POST /api/translate returns original texts while disabled');
+  assert.ok(appSrc.includes('const CHAT_TRANSLATION_ENABLED=false;')&&appSrc.includes('toggleChatAutoTranslate')&&appSrc.includes('toggleChatOutTranslate')&&!appSrc.includes('msg-bubble-tr-row'),'translation code preserved in reserve behind CHAT_TRANSLATION_ENABLED=false and hidden from UI for all roles');
  }
  // 3) Ближайшие события на Главной — с воскресенья по следующее воскресенье включительно, и 4) Жёлтые неоплаченные платежи в Календаре + выразительная сумма:
  {

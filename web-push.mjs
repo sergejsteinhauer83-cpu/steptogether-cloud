@@ -8,7 +8,7 @@ import {
   sign
 } from 'node:crypto';
 import { isIP } from 'node:net';
-import { normalizeAppLang, translateText } from './translate.mjs';
+import { normalizeAppLang, CHAT_TRANSLATION_ENABLED, translateText } from './translate.mjs';
 
 const DEFAULT_SUBJECT = 'mailto:admin@steptogether.app';
 const DEDUP_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
@@ -495,7 +495,7 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
       const raw = db.prepare('SELECT value FROM preferences WHERE user_id=?').get(userId)?.value;
       const parsed = safeJson(raw, {});
       const appLang = normalizeAppLang(parsed?.appLang, '');
-      const autoTranslate = Boolean(parsed?.autoTranslate);
+      const autoTranslate = CHAT_TRANSLATION_ENABLED && Boolean(parsed?.autoTranslate);
       return { lang: appLang || normalizeAppLang(fallbackLang, 'en'), autoTranslate };
     } catch {}
     return { lang: normalizeAppLang(fallbackLang, 'en'), autoTranslate: false };
