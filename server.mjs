@@ -6,7 +6,7 @@ import {createReadStream,existsSync,mkdirSync,readFileSync,statSync,unlinkSync,w
 import {gzipSync,inflateRawSync} from 'node:zlib';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,normalizeNoticeAudiences,resolveNoticeTargetUserIds,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword} from './workspace-state.mjs';
+import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,normalizeNoticeAudiences,resolveNoticeTargetUserIds,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword,encryptStoredBlob,decryptStoredBlob,encryptStoredText,decryptStoredText} from './workspace-state.mjs';
 import {initPush,createPushService,pushText} from './web-push.mjs';
 import {initTranslationCache,normalizeAppLang,CHAT_TRANSLATION_ENABLED,translateText,translateBatch,buildStateTranslationsMap,localizeStateDataForLang} from './translate.mjs';
 import {loadIdentity} from './identity.mjs';
@@ -17,7 +17,7 @@ import {adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitia
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
 const digest=v=>createHash('sha256').update(v).digest('hex'),id=()=>randomUUID(),token=()=>randomBytes(32).toString('base64url');
 const rights=['createEvents','editOwn','editAll','inviteParents','inviteStudents','managePayments','manageAttendance','viewParentPhones','deleteGroups'];
-const MAX_MEDIA_BYTES=25*1024*1024;
+const MAX_MEDIA_BYTES=60*1024*1024;
 const MEDIA_MIME_EXT={'audio/mpeg':'.mp3','audio/mp3':'.mp3','audio/mp4':'.m4a','audio/x-m4a':'.m4a','audio/aac':'.aac','audio/ogg':'.ogg','audio/opus':'.ogg','audio/wav':'.wav','audio/x-wav':'.wav','audio/wave':'.wav','audio/webm':'.webm','audio/x-webm':'.webm','audio/flac':'.flac','audio/x-flac':'.flac','video/mp4':'.mp4','video/webm':'.webm','video/quicktime':'.mov','image/jpeg':'.jpg','image/jpg':'.jpg','image/png':'.png','image/webp':'.webp','image/gif':'.gif','application/pdf':'.pdf'};
 const MEDIA_EXT_MIME={'.mp3':'audio/mpeg','.m4a':'audio/mp4','.aac':'audio/aac','.ogg':'audio/ogg','.wav':'audio/wav','.flac':'audio/flac','.mp4':'video/mp4','.mov':'video/quicktime','.webm':'video/webm','.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp','.gif':'image/gif','.pdf':'application/pdf'};
 function resolveGroupMediaType(rawMime,filename,prefKind){
@@ -463,7 +463,13 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
   try{
    const proto=req.headers['x-forwarded-proto']==='https'?'https':'http',localOrigin=proto+'://'+req.headers.host,origin=publicOrigin||localOrigin,url=new URL(req.url,origin),route=url.pathname;
    if(req.headers.host&&!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host)&&req.headers.host!==(publicOrigin?new URL(publicOrigin).host:'')&&host==='127.0.0.1')fail(403,'host_not_allowed');
-   res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');res.setHeader('X-Content-Type-Options','nosniff');
+   res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Robots-Tag','noindex, nofollow, noarchive, nosnippet');res.setHeader('Permissions-Policy','geolocation=()');if(isSecureReq(req))res.setHeader('Strict-Transport-Security','max-age=31536000; includeSubDomains');
+   if(route==='/robots.txt'&&(req.method==='GET'||req.method==='HEAD')){
+    const rb='User-agent: *\nDisallow: /\n';
+    res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'public, max-age=86400','Content-Length':Buffer.byteLength(rb)});
+    res.end(req.method==='HEAD'?undefined:rb);
+    return;
+   }
    if(route==='/api/health'&&req.method==='GET'){
     if(cloudSync.enabled&&url.searchParams.get('ping')==='supabase'){
      const lastHb=Number(get("SELECT value FROM platform_settings WHERE key='last_heartbeat'")?.value||0);
@@ -601,7 +607,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    if(!['GET','HEAD'].includes(req.method)){
     if(req.headers.origin&&req.headers.origin!==origin&&req.headers.origin!==localOrigin)fail(403,'origin_not_allowed');
     if(req.headers['x-our-stage']!=='1')fail(403,'request_not_allowed');
-    limited(req,'api',180);
+    limited(req,'api',450);
    }
    if(route==='/api/install-event'&&req.method==='POST'){limited(req,'install',15);recordDownload(db,'pwa',req.headers['user-agent']||'');return response(res,200,{ok:true})}
    if(route.startsWith('/api/owner/')){
@@ -943,7 +949,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      db.exec('BEGIN IMMEDIATE');
      try{
       if(!existing){
-       const val={title:'',text:msgText,author:user.name,from:user.name,createdAt:nowIso,date:nowIso};
+       const val={title:'',text:encryptStoredText(db,msgText),author:user.name,from:user.name,createdAt:nowIso,date:nowIso};
        if(effMsgLang)val.lang=effMsgLang;
        if(chatId)val.chatId=chatId;
        run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',msgId,gid,user.id,JSON.stringify(val));
@@ -1002,8 +1008,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       if(!photoAccess(user,photoKey,false))fail(403,'forbidden');
       const row=get('SELECT mime,data,updated_at FROM user_photos WHERE photo_key=?',photoKey);
       if(!row)fail(404,'not_found');
-      const buf=Buffer.from(row.data);
-      res.writeHead(200,{'Content-Type':row.mime,'Content-Length':buf.length,'Cache-Control':'private, max-age=3600','X-Content-Type-Options':'nosniff'});
+      const buf=decryptStoredBlob(db,Buffer.from(row.data));
+      res.writeHead(200,{'Content-Type':row.mime,'Content-Length':buf.length,'Cache-Control':'private, max-age=86400','X-Content-Type-Options':'nosniff'});
       res.end(req.method==='HEAD'?undefined:buf);
       return;
      }
@@ -1012,10 +1018,11 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       const b=await body(req,700000);
       const match=typeof b.dataUrl==='string'?b.dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/):null;
       if(!match)fail(400,'invalid');
-      const buf=Buffer.from(match[2],'base64');
-      if(!buf.length||buf.length>450000)fail(413,'too_large');
+      const plainBuf=Buffer.from(match[2],'base64');
+      if(!plainBuf.length||plainBuf.length>450000)fail(413,'too_large');
+      const encPhotoBuf=encryptStoredBlob(db,plainBuf);
       const now=Date.now();
-      run('INSERT INTO user_photos(photo_key,mime,data,updated_at) VALUES(?,?,?,?) ON CONFLICT(photo_key) DO UPDATE SET mime=excluded.mime,data=excluded.data,updated_at=excluded.updated_at',photoKey,match[1],buf,now);
+      run('INSERT INTO user_photos(photo_key,mime,data,updated_at) VALUES(?,?,?,?) ON CONFLICT(photo_key) DO UPDATE SET mime=excluded.mime,data=excluded.data,updated_at=excluded.updated_at',photoKey,match[1],encPhotoBuf,now);
       const state=getWorkspaceState(db,user);
       const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
       return response(res,200,{...state,appearance,photoUrl:`/api/photo/${encodeURIComponent(photoKey)}?v=${now}`});
@@ -2038,11 +2045,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const isStaff=(a.role==='coach'||a.role==='assistant');
      const isCreator=oldVal.createdBy===user.id||(!oldVal.createdBy&&a.role==='coach');
      const inRoom=isUserInChatRoom(db,gid,a.g?.owner_id,oldVal,user);
-     if(req.method==='DELETE'){
-      if(!isStaff&&!isCreator)fail(403,'forbidden');
-     }else{
-      if(!isStaff&&!isCreator&&!inRoom)fail(403,'forbidden');
-     }
+     if(!inRoom&&!isCreator)fail(403,'forbidden');
+     if(req.method==='DELETE'&&!isStaff&&!isCreator)fail(403,'forbidden');
      const oldUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,oldVal.memberSpecs,oldVal);
      const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
      if(req.method==='PUT'){
@@ -2071,15 +2075,42 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
       return response(res,200,{...state,appearance,chatId});
      }
+     const purgeOrphanedMediaInTx=(targetGid,mediaIds)=>{
+      const ids=[...new Set((mediaIds||[]).filter(Boolean))];
+      if(!ids.length)return[];
+      const stillReferenced=new Set();
+      for(const rem of all("SELECT value FROM annotations WHERE group_id=? AND kind='message'",targetGid)){
+       let rmv={};try{rmv=JSON.parse(rem.value||'{}')||{}}catch{}
+       if(rmv.mediaId)stillReferenced.add(rmv.mediaId);
+      }
+      const outStorage=[];
+      for(const mediaId of ids){
+       if(stillReferenced.has(mediaId))continue;
+       const gm=get('SELECT id,storage_name FROM group_media WHERE id=? AND group_id=?',mediaId,targetGid);
+       if(gm){
+        run('DELETE FROM group_media WHERE id=?',gm.id);
+        if(gm.storage_name)outStorage.push(gm.storage_name);
+       }
+      }
+      return outStorage;
+     };
+     let deletedMediaFiles=[];
      db.exec('BEGIN IMMEDIATE');
      try{
       run('DELETE FROM annotations WHERE id=?',chatId);
+      const candMedia=[];
       for(const mRow of all("SELECT id,value FROM annotations WHERE group_id=? AND kind='message'",gid)){
        let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{}
-       if(mv.chatId===chatId)run('DELETE FROM annotations WHERE id=?',mRow.id);
+       if(mv.chatId===chatId){
+        run('DELETE FROM annotations WHERE id=?',mRow.id);
+        if(mv.mediaId)candMedia.push(mv.mediaId);
+       }
       }
+      deletedMediaFiles=purgeOrphanedMediaInTx(gid,candMedia);
       db.exec('COMMIT');
      }catch(err){db.exec('ROLLBACK');throw err}
+     for(const sn of deletedMediaFiles){try{unlinkSync(path.join(mediaDir,path.basename(sn)))}catch{}}
+     if(deletedMediaFiles.length)void cloudSync.deleteMedia(deletedMediaFiles);
      broadcastToUsers(oldUids,{kind:'chatroom-delete',groupId:gid,chatId,actorId:user.id,ts:nowMs});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
@@ -2096,11 +2127,12 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const nid='notice-'+id();
      const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
      const senderLang=normalizeAppLang(b?.lang||req.headers['x-app-lang'],'')||getUserAppLang(user.id);
-     const val={title,text:noticeText,audiences,author:user.name,from:user.name,createdAt:nowIso,date:nowIso};
-     if(senderLang)val.lang=senderLang;
-     run('INSERT INTO annotations VALUES(?,?,?,?,?)','notice',nid,gid,user.id,JSON.stringify(val));
+     const storedVal={title:title?encryptStoredText(db,title):'',text:noticeText?encryptStoredText(db,noticeText):'',audiences,author:user.name,from:user.name,createdAt:nowIso,date:nowIso};
+     if(senderLang)storedVal.lang=senderLang;
+     run('INSERT INTO annotations VALUES(?,?,?,?,?)','notice',nid,gid,user.id,JSON.stringify(storedVal));
+     const liveVal={title,text:noticeText,audiences,author:user.name,from:user.name,createdAt:nowIso,date:nowIso,...(senderLang?{lang:senderLang}:{})};
      const targetUids=resolveNoticeTargetUserIds(db,gid,a.g?.owner_id,audiences);
-     broadcastToUsers(targetUids,{kind:'notice',groupId:gid,groupName:a.g?.name||'',noticeId:nid,actorId:user.id,actorLang:senderLang,ts:nowMs,notice:{...val,id:nid,group:gid,authorId:user.id}});
+     broadcastToUsers(targetUids,{kind:'notice',groupId:gid,groupName:a.g?.name||'',noticeId:nid,actorId:user.id,actorLang:senderLang,ts:nowMs,notice:{...liveVal,id:nid,group:gid,authorId:user.id}});
      const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
      if(pushTargets.length){
       const gName=a.g?.name||'';
@@ -2139,8 +2171,10 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const mySpecs=new Set(viewerOwnChatSpecs(db,gid,user));
      const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
      const notifyUids=new Set([user.id]);
+     const deletedLeaveFiles=[];
      db.exec('BEGIN IMMEDIATE');
      try{
+      const candLeaveMedia=[];
       for(const cid of chatIds){
        const row=get("SELECT * FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",cid,gid);
        if(!row)continue;
@@ -2155,15 +2189,32 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
         run('DELETE FROM annotations WHERE id=?',cid);
         for(const mRow of all("SELECT id,value FROM annotations WHERE group_id=? AND kind='message'",gid)){
          let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{}
-         if(mv.chatId===cid)run('DELETE FROM annotations WHERE id=?',mRow.id);
+         if(mv.chatId===cid){
+          run('DELETE FROM annotations WHERE id=?',mRow.id);
+          if(mv.mediaId)candLeaveMedia.push(mv.mediaId);
+         }
         }
        }else{
         run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(nextVal),cid);
         for(const uid of remaining)notifyUids.add(uid);
        }
       }
+      if(candLeaveMedia.length){
+       const stillRef=new Set();
+       for(const rem of all("SELECT value FROM annotations WHERE group_id=? AND kind='message'",gid)){
+        let rmv={};try{rmv=JSON.parse(rem.value||'{}')||{}}catch{}
+        if(rmv.mediaId)stillRef.add(rmv.mediaId);
+       }
+       for(const mid of [...new Set(candLeaveMedia)]){
+        if(stillRef.has(mid))continue;
+        const gm=get('SELECT id,storage_name FROM group_media WHERE id=? AND group_id=?',mid,gid);
+        if(gm){run('DELETE FROM group_media WHERE id=?',gm.id);if(gm.storage_name)deletedLeaveFiles.push(gm.storage_name)}
+       }
+      }
       db.exec('COMMIT');
      }catch(err){db.exec('ROLLBACK');throw err}
+     for(const sn of deletedLeaveFiles){try{unlinkSync(path.join(mediaDir,path.basename(sn)))}catch{}}
+     if(deletedLeaveFiles.length)void cloudSync.deleteMedia(deletedLeaveFiles);
      broadcastToUsers([...notifyUids],{kind:'chatroom-leave',groupId:gid,actorId:user.id,ts:nowMs});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
@@ -2185,31 +2236,56 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       targetRows.push(mRow);
      }
      const notifyUids=new Set([user.id]);
+     const deletedStorageFiles=[];
      db.exec('BEGIN IMMEDIATE');
      try{
+      const candPurgeMedia=[];
       for(const mRow of targetRows){
        let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{}
-       if(mode==='everyone'){
-        run('DELETE FROM annotations WHERE id=?',mRow.id);
-        if(mv.chatId){
-         const rRow=get("SELECT value FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",mv.chatId,gid);
-         if(rRow){
-          let rv={};try{rv=JSON.parse(rRow.value||'{}')||{}}catch{}
-          for(const uid of resolveChatRoomUserIds(db,gid,a.g?.owner_id,rv.memberSpecs,rv))notifyUids.add(uid);
-         }
-        }else{
-         for(const uid of push.getGroupMemberUserIds(gid))notifyUids.add(uid);
+       let roomUids=[];
+       if(mv.chatId){
+        const rRow=get("SELECT value FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",mv.chatId,gid);
+        if(rRow){
+         let rv={};try{rv=JSON.parse(rRow.value||'{}')||{}}catch{}
+         roomUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,rv.memberSpecs,rv);
         }
        }else{
+        roomUids=push.getGroupMemberUserIds(gid);
+       }
+       if(mode==='everyone'){
+        run('DELETE FROM annotations WHERE id=?',mRow.id);
+        if(mv.mediaId)candPurgeMedia.push(mv.mediaId);
+        for(const uid of roomUids)notifyUids.add(uid);
+       }else{
         const deletedFor=Array.isArray(mv.deletedFor)?[...mv.deletedFor]:[];
-        if(!deletedFor.includes(user.id)){
-         deletedFor.push(user.id);
+        if(!deletedFor.includes(user.id))deletedFor.push(user.id);
+        if(roomUids.length>0&&roomUids.every(uid=>deletedFor.includes(uid))){
+         run('DELETE FROM annotations WHERE id=?',mRow.id);
+         if(mv.mediaId)candPurgeMedia.push(mv.mediaId);
+        }else{
          run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify({...mv,deletedFor}),mRow.id);
+        }
+       }
+      }
+      if(candPurgeMedia.length){
+       const stillRef=new Set();
+       for(const rem of all("SELECT value FROM annotations WHERE group_id=? AND kind='message'",gid)){
+        let rmv={};try{rmv=JSON.parse(rem.value||'{}')||{}}catch{}
+        if(rmv.mediaId)stillRef.add(rmv.mediaId);
+       }
+       for(const mid of [...new Set(candPurgeMedia)]){
+        if(stillRef.has(mid))continue;
+        const gm=get('SELECT id,storage_name FROM group_media WHERE id=? AND group_id=?',mid,gid);
+        if(gm){
+         run('DELETE FROM group_media WHERE id=?',gm.id);
+         if(gm.storage_name)deletedStorageFiles.push(gm.storage_name);
         }
        }
       }
       db.exec('COMMIT');
      }catch(err){db.exec('ROLLBACK');throw err}
+     for(const sn of deletedStorageFiles){try{unlinkSync(path.join(mediaDir,path.basename(sn)))}catch{}}
+     if(deletedStorageFiles.length){void cloudSync.deleteMedia(deletedStorageFiles);void cloudSync.flush()}
      broadcastToUsers([...notifyUids],{kind:'message-delete',groupId:gid,mode,actorId:user.id,ts:Date.now()});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
@@ -2247,14 +2323,17 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      }
      if(!total)fail(400,'invalid');
      const buf=Buffer.concat(chunks,total);
+     const encMediaBuf=encryptStoredBlob(db,buf);
+     const rawThumbHdr=String(req.headers['x-media-thumb']||'').trim();
+     const validThumb=/^data:image\/(?:jpeg|webp|png);base64,[A-Za-z0-9+/=]{16,18000}$/.test(rawThumbHdr)?rawThumbHdr:'';
      const title=hdrDec('x-media-title',120)||rawFilename.replace(/\.[^.]+$/,'')||'Файл';
      const note=hdrDec('x-media-note',400);
      const notifyChat=resolved.kind==='voice'||String(req.headers['x-media-notify']||'')==='1';
      const mid='med-'+id();
      const storageName=mid+resolved.ext;
      const safeFilename=path.basename(rawFilename).replace(/[\r\n]/g,'')||storageName;
-     writeFileSync(path.join(mediaDir,storageName),buf);
-     void cloudSync.uploadMedia(storageName,resolved.mime,buf);
+     writeFileSync(path.join(mediaDir,storageName),encMediaBuf);
+     void cloudSync.uploadMedia(storageName,'application/octet-stream',encMediaBuf);
      const nowMs=Date.now();
      try{
       run('INSERT INTO group_media(id,group_id,author_id,author_name,kind,title,note,filename,mime,size,storage_name,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',mid,gid,user.id,user.name,resolved.kind,title,note,safeFilename,resolved.mime,buf.length,storageName,nowMs);
@@ -2263,10 +2342,12 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       const gNameMedia=a.g?.name||'';
       if(notifyChat){
        msgId='message-'+id();
-       const msgVal={title:'',text:title+(note?' — '+note:''),mediaId:mid,author:user.name,from:user.name,createdAt:new Date(nowMs).toISOString(),date:new Date(nowMs).toISOString()};
+       const plainMsgText=title+(note?' — '+note:'');
+       const msgVal={title:'',text:encryptStoredText(db,plainMsgText),mediaId:mid,author:user.name,from:user.name,createdAt:new Date(nowMs).toISOString(),date:new Date(nowMs).toISOString()};
        if(chatId)msgVal.chatId=chatId;
+       if(validThumb)msgVal.thumb=validThumb;
        run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',msgId,gid,user.id,JSON.stringify(msgVal));
-       liveMediaMsg={...msgVal,id:msgId,group:gid,chatId:chatId||'',authorId:user.id};
+       liveMediaMsg={...msgVal,text:plainMsgText,id:msgId,group:gid,chatId:chatId||'',authorId:user.id};
        const gName=gNameMedia;
        const pushPrefix=resolved.kind==='voice'?'🎤 ':'🎵 ';
        if(chatId&&roomVal){
@@ -2280,7 +2361,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
         push.notifyGroup(gid,user.id,lang=>({title:pushPrefix+pushText(lang,'newMedia')+(gName?' · '+gName:''),body:title,url:'/app/?ntf='+encodeURIComponent(`med|${mid}|${gid}|`),ntf:`med|${mid}|${gid}|`,tag:'med-'+mid})).catch(()=>{});
        }
       }
-      const liveMediaItem={id:mid,group:gid,groupId:gid,chatId:chatId||'',chatTitle:roomVal?.title||'',authorId:user.id,authorName:user.name,kind:resolved.kind,title,note,filename:safeFilename,mime:resolved.mime,size:buf.length,createdAt:nowMs};
+      const liveMediaItem={id:mid,group:gid,groupId:gid,chatId:chatId||'',chatTitle:roomVal?.title||'',authorId:user.id,authorName:user.name,kind:resolved.kind,title,note,filename:safeFilename,mime:resolved.mime,size:buf.length,createdAt:nowMs,...(validThumb?{thumb:validThumb}:{})};
       if(chatId&&roomVal){
        broadcastToUsers(resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal),{kind:'media',groupId:gid,groupName:gNameMedia,chatId,chatTitle:roomVal.title||'',mediaId:mid,msgId,actorId:user.id,ts:nowMs,mediaItem:liveMediaItem,msg:liveMediaMsg});
       }else{
@@ -2300,14 +2381,21 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const row=get('SELECT * FROM group_media WHERE id=?',mid);
      if(!row)fail(404,'not_found');
      const a=groupAccess(user,row.group_id);
+     let anyMsgRef=false,anyVisibleMsgRef=false;
      for(const mRow of all("SELECT value FROM annotations WHERE group_id=? AND kind='message'",row.group_id)){
       let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{}
-      if(mv.mediaId===mid&&mv.chatId){
-       const rRow=get("SELECT value FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",mv.chatId,row.group_id);
-       let rv={};try{rv=JSON.parse(rRow?.value||'{}')||{}}catch{}
-       if(!rRow||!isUserInChatRoom(db,row.group_id,a.g?.owner_id,rv,user))fail(403,'forbidden');
+      if(mv.mediaId===mid){
+       anyMsgRef=true;
+       const delForViewer=Array.isArray(mv.deletedFor)&&mv.deletedFor.includes(user.id);
+       if(!delForViewer)anyVisibleMsgRef=true;
+       if(mv.chatId){
+        const rRow=get("SELECT value FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",mv.chatId,row.group_id);
+        let rv={};try{rv=JSON.parse(rRow?.value||'{}')||{}}catch{}
+        if(!rRow||!isUserInChatRoom(db,row.group_id,a.g?.owner_id,rv,user))fail(403,'forbidden');
+       }
       }
      }
+     if(anyMsgRef&&!anyVisibleMsgRef)fail(403,'forbidden');
      if(req.method==='GET'||req.method==='HEAD'){
       const filePath=path.join(mediaDir,path.basename(row.storage_name));
       let st=statSync(filePath,{throwIfNoEntry:false});
@@ -2316,11 +2404,12 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        if(restored){writeFileSync(filePath,restored);st=statSync(filePath,{throwIfNoEntry:false})}
       }
       if(!st?.isFile())fail(404,'not_found');
-      const total=st.size;
+      const plainBuf=decryptStoredBlob(db,readFileSync(filePath));
+      const total=plainBuf.length;
       const asciiName=row.filename.replace(/[^\x20-\x7e]/g,'_').replace(/["\\]/g,'_');
       const isDownload=url.searchParams.get('download')==='1'||row.mime==='application/pdf';
       const disp=`${isDownload?'attachment':'inline'}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(row.filename)}`;
-      const baseHeaders={'Content-Type':row.mime,'Accept-Ranges':'bytes','Content-Disposition':disp,'Cache-Control':'private, max-age=3600','X-Content-Type-Options':'nosniff'};
+      const baseHeaders={'Content-Type':row.mime,'Accept-Ranges':'bytes','Content-Disposition':disp,'Cache-Control':'private, max-age=31536000, immutable','X-Content-Type-Options':'nosniff'};
       const rangeHeader=req.headers.range;
       if(typeof rangeHeader==='string'&&rangeHeader.startsWith('bytes=')){
        const m=rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
@@ -2341,23 +2430,21 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        }
        res.writeHead(206,{...baseHeaders,'Content-Range':`bytes ${start}-${end}/${total}`,'Content-Length':end-start+1});
        if(req.method==='HEAD'){res.end();return}
-       const stream=createReadStream(filePath,{start,end});
-       stream.on('error',()=>res.destroy());
-       res.on('close',()=>stream.destroy());
-       stream.pipe(res);
+       res.end(plainBuf.subarray(start,end+1));
        return;
       }
       res.writeHead(200,{...baseHeaders,'Content-Length':total});
       if(req.method==='HEAD'){res.end();return}
-      const stream=createReadStream(filePath);
-      stream.on('error',()=>res.destroy());
-      res.on('close',()=>stream.destroy());
-      stream.pipe(res);
+      res.end(plainBuf);
       return;
      }
      if(req.method==='DELETE'){
       if(a.role!=='coach'&&!(a.role==='assistant'&&row.author_id===user.id))fail(403,'forbidden');
       run('DELETE FROM group_media WHERE id=?',mid);
+      for(const mRow of all("SELECT id,value FROM annotations WHERE group_id=? AND kind='message'",row.group_id)){
+       let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{}
+       if(mv.mediaId===mid)run("DELETE FROM annotations WHERE id=? AND group_id=? AND kind='message'",mRow.id,row.group_id);
+      }
       try{unlinkSync(path.join(mediaDir,path.basename(row.storage_name)))}catch{}
       void cloudSync.deleteMedia(row.storage_name);
       broadcastToGroup(row.group_id,{kind:'media-delete',groupId:row.group_id,mediaId:mid,actorId:user.id,ts:Date.now()});

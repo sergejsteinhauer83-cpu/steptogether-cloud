@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdtempSync,readdirSync,readFileSync,writeFileSync} from 'node:fs';
 import vm from 'node:vm';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261214i'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261214j'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -630,8 +630,8 @@ try{
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,36,'real StepTogether.apk is versionCode 36');
- assert.equal(realApkMeta.versionName,'1.1.5','real StepTogether.apk is versionName 1.1.5');
+ assert.equal(realApkMeta.versionCode,37,'real StepTogether.apk is versionCode 37');
+ assert.equal(realApkMeta.versionName,'1.1.6','real StepTogether.apk is versionName 1.1.6');
  assert.equal(realApkMeta.packageName,'app.nashascena.demo');
 
  const authSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','auth.js'),'utf8');
@@ -1032,6 +1032,97 @@ try{
   const bridgeSrc=readFileSync('public/app/bridge.js','utf8');
   assert.ok(appSrc.includes('function scrollChatToLatest(')&&appSrc.includes('function requestChatForceScrollLatest(')&&appSrc.includes('prevChatWasNearBottom')&&bridgeSrc.includes('activeSyncPromise'),'latest message auto-scroll and background sync await active in app.js and bridge.js');
   assert.ok(appHtml.includes('interactive-widget=resizes-content')&&appCss.includes('html.is-native-android')&&appCss.includes('html.is-keyboard-open')&&appSrc.includes('wasTimerActive'),'flush bottom compose bar without double Android inset and reliable touch hold selection active');
+ }
+ // 6) Шифрование AES-256-GCM всех медиа и сообщений на диске (STENC1 / stenc1:), приватность закрытых чатов, запрет поисковиков (/robots.txt + X-Robots-Tag), пакетная отправка до 20 фото/видео со сжатием и безвозвратное удаление медиа:
+ {
+  const robotsRes=await fetch(base+'/robots.txt');
+  assert.equal(robotsRes.status,200,'GET /robots.txt active');
+  const robotsTxt=await robotsRes.text();
+  assert.ok(robotsTxt.includes('Disallow: /'),'robots.txt blocks all search engines and crawlers');
+  assert.match(String(robotsRes.headers.get('x-robots-tag')||''),/noindex,\s*nofollow/,'X-Robots-Tag noindex, nofollow header enforced');
+  assert.equal(robotsRes.headers.get('referrer-policy'),'no-referrer','Referrer-Policy: no-referrer prevents URL leakage');
+
+  // Два родителя создают закрытый под-чат ТОЛЬКО друг с другом (без Администратора и остальных):
+  const parent1Uid=(await request('state',{cookie:parent})).json.user.id;
+  const parent2Uid=(await request('state',{cookie:pPhoneOk.cookie})).json.user.id;
+  const privSubRes=await request(`groups/${group}/chats`,{cookie:parent,body:{title:'Личный альбом двух семей',memberSpecs:['user:'+parent2Uid],isDirect:false,autoTitle:false}});
+  assert.equal(privSubRes.status,201,'two parents created private sub-chat');
+  const privChatId=privSubRes.json.chatId;
+  // Ни чужой студийный аккаунт (second), ни ученик (pupil), ни не приглашённый Администратор (login.cookie) НЕ видят этот приватный под-чат:
+  assert.equal((await request('state',{cookie:second})).json.data.groupChats.some(c=>c.id===privChatId),false,'outsider never sees private sub-chat');
+  assert.equal((await request('state',{cookie:pupil})).json.data.groupChats.some(c=>c.id===privChatId),false,'other group member never sees private sub-chat');
+  assert.equal((await request('state',{cookie:login.cookie})).json.data.groupChats.some(c=>c.id===privChatId),false,'uninvited admin never sees private sub-chat between two parents');
+
+  // Загружаем фотографию с мгновенным мини-превью (X-Media-Thumb) в этот приватный чат:
+  const rawJpegPayload=Buffer.from([0xff,0xd8,0xff,0xe0,0x00,0x10,0x4a,0x46,0x49,0x46,0x00,0x01,0x53,0x45,0x43,0x52,0x45,0x54,0x5f,0x50,0x48,0x4f,0x54,0x4f,0xff,0xd9]);
+  const thumbDataUrl='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//2Q==';
+  const upEncPhoto=await fetch(`${base}/api/groups/${group}/media`,{
+   method:'POST',
+   headers:{
+    cookie:parent,
+    'X-Our-Stage':'1',
+    'Content-Type':'application/octet-stream',
+    'X-Media-Mime':'image/jpeg',
+    'X-Media-Kind':'doc',
+    'X-Media-Filename':encodeURIComponent('family-photo.jpg'),
+    'X-Media-Title':encodeURIComponent('Фото с концерта'),
+    'X-Media-Chat':encodeURIComponent(privChatId),
+    'X-Media-Thumb':thumbDataUrl,
+    'X-Media-Notify':'1'
+   },
+   body:rawJpegPayload
+  });
+  assert.equal(upEncPhoto.status,201,'encrypted photo uploaded to private chat');
+  const upEncJson=await upEncPhoto.json();
+  const encMediaId=upEncJson.mediaId;
+  assert.ok(encMediaId,'mediaId returned');
+
+  // Проверяем, что на диске файл хранится СТРОГО в зашифрованном виде AES-256-GCM (STENC1), а текст в БД — stenc1: (никакого открытого JPEG или текста в базе/на диске!):
+  const mediaDirPath=path.join(directory,'media');
+  const diskFiles=readdirSync(mediaDirPath).filter(f=>f.startsWith(encMediaId));
+  assert.equal(diskFiles.length,1,'encrypted media file written to disk');
+  const diskBytes=readFileSync(path.join(mediaDirPath,diskFiles[0]));
+  assert.equal(diskBytes.subarray(0,6).toString('utf8'),'STENC1','file on disk is encrypted with STENC1 AES-256-GCM header');
+  assert.equal(diskBytes.includes(Buffer.from('SECRET_PHOTO')),false,'plaintext photo bytes are NOT present anywhere on disk');
+
+  const rawPhotoDbRow=app.db.prepare('SELECT data FROM user_photos WHERE photo_key=?').get('parent-'+parent2Uid);
+  assert.equal(Buffer.from(rawPhotoDbRow.data).subarray(0,6).toString('utf8'),'STENC1','profile photo in SQLite DB is also encrypted with AES-256-GCM');
+
+  const mediaMsgRow=app.db.prepare("SELECT id,value FROM annotations WHERE group_id=? AND kind='message'").all(group).find(r=>{try{return JSON.parse(r.value).mediaId===encMediaId}catch{return false}});
+  assert.ok(mediaMsgRow,'chat message row created for uploaded photo');
+  const rawStoredMsgVal=JSON.parse(mediaMsgRow.value);
+  assert.ok(String(rawStoredMsgVal.text||'').startsWith('stenc1:'),'stored message text in DB is encrypted with stenc1: AES-256-GCM');
+
+  // Второй участник приватного чата мгновенно видит thumb, расшифрованный текст и скачивает точный расшифрованный оригинал (в т.ч. Range 206 для быстрой перемотки видео):
+  const p2PrivState=(await request('state',{cookie:pPhoneOk.cookie})).json;
+  const p2MediaObj=p2PrivState.data.groupMedia.find(m=>m.id===encMediaId);
+  assert.ok(p2MediaObj,'invited chat peer sees media item');
+  assert.equal(p2MediaObj.thumb,thumbDataUrl,'instant 96px thumbnail delivered in state');
+  const p2GetFull=await fetch(`${base}/api/media/${encMediaId}`,{headers:{cookie:pPhoneOk.cookie}});
+  assert.equal(p2GetFull.status,200,'invited chat peer downloads decrypted photo');
+  assert.match(String(p2GetFull.headers.get('cache-control')||''),/private,\s*max-age=31536000,\s*immutable/,'private immutable caching header set for instant re-opening');
+  assert.deepEqual(Buffer.from(await p2GetFull.arrayBuffer()),rawJpegPayload,'decrypted photo bytes match original byte-for-byte');
+  const p2GetRange=await fetch(`${base}/api/media/${encMediaId}`,{headers:{cookie:pPhoneOk.cookie,Range:'bytes=2-9'}});
+  assert.equal(p2GetRange.status,206,'HTTP Range request decrypted accurately for video streaming');
+  assert.deepEqual(Buffer.from(await p2GetRange.arrayBuffer()),rawJpegPayload.subarray(2,10),'Range slice matches decrypted byte range');
+
+  // Без авторизации (401), из другой студии (403), другой участник группы (403) и не приглашённый в этот диалог админ (403) НЕ могут скачать приватное фото:
+  assert.equal((await fetch(`${base}/api/media/${encMediaId}`)).status,401,'unauthenticated outsider blocked with 401');
+  assert.equal((await fetch(`${base}/api/media/${encMediaId}`,{headers:{cookie:second}})).status,403,'other studio blocked with 403');
+  assert.equal((await fetch(`${base}/api/media/${encMediaId}`,{headers:{cookie:pupil}})).status,403,'non-member of private chat blocked with 403');
+  assert.equal((await fetch(`${base}/api/media/${encMediaId}`,{headers:{cookie:login.cookie}})).status,403,'uninvited admin blocked from private parent-to-parent media with 403');
+
+  // При удалении сообщения «У всех» (mode: 'everyone') фотография БЕЗВОЗВРАТНО стирается из чата, из базы group_media и физически с диска сервера:
+  const purgePhotoRes=await request(`groups/${group}/messages/delete`,{cookie:parent,body:{messageIds:[mediaMsgRow.id],mode:'everyone'}});
+  assert.equal(purgePhotoRes.status,200,'author deleted photo message for everyone');
+  assert.equal(existsSync(path.join(mediaDirPath,diskFiles[0])),false,'encrypted media file permanently erased from server disk');
+  assert.equal(Boolean(app.db.prepare('SELECT 1 FROM group_media WHERE id=?').get(encMediaId)),false,'group_media DB row permanently deleted');
+  assert.equal((await fetch(`${base}/api/media/${encMediaId}`,{headers:{cookie:parent}})).status,404,'deleted media returns 404 Not Found even to original uploader');
+  assert.equal((await request('state',{cookie:pPhoneOk.cookie})).json.data.groupMedia.some(m=>m.id===encMediaId),false,'deleted media vanished for peer');
+
+  // Проверяем клиентское сжатие фото до Full HD, пакетную отправку до 20 фото/видео и кнопку «Сохранить» в альбом StepTogether на всех 31 языках:
+  const latestBridge=readFileSync('public/app/bridge.js','utf8');
+  assert.ok(latestBridge.includes('prepareChatImageForUpload')&&latestBridge.includes('saveStepTogetherMedia')&&latestBridge.includes('saveToGallery')&&appSrc.includes('const MAX_CHAT_BATCH_FILES=20;')&&appSrc.includes('photo-lightbox-save-btn')&&appSrc.includes('chatGalleryInput')&&appSrc.includes('multiple'),'Full HD photo compression, 20-file batch limit, and StepTogether album save button wired');
  }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);

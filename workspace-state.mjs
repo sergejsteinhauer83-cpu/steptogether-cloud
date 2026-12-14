@@ -50,6 +50,65 @@ export function decryptChildPassword(db,enc){
   return Buffer.concat([decipher.update(Buffer.from(parts[2],'hex')),decipher.final()]).toString('utf8');
  }catch{return ''}
 }
+const STENC_BLOB_MAGIC=Buffer.from('STENC1','utf8');
+const STENC_TEXT_PREFIX='stenc1:';
+function getStorageCipherKey(db,createIfMissing=false){
+ const envHex=String(process.env.MEDIA_CIPHER_KEY||'').trim();
+ if(/^[0-9a-f]{64}$/i.test(envHex))return Buffer.from(envHex,'hex');
+ let hex=db.prepare("SELECT value FROM platform_settings WHERE key='storage_cipher_key_v1'").get()?.value||'';
+ if(!/^[0-9a-f]{64}$/i.test(hex)){
+  if(!createIfMissing)return null;
+  hex=randomBytes(32).toString('hex');
+  db.prepare("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('storage_cipher_key_v1',?)").run(hex);
+ }
+ return Buffer.from(hex,'hex');
+}
+export function encryptStoredBlob(db,plainBuf){
+ if(!Buffer.isBuffer(plainBuf)||!plainBuf.length)return plainBuf;
+ if(plainBuf.length>=6&&plainBuf.subarray(0,6).equals(STENC_BLOB_MAGIC))return plainBuf;
+ const key=getStorageCipherKey(db,true);
+ const iv=randomBytes(12);
+ const cipher=createCipheriv('aes-256-gcm',key,iv);
+ const ct=Buffer.concat([cipher.update(plainBuf),cipher.final()]);
+ const tag=cipher.getAuthTag();
+ return Buffer.concat([STENC_BLOB_MAGIC,iv,tag,ct]);
+}
+export function decryptStoredBlob(db,rawBuf){
+ const buf=Buffer.isBuffer(rawBuf)?rawBuf:Buffer.from(rawBuf||[]);
+ if(buf.length<34||!buf.subarray(0,6).equals(STENC_BLOB_MAGIC))return buf;
+ const key=getStorageCipherKey(db,false);
+ if(!key)return buf;
+ try{
+  const iv=buf.subarray(6,18);
+  const tag=buf.subarray(18,34);
+  const ct=buf.subarray(34);
+  const decipher=createDecipheriv('aes-256-gcm',key,iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ct),decipher.final()]);
+ }catch{return buf}
+}
+export function encryptStoredText(db,plain){
+ if(typeof plain!=='string'||!plain)return plain||'';
+ if(plain.startsWith(STENC_TEXT_PREFIX))return plain;
+ const key=getStorageCipherKey(db,true);
+ const iv=randomBytes(12);
+ const cipher=createCipheriv('aes-256-gcm',key,iv);
+ const ct=Buffer.concat([cipher.update(plain,'utf8'),cipher.final()]);
+ const tag=cipher.getAuthTag();
+ return `${STENC_TEXT_PREFIX}${iv.toString('hex')}:${tag.toString('hex')}:${ct.toString('hex')}`;
+}
+export function decryptStoredText(db,raw){
+ if(typeof raw!=='string'||!raw.startsWith(STENC_TEXT_PREFIX))return typeof raw==='string'?raw:'';
+ const rest=raw.slice(STENC_TEXT_PREFIX.length).split(':');
+ if(rest.length!==3)return raw;
+ const key=getStorageCipherKey(db,false);
+ if(!key)return raw;
+ try{
+  const decipher=createDecipheriv('aes-256-gcm',key,Buffer.from(rest[0],'hex'));
+  decipher.setAuthTag(Buffer.from(rest[1],'hex'));
+  return Buffer.concat([decipher.update(Buffer.from(rest[2],'hex')),decipher.final()]).toString('utf8');
+ }catch{return raw}
+}
 export const CHAT_POLICY_ROLES=['assistant','parent','student'];
 export const CHAT_CAP_KEYS=['chat','photo','files','voice'];
 export const DEFAULT_CHAT_POLICY={
@@ -246,7 +305,6 @@ export function isUserInChatRoom(db,gid,ownerId,roomVal,user){
  }else if(user.id===ownerId){
   return true;
  }
- if(user.id===ownerId&&!roomVal?.isDirect)return true;
  const specs=new Set(Array.isArray(roomVal?.memberSpecs)?roomVal.memberSpecs:[]);
  if(specs.has('user:'+user.id))return true;
  const cm=String(user.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/);
@@ -265,7 +323,6 @@ export function resolveChatRoomUserIds(db,gid,ownerId,memberSpecs,roomVal=null){
  const uids=new Set();
  if(roomVal?.createdBy)uids.add(roomVal.createdBy);
  else if(ownerId)uids.add(ownerId);
- if(ownerId&&!roomVal?.isDirect)uids.add(ownerId);
  const validSpecs=sanitizeChatMemberSpecs(db,gid,ownerId,memberSpecs);
  const specSet=new Set(validSpecs);
  for(const s of validSpecs){
@@ -688,18 +745,28 @@ export function getWorkspaceState(db,user){
  const accessibleChatRoomIds=new Set(groupChats.map(c=>c.id));
  const accessibleChatTitleById=new Map(groupChats.map(c=>[c.id,c.title]));
  const mediaChatMap=new Map();
+ const mediaThumbMap=new Map();
+ const mediaMsgVisibility=new Map();
  for(const n of notes){
   if(n.kind!=='message')continue;
   const mv=json(n.value);
-  if(mv.mediaId&&mv.chatId)mediaChatMap.set(mv.mediaId,mv.chatId);
+  if(mv.mediaId){
+   if(mv.chatId)mediaChatMap.set(mv.mediaId,mv.chatId);
+   if(typeof mv.thumb==='string'&&mv.thumb.startsWith('data:image/'))mediaThumbMap.set(mv.mediaId,mv.thumb);
+   const delForMe=Array.isArray(mv.deletedFor)&&mv.deletedFor.includes(user.id);
+   const prevVis=mediaMsgVisibility.get(mv.mediaId);
+   mediaMsgVisibility.set(mv.mediaId,prevVis===true||!delForMe);
+  }
  }
  const groupMedia=rawGroupMedia.filter(m=>{
+  if(mediaMsgVisibility.get(m.id)===false)return false;
   const cid=mediaChatMap.get(m.id)||'';
   if(cid)return accessibleChatRoomIds.has(cid);
   return true;
  }).map(m=>{
   const cid=mediaChatMap.get(m.id)||'';
-  return{id:m.id,group:m.group_id,authorId:m.author_id,authorName:m.author_name,kind:m.kind,title:m.title,note:m.note,filename:m.filename,mime:m.mime,size:m.size,createdAt:m.created_at,chatId:cid,chatTitle:cid?(accessibleChatTitleById.get(cid)||''):'',url:'/api/media/'+encodeURIComponent(m.id)};
+  const thumb=mediaThumbMap.get(m.id)||'';
+  return{id:m.id,group:m.group_id,authorId:m.author_id,authorName:m.author_name,kind:m.kind,title:m.title,note:m.note,filename:m.filename,mime:m.mime,size:m.size,createdAt:m.created_at,chatId:cid,chatTitle:cid?(accessibleChatTitleById.get(cid)||''):'',...(thumb?{thumb}:{}),url:'/api/media/'+encodeURIComponent(m.id)};
  });
  const visibleMessageNotes=notes.filter(n=>{
   if(n.kind!=='message')return false;
@@ -707,10 +774,10 @@ export function getWorkspaceState(db,user){
   if(Array.isArray(mv.deletedFor)&&mv.deletedFor.includes(user.id))return false;
   if(mv.chatId)return accessibleChatRoomIds.has(mv.chatId);
   return true;
- }).map(n=>({...json(n.value),id:n.id,group:n.group_id,authorId:n.author_id}));
+ }).map(n=>{const mv=json(n.value);return{...mv,title:decryptStoredText(db,mv.title),text:decryptStoredText(db,mv.text),id:n.id,group:n.group_id,authorId:n.author_id}});
  const visibleNoticesList=notes.filter(n=>n.kind==='notice'&&canUserSeeNotice(role,isLinkedChildAccount,json(n.value))).map(n=>{
   const nv=json(n.value);
-  return{...nv,audiences:normalizeNoticeAudiences(nv.audiences),id:n.id,group:n.group_id,authorId:n.author_id};
+  return{...nv,title:decryptStoredText(db,nv.title),text:decryptStoredText(db,nv.text),audiences:normalizeNoticeAudiences(nv.audiences),id:n.id,group:n.group_id,authorId:n.author_id};
  });
  const groupBirthdays=(role==='parent'||isLinkedChildStudent)?Object.fromEntries(groups.map(g=>{
   const byCanon=new Map();
@@ -801,8 +868,8 @@ export function saveWorkspaceState(db,user,{version,ops},groupAccess){
       myPrefs.groupPayPalUrls=urlMap;
       run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(myPrefs));
      }
-    }else{value={title:text(v.title),text:text(v.text,4000),author:user.name,from:user.name,createdAt:old?json(old.value).createdAt:new Date().toISOString(),date:new Date().toISOString()};if(entity==='notice')value.audiences=normalizeNoticeAudiences(v.audiences);const mid=text(v.mediaId,150);if(mid)value.mediaId=mid;}
-    if(!value.title&&!value.text)deny('invalid',400);
+    }else{const cleanTitle=text(v.title),cleanBody=text(v.text,4000);if(!cleanTitle&&!cleanBody)deny('invalid',400);value={title:cleanTitle?encryptStoredText(db,cleanTitle):'',text:cleanBody?encryptStoredText(db,cleanBody):'',author:user.name,from:user.name,createdAt:old?json(old.value).createdAt:new Date().toISOString(),date:new Date().toISOString()};if(entity==='notice')value.audiences=normalizeNoticeAudiences(v.audiences);const mid=text(v.mediaId,150);if(mid)value.mediaId=mid;}
+    if(entity==='payment'&&!value.title&&!value.text)deny('invalid',400);
     if(old)run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(value),id);else run('INSERT INTO annotations VALUES(?,?,?,?,?)',entity,id,v.group,user.id,JSON.stringify(value));
    }else if(entity==='attendance'){
     const a=groupAccess(user,v.group),old=get('SELECT * FROM annotations WHERE id=?',id);
