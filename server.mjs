@@ -196,22 +196,41 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    return subLang;
   }catch{return ''}
  }
- function setUserAppLang(uid,rawLang){
+ function getUserAutoTranslate(uid){
+  if(!uid)return false;
+  try{
+   const raw=get('SELECT value FROM preferences WHERE user_id=?',uid)?.value;
+   return Boolean(raw&&JSON.parse(raw)?.autoTranslate);
+  }catch{return false}
+ }
+ function setUserAppLang(uid,rawLang,autoTranslateOpt=undefined){
   const clean=normalizeAppLang(rawLang,'');
-  if(!uid||!clean)return '';
+  if(!uid)return '';
   try{
    const raw=get('SELECT value FROM preferences WHERE user_id=?',uid)?.value;
    const prefs=raw?JSON.parse(raw):{};
-   if(prefs.appLang!==clean){
+   let dirty=false;
+   if(clean&&prefs.appLang!==clean){
     prefs.appLang=clean;
+    dirty=true;
+   }
+   if(typeof autoTranslateOpt==='boolean'&&Boolean(prefs.autoTranslate)!==autoTranslateOpt){
+    prefs.autoTranslate=autoTranslateOpt;
+    dirty=true;
+   }
+   if(dirty){
     run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',uid,JSON.stringify(prefs));
    }
-   push.updateUserLang(uid,clean);
+   if(clean)push.updateUserLang(uid,clean);
+   const effAuto=Boolean(prefs.autoTranslate);
    for(const c of sseClients){
-    if(c.userId===uid)c.lang=clean;
+    if(c.userId===uid){
+     if(clean)c.lang=clean;
+     c.autoTranslate=effAuto;
+    }
    }
   }catch{}
-  return clean;
+  return clean||getUserAppLang(uid);
  }
  const normChildLoginName=v=>String(v||'').trim().replace(/\s+/g,' ').toLowerCase();
  function resolveRootChildRow(m){
@@ -369,10 +388,22 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    return;
   }
   const byLang=new Map();
+  const rawClients=[];
   for(const c of matching){
-   const cl=c.lang||getUserAppLang(c.userId)||'';
+   const wantTr=typeof c.autoTranslate==='boolean'?c.autoTranslate:getUserAutoTranslate(c.userId);
+   const cl=wantTr?(c.lang||getUserAppLang(c.userId)||''):'';
+   if(!cl){
+    rawClients.push(c);
+    continue;
+   }
    if(!byLang.has(cl))byLang.set(cl,[]);
    byLang.get(cl).push(c);
+  }
+  if(rawClients.length){
+   const rawFrame=`event: sync\ndata: ${JSON.stringify(payload)}\n${SSE_PAD}\n\n`;
+   for(const c of rawClients){
+    try{c.res.write(rawFrame)}catch{sseClients.delete(c)}
+   }
   }
   const srcLang=normalizeAppLang(payload.actorLang||'','');
   for(const [cl,clients] of byLang.entries()){
@@ -815,7 +846,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      res.write(`retry: 1200\n: connected ${Date.now()} ${' '.repeat(2048)}\n\n`);
      const initStreamLang=normalizeAppLang(url.searchParams.get('lang')||req.headers['x-app-lang'],'')||getUserAppLang(user.id);
      if(initStreamLang)setUserAppLang(user.id,initStreamLang);
-     const client={res,userId:user.id,lang:initStreamLang};
+     const client={res,userId:user.id,lang:initStreamLang,autoTranslate:getUserAutoTranslate(user.id)};
      sseClients.add(client);
      const cleanup=()=>{sseClients.delete(client)};
      req.on('close',cleanup);
@@ -838,9 +869,10 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     }
     if(route==='/api/lang'&&req.method==='POST'){
      const b=await body(req,4096);
-     const savedLang=setUserAppLang(user.id,b?.lang);
-     if(!savedLang)fail(400,'invalid');
-     return response(res,200,{ok:true,appLang:savedLang});
+     const autoOpt=typeof b?.autoTranslate==='boolean'?b.autoTranslate:undefined;
+     const savedLang=setUserAppLang(user.id,b?.lang,autoOpt);
+     if(!savedLang&&autoOpt===undefined)fail(400,'invalid');
+     return response(res,200,{ok:true,appLang:savedLang,autoTranslate:getUserAutoTranslate(user.id)});
     }
     if(route==='/api/translate'&&req.method==='POST'){
      const b=await body(req,65536);
@@ -854,7 +886,9 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const reqLang=normalizeAppLang(url.searchParams.get('lang')||req.headers['x-app-lang'],'');
      if(reqLang)setUserAppLang(user.id,reqLang);
      const effLang=reqLang||getUserAppLang(user.id);
+     const autoTranslate=getUserAutoTranslate(user.id);
      const state=getWorkspaceState(db,user);
+     if(state?.data)state.data.autoTranslateMessages=autoTranslate;
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      const coachSubscription=user.base_role==='coach'?evaluateCoachSubscription(db,user):null;
      const ua=String(req.headers['user-agent']||'');
@@ -862,16 +896,24 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       const myId=user.id,myName=user.name;
       const notMine=item=>item?.authorId?item.authorId!==myId:(item?.author&&myName?item.author!==myName:true);
       let filteredData={...state.data,messages:(state.data.messages||[]).filter(notMine),notices:(state.data.notices||[]).filter(notMine)};
-      if(effLang)filteredData=await localizeStateDataForLang(db,filteredData,effLang,user.id);
-      return response(res,200,{...state,data:filteredData,appLang:effLang,appearance,coachSubscription});
+      if(autoTranslate&&effLang)filteredData=await localizeStateDataForLang(db,filteredData,effLang,user.id);
+      return response(res,200,{...state,data:filteredData,appLang:effLang,autoTranslate,appearance,coachSubscription});
      }
-     const translations=effLang&&state?.data?await buildStateTranslationsMap(db,state.data,effLang,user.id):{};
-     return response(res,200,{...state,appLang:effLang,translations,appearance,coachSubscription});
+     const translations=autoTranslate&&effLang&&state?.data?await buildStateTranslationsMap(db,state.data,effLang,user.id):{};
+     return response(res,200,{...state,appLang:effLang,autoTranslate,translations,appearance,coachSubscription});
     }
     if(route==='/api/messages'&&req.method==='POST'){
      const b=await body(req,32768);
-     const gid=str(b?.groupId,150),chatId=str(b?.chatId,150),msgText=str(b?.text,4000);
+     const gid=str(b?.groupId,150),chatId=str(b?.chatId,150);
+     let msgText=str(b?.text,4000);
      if(!gid||!msgText)fail(400,'invalid');
+     const rawSenderLang=normalizeAppLang(b?.lang||req.headers['x-app-lang'],'')||getUserAppLang(user.id);
+     const outTargetLang=normalizeAppLang(b?.translateTo,'');
+     if(outTargetLang&&outTargetLang!==rawSenderLang){
+      const trOut=await translateText(db,msgText,outTargetLang,{sourceLang:rawSenderLang});
+      if(trOut)msgText=str(trOut,4000)||msgText;
+     }
+     const effMsgLang=outTargetLang||rawSenderLang;
      const rawId=str(b?.id,150);
      const msgId=/^[a-zA-Z0-9_-]{4,150}$/.test(rawId)?rawId:('message-'+id());
      const a=groupAccess(user,gid);
@@ -893,10 +935,9 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      let createdNew=false;
      db.exec('BEGIN IMMEDIATE');
      try{
-      const senderLang=normalizeAppLang(b?.lang||req.headers['x-app-lang'],'')||getUserAppLang(user.id);
       if(!existing){
        const val={title:'',text:msgText,author:user.name,from:user.name,createdAt:nowIso,date:nowIso};
-       if(senderLang)val.lang=senderLang;
+       if(effMsgLang)val.lang=effMsgLang;
        if(chatId)val.chatId=chatId;
        run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',msgId,gid,user.id,JSON.stringify(val));
        if(chatId&&roomVal?.isDirect&&Array.isArray(roomVal.leftBy)&&roomVal.leftBy.length){
@@ -916,7 +957,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      }catch(err){db.exec('ROLLBACK');throw err}
      if(createdNew){
       const gName=a.g?.name||'';
-      const senderLang=normalizeAppLang(b?.lang||req.headers['x-app-lang'],'')||getUserAppLang(user.id);
+      const senderLang=effMsgLang;
       const liveMsg={id:msgId,group:gid,chatId:chatId||'',title:'',text:msgText,author:user.name,from:user.name,authorId:user.id,createdAt:nowIso,date:nowIso,lang:senderLang};
       if(chatId&&roomVal){
        const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
@@ -924,15 +965,15 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
        if(pushTargets.length){
         const roomLabel=roomVal.title?roomVal.title+(gName?' · '+gName:''):(gName||'');
-        push.sendToUsers(pushTargets,async lang=>{
-         const trMsg=await translateText(db,msgText,lang,{sourceLang:senderLang});
+        push.sendToUsers(pushTargets,async(lang,_sub,autoTr)=>{
+         const trMsg=autoTr?await translateText(db,msgText,lang,{sourceLang:senderLang}):msgText;
          return{title:'☷ '+(roomLabel||pushText(lang,'newMessage')),body:`${user.name}: ${trMsg}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'+chatId),ntf:'msg|'+msgId+'|'+gid+'|'+chatId,tag:'msg-'+msgId};
         }).catch(()=>{});
        }
       }else{
        broadcastToGroup(gid,{kind:'message',groupId:gid,groupName:gName,chatId:'',chatTitle:'',msgId,actorId:user.id,actorLang:senderLang,ts:nowMs,msg:liveMsg});
-       push.notifyGroup(gid,user.id,async lang=>{
-        const trMsg=await translateText(db,msgText,lang,{sourceLang:senderLang});
+       push.notifyGroup(gid,user.id,async(lang,_sub,autoTr)=>{
+        const trMsg=autoTr?await translateText(db,msgText,lang,{sourceLang:senderLang}):msgText;
         return{title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${trMsg}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'),ntf:'msg|'+msgId+'|'+gid+'|',tag:'msg-'+msgId};
        }).catch(()=>{});
       }
@@ -2056,11 +2097,11 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
      if(pushTargets.length){
       const gName=a.g?.name||'';
-      push.sendToUsers(pushTargets,async lang=>{
-       const [trT,trB]=await Promise.all([
+      push.sendToUsers(pushTargets,async(lang,_sub,autoTr)=>{
+       const [trT,trB]=autoTr?await Promise.all([
         title?translateText(db,title,lang,{sourceLang:senderLang}):'',
         noticeText?translateText(db,noticeText,lang,{sourceLang:senderLang}):''
-       ]);
+       ]):[title,noticeText];
        return{title:'📢 '+(trT||pushText(lang,'newNotice'))+(gName?' · '+gName:''),body:trB||trT,url:'/app/?ntf='+encodeURIComponent(`ntc|${nid}|${gid}`),ntf:`ntc|${nid}|${gid}`,tag:'ntc-'+nid};
       }).catch(()=>{});
      }

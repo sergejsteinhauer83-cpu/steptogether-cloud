@@ -489,14 +489,19 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
     }
   }
 
-  function resolveUserPrefLang(userId, fallbackLang = 'en') {
-    if (!userId) return normalizeAppLang(fallbackLang, 'en');
+  function resolveUserPrefMeta(userId, fallbackLang = 'en') {
+    if (!userId) return { lang: normalizeAppLang(fallbackLang, 'en'), autoTranslate: false };
     try {
       const raw = db.prepare('SELECT value FROM preferences WHERE user_id=?').get(userId)?.value;
-      const appLang = normalizeAppLang(safeJson(raw, {})?.appLang, '');
-      if (appLang) return appLang;
+      const parsed = safeJson(raw, {});
+      const appLang = normalizeAppLang(parsed?.appLang, '');
+      const autoTranslate = Boolean(parsed?.autoTranslate);
+      return { lang: appLang || normalizeAppLang(fallbackLang, 'en'), autoTranslate };
     } catch {}
-    return normalizeAppLang(fallbackLang, 'en');
+    return { lang: normalizeAppLang(fallbackLang, 'en'), autoTranslate: false };
+  }
+  function resolveUserPrefLang(userId, fallbackLang = 'en') {
+    return resolveUserPrefMeta(userId, fallbackLang).lang;
   }
 
   async function sendToUsers(userIds, buildPayloadForLang) {
@@ -508,18 +513,18 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
       .all(...uniqueIds);
     if (!subs.length) return { sent: 0, failed: 0 };
 
-    const langByUser = new Map();
+    const metaByUser = new Map();
     for (const sub of subs) {
-      if (!langByUser.has(sub.user_id)) {
-        langByUser.set(sub.user_id, resolveUserPrefLang(sub.user_id, sub.lang || 'en'));
+      if (!metaByUser.has(sub.user_id)) {
+        metaByUser.set(sub.user_id, resolveUserPrefMeta(sub.user_id, sub.lang || 'en'));
       }
     }
 
     const results = await Promise.all(
       subs.map(async (sub) => {
-        const effLang = langByUser.get(sub.user_id) || normalizeAppLang(sub.lang, 'en');
+        const meta = metaByUser.get(sub.user_id) || { lang: normalizeAppLang(sub.lang, 'en'), autoTranslate: false };
         const payload = typeof buildPayloadForLang === 'function'
-          ? await buildPayloadForLang(effLang, sub)
+          ? await buildPayloadForLang(meta.lang, sub, meta.autoTranslate)
           : buildPayloadForLang;
         return deliverOne(sub, payload);
       })
@@ -592,8 +597,8 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
           if (seenCheck.get(dedupKey)) continue;
           seenInsert.run(dedupKey, nowMs);
           const gName = groupNames.get(ev.group_id) || '';
-          const res = await sendToUsers([uid], async (lang) => {
-            const trTitle = await translateText(db, ev.title || '', lang);
+          const res = await sendToUsers([uid], async (lang, _sub, autoTr) => {
+            const trTitle = autoTr ? await translateText(db, ev.title || '', lang) : (ev.title || '');
             return {
               title: `⏰ ${pushText(lang, 'reminderSoon')}${gName ? ' · ' + gName : ''}`,
               body: `${trTitle} · ${ev.date} ${ev.start}`,
