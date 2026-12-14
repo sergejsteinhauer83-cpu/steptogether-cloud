@@ -8,180 +8,264 @@ import {
   sign
 } from 'node:crypto';
 import { isIP } from 'node:net';
+import { normalizeAppLang, translateText } from './translate.mjs';
 
 const DEFAULT_SUBJECT = 'mailto:admin@steptogether.app';
 const DEDUP_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
 const PUSH_COPY = {
   ru: {
-    newEvent: 'Новое занятие',
-    newSeries: 'Новое регулярное расписание',
-    updatedEvent: 'Занятие изменено',
-    cancelledEvent: 'Занятие отменено',
-    restoredEvent: 'Занятие восстановлено',
-    reminderSoon: 'Скоро занятие',
-    paidConfirmed: 'Оплата подтверждена',
-    payClaimed: 'Отмечена оплата в PayPal',
-    payRejected: 'Перевод пока не поступил в PayPal',
-    newPayment: 'Новое напоминание об оплате',
-    attPresent: 'На занятии',
-    attAbsent: 'Не на занятии',
-    absenceReported: 'Пропуск занятия',
-    absenceCleared: 'Будет на занятии',
-    newNotice: 'Новое объявление',
-    newMessage: 'Новое сообщение',
-    newMedia: 'Новый материал в медиатеке',
-    testTitle: 'StepTogether',
-    testBody: 'Фоновые уведомления работают!'
+    newEvent: 'Новое занятие', newSeries: 'Новое регулярное расписание', updatedEvent: 'Занятие изменено',
+    cancelledEvent: 'Занятие отменено', restoredEvent: 'Занятие восстановлено', reminderSoon: 'Скоро занятие',
+    paidConfirmed: 'Оплата подтверждена', payClaimed: 'Отмечена оплата в PayPal', payRejected: 'Перевод пока не поступил в PayPal',
+    newPayment: 'Новое напоминание об оплате', attPresent: 'На занятии', attAbsent: 'Не на занятии',
+    absenceReported: 'Пропуск занятия', absenceCleared: 'Будет на занятии', newNotice: 'Новое объявление',
+    newMessage: 'Новое сообщение', newMedia: 'Новый материал в медиатеке', testTitle: 'StepTogether', testBody: 'Фоновые уведомления работают!'
   },
   uk: {
-    newEvent: 'Нове заняття',
-    newSeries: 'Новий регулярний розклад',
-    updatedEvent: 'Заняття змінено',
-    cancelledEvent: 'Заняття скасовано',
-    restoredEvent: 'Заняття відновлено',
-    reminderSoon: 'Незабаром заняття',
-    paidConfirmed: 'Оплату підтверджено',
-    payClaimed: 'Позначено оплату в PayPal',
-    payRejected: 'Переказ поки не надійшов у PayPal',
-    newPayment: 'Нове нагадування про оплату',
-    attPresent: 'На занятті',
-    attAbsent: 'Не на занятті',
-    absenceReported: 'Пропуск заняття',
-    absenceCleared: 'Буде на занятті',
-    newNotice: 'Нове оголошення',
-    newMessage: 'Нове повідомлення',
-    newMedia: 'Новий матеріал у медіатеці',
-    testTitle: 'StepTogether',
-    testBody: 'Фонові сповіщення працюють!'
+    newEvent: 'Нове заняття', newSeries: 'Новий регулярний розклад', updatedEvent: 'Заняття змінено',
+    cancelledEvent: 'Заняття скасовано', restoredEvent: 'Заняття відновлено', reminderSoon: 'Незабаром заняття',
+    paidConfirmed: 'Оплату підтверджено', payClaimed: 'Позначено оплату в PayPal', payRejected: 'Переказ поки не надійшов у PayPal',
+    newPayment: 'Нове нагадування про оплату', attPresent: 'На занятті', attAbsent: 'Не на занятті',
+    absenceReported: 'Пропуск заняття', absenceCleared: 'Буде на занятті', newNotice: 'Нове оголошення',
+    newMessage: 'Нове повідомлення', newMedia: 'Новий матеріал у медіатеці', testTitle: 'StepTogether', testBody: 'Фонові сповіщення працюють!'
   },
   de: {
-    newEvent: 'Neuer Termin',
-    newSeries: 'Neuer wiederkehrender Plan',
-    updatedEvent: 'Termin geändert',
-    cancelledEvent: 'Termin abgesagt',
-    restoredEvent: 'Termin wiederhergestellt',
-    reminderSoon: 'Bald beginnt der Termin',
-    paidConfirmed: 'Zahlung bestätigt',
-    payClaimed: 'PayPal-Zahlung gemeldet',
-    payRejected: 'Zahlung noch nicht bei PayPal eingegangen',
-    newPayment: 'Neue Zahlungserinnerung',
-    attPresent: 'Beim Training',
-    attAbsent: 'Nicht anwesend',
-    absenceReported: 'Abwesenheit gemeldet',
-    absenceCleared: 'Nimmt doch teil',
-    newNotice: 'Neue Ankündigung',
-    newMessage: 'Neue Nachricht',
-    newMedia: 'Neue Datei in der Mediathek',
-    testTitle: 'StepTogether',
-    testBody: 'Hintergrundbenachrichtigungen sind aktiv!'
+    newEvent: 'Neuer Termin', newSeries: 'Neuer wiederkehrender Plan', updatedEvent: 'Termin geändert',
+    cancelledEvent: 'Termin abgesagt', restoredEvent: 'Termin wiederhergestellt', reminderSoon: 'Bald beginnt der Termin',
+    paidConfirmed: 'Zahlung bestätigt', payClaimed: 'PayPal-Zahlung gemeldet', payRejected: 'Zahlung noch nicht bei PayPal eingegangen',
+    newPayment: 'Neue Zahlungserinnerung', attPresent: 'Beim Training', attAbsent: 'Nicht anwesend',
+    absenceReported: 'Abwesenheit gemeldet', absenceCleared: 'Nimmt doch teil', newNotice: 'Neue Ankündigung',
+    newMessage: 'Neue Nachricht', newMedia: 'Neue Datei in der Mediathek', testTitle: 'StepTogether', testBody: 'Hintergrundbenachrichtigungen sind aktiv!'
   },
   en: {
-    newEvent: 'New session',
-    newSeries: 'New recurring schedule',
-    updatedEvent: 'Session updated',
-    cancelledEvent: 'Session cancelled',
-    restoredEvent: 'Session restored',
-    reminderSoon: 'Upcoming session',
-    paidConfirmed: 'Payment confirmed',
-    payClaimed: 'PayPal payment reported',
-    payRejected: 'Payment not received in PayPal yet',
-    newPayment: 'New payment reminder',
-    attPresent: 'At session',
-    attAbsent: 'Not at session',
-    absenceReported: 'Absence reported',
-    absenceCleared: 'Will attend',
-    newNotice: 'New announcement',
-    newMessage: 'New message',
-    newMedia: 'New media file',
-    testTitle: 'StepTogether',
-    testBody: 'Background notifications are working!'
+    newEvent: 'New session', newSeries: 'New recurring schedule', updatedEvent: 'Session updated',
+    cancelledEvent: 'Session cancelled', restoredEvent: 'Session restored', reminderSoon: 'Upcoming session',
+    paidConfirmed: 'Payment confirmed', payClaimed: 'PayPal payment reported', payRejected: 'Payment not received in PayPal yet',
+    newPayment: 'New payment reminder', attPresent: 'At session', attAbsent: 'Not at session',
+    absenceReported: 'Absence reported', absenceCleared: 'Will attend', newNotice: 'New announcement',
+    newMessage: 'New message', newMedia: 'New media file', testTitle: 'StepTogether', testBody: 'Background notifications are working!'
   },
   pl: {
-    newEvent: 'Nowe zajęcia',
-    newSeries: 'Nowy stały harmonogram',
-    updatedEvent: 'Zajęcia zmienione',
-    cancelledEvent: 'Zajęcia odwołane',
-    restoredEvent: 'Zajęcia przywrócone',
-    reminderSoon: 'Wkrótce zajęcia',
-    paidConfirmed: 'Płatność potwierdzona',
-    payClaimed: 'Zgłoszono wpłatę PayPal',
-    payRejected: 'Wpłata nie dotarła jeszcze na PayPal',
-    newPayment: 'Nowe przypomnienie o płatności',
-    attPresent: 'Na zajęciach',
-    attAbsent: 'Nieobecny na zajęciach',
-    absenceReported: 'Zgłoszono nieobecność',
-    absenceCleared: 'Będzie na zajęciach',
-    newNotice: 'Nowe ogłoszenie',
-    newMessage: 'Nowa wiadomość',
-    newMedia: 'Nowy materiał w bibliotece',
-    testTitle: 'StepTogether',
-    testBody: 'Powiadomienia w tle działają!'
+    newEvent: 'Nowe zajęcia', newSeries: 'Nowy stały harmonogram', updatedEvent: 'Zajęcia zmienione',
+    cancelledEvent: 'Zajęcia odwołane', restoredEvent: 'Zajęcia przywrócone', reminderSoon: 'Wkrótce zajęcia',
+    paidConfirmed: 'Płatność potwierdzona', payClaimed: 'Zgłoszono wpłatę PayPal', payRejected: 'Wpłata nie dotarła jeszcze na PayPal',
+    newPayment: 'Nowe przypomnienie o płatności', attPresent: 'Na zajęciach', attAbsent: 'Nieobecny na zajęciach',
+    absenceReported: 'Zgłoszono nieobecność', absenceCleared: 'Będzie na zajęciach', newNotice: 'Nowe ogłoszenie',
+    newMessage: 'Nowa wiadomość', newMedia: 'Nowy materiał w bibliotece', testTitle: 'StepTogether', testBody: 'Powiadomienia w tle działają!'
   },
   fr: {
-    newEvent: 'Nouvelle séance',
-    newSeries: 'Nouveau planning récurrent',
-    updatedEvent: 'Séance modifiée',
-    cancelledEvent: 'Séance annulée',
-    restoredEvent: 'Séance rétablie',
-    reminderSoon: 'Séance bientôt',
-    paidConfirmed: 'Paiement confirmé',
-    payClaimed: 'Paiement PayPal signalé',
-    payRejected: 'Paiement non reçu sur PayPal',
-    newPayment: 'Nouveau rappel de paiement',
-    attPresent: 'Présent à la séance',
-    attAbsent: 'Absent à la séance',
-    absenceReported: 'Absence signalée',
-    absenceCleared: 'Sera présent',
-    newNotice: 'Nouvelle annonce',
-    newMessage: 'Nouveau message',
-    testTitle: 'StepTogether',
-    testBody: 'Les notifications en arrière-plan fonctionnent !'
+    newEvent: 'Nouvelle séance', newSeries: 'Nouveau planning récurrent', updatedEvent: 'Séance modifiée',
+    cancelledEvent: 'Séance annulée', restoredEvent: 'Séance rétablie', reminderSoon: 'Séance bientôt',
+    paidConfirmed: 'Paiement confirmé', payClaimed: 'Paiement PayPal signalé', payRejected: 'Paiement non reçu sur PayPal',
+    newPayment: 'Nouveau rappel de paiement', attPresent: 'Présent à la séance', attAbsent: 'Absent à la séance',
+    absenceReported: 'Absence signalée', absenceCleared: 'Sera présent', newNotice: 'Nouvelle annonce',
+    newMessage: 'Nouveau message', newMedia: 'Nouveau fichier média', testTitle: 'StepTogether', testBody: 'Les notifications en arrière-plan fonctionnent !'
   },
   es: {
-    newEvent: 'Nueva sesión',
-    newSeries: 'Nuevo horario recurrente',
-    updatedEvent: 'Sesión modificada',
-    cancelledEvent: 'Sesión cancelada',
-    restoredEvent: 'Sesión restablecida',
-    reminderSoon: 'Sesión próxima',
-    paidConfirmed: 'Pago confirmado',
-    payClaimed: 'Pago por PayPal enviado',
-    payRejected: 'Pago aún no recibido en PayPal',
-    newPayment: 'Nuevo recordatorio de pago',
-    attPresent: 'En la sesión',
-    attAbsent: 'No está en la sesión',
-    absenceReported: 'Ausencia avisada',
-    absenceCleared: 'Asistirá a la sesión',
-    newNotice: 'Nuevo aviso',
-    newMessage: 'Nuevo mensaje',
-    testTitle: 'StepTogether',
-    testBody: '¡Las notificaciones en segundo plano funcionan!'
+    newEvent: 'Nueva sesión', newSeries: 'Nuevo horario recurrente', updatedEvent: 'Sesión modificada',
+    cancelledEvent: 'Sesión cancelada', restoredEvent: 'Sesión restablecida', reminderSoon: 'Sesión próxima',
+    paidConfirmed: 'Pago confirmado', payClaimed: 'Pago por PayPal enviado', payRejected: 'Pago aún no recibido en PayPal',
+    newPayment: 'Nuevo recordatorio de pago', attPresent: 'En la sesión', attAbsent: 'No está en la sesión',
+    absenceReported: 'Ausencia avisada', absenceCleared: 'Asistirá a la sesión', newNotice: 'Nuevo aviso',
+    newMessage: 'Nuevo mensaje', newMedia: 'Nuevo archivo multimedia', testTitle: 'StepTogether', testBody: '¡Las notificaciones en segundo plano funcionan!'
   },
   it: {
-    newEvent: 'Nuova lezione',
-    newSeries: 'Nuovo calendario ricorrente',
-    updatedEvent: 'Lezione modificata',
-    cancelledEvent: 'Lezione annullata',
-    restoredEvent: 'Lezione ripristinata',
-    reminderSoon: 'Lezione tra poco',
-    paidConfirmed: 'Pagamento confermato',
-    payClaimed: 'Pagamento PayPal segnalato',
-    payRejected: 'Pagamento non ancora ricevuto su PayPal',
-    newPayment: 'Nuovo promemoria di pagamento',
-    attPresent: 'Alla lezione',
-    attAbsent: 'Assente alla lezione',
-    absenceReported: 'Assenza segnalata',
-    absenceCleared: 'Sarà presente',
-    newNotice: 'Nuovo avviso',
-    newMessage: 'Nuovo messaggio',
-    testTitle: 'StepTogether',
-    testBody: 'Le notifiche in background funzionano!'
+    newEvent: 'Nuova lezione', newSeries: 'Nuovo calendario ricorrente', updatedEvent: 'Lezione modificata',
+    cancelledEvent: 'Lezione annullata', restoredEvent: 'Lezione ripristinata', reminderSoon: 'Lezione tra poco',
+    paidConfirmed: 'Pagamento confermato', payClaimed: 'Pagamento PayPal segnalato', payRejected: 'Pagamento non ancora ricevuto su PayPal',
+    newPayment: 'Nuovo promemoria di pagamento', attPresent: 'Alla lezione', attAbsent: 'Assente alla lezione',
+    absenceReported: 'Assenza segnalata', absenceCleared: 'Sarà presente', newNotice: 'Nuovo avviso',
+    newMessage: 'Nuovo messaggio', newMedia: 'Nuovo file multimediale', testTitle: 'StepTogether', testBody: 'Le notifiche in background funzionano!'
+  },
+  cs: {
+    newEvent: 'Nová lekce', newSeries: 'Nový pravidelný rozvrh', updatedEvent: 'Lekce změněna',
+    cancelledEvent: 'Lekce zrušena', restoredEvent: 'Lekce obnovena', reminderSoon: 'Brzy lekce',
+    paidConfirmed: 'Platba potvrzena', payClaimed: 'Nahlášena platba PayPal', payRejected: 'Platba zatím nedorazila na PayPal',
+    newPayment: 'Nová připomínka platby', attPresent: 'Na lekci', attAbsent: 'Nepřítomen na lekci',
+    absenceReported: 'Nahlášena neúčast', absenceCleared: 'Zúčastní se', newNotice: 'Nové oznámení',
+    newMessage: 'Nová zpráva', newMedia: 'Nový soubor v médiích', testTitle: 'StepTogether', testBody: 'Oznámení na pozadí fungují!'
+  },
+  sk: {
+    newEvent: 'Nová lekcia', newSeries: 'Nový pravidelný rozvrh', updatedEvent: 'Lekcia zmenená',
+    cancelledEvent: 'Lekcia zrušená', restoredEvent: 'Lekcia obnovená', reminderSoon: 'Čoskoro lekcia',
+    paidConfirmed: 'Platba potvrdená', payClaimed: 'Nahlásená platba PayPal', payRejected: 'Platba zatiaľ neprišla na PayPal',
+    newPayment: 'Nová pripomienka platby', attPresent: 'Na lekcii', attAbsent: 'Neprítomný na lekcii',
+    absenceReported: 'Nahlásená neúčasť', absenceCleared: 'Zúčastní sa', newNotice: 'Nové oznámenie',
+    newMessage: 'Nová správa', newMedia: 'Nový súbor v médiách', testTitle: 'StepTogether', testBody: 'Upozornenia na pozadí fungujú!'
+  },
+  pt: {
+    newEvent: 'Nova aula', newSeries: 'Novo horário recorrente', updatedEvent: 'Aula alterada',
+    cancelledEvent: 'Aula cancelada', restoredEvent: 'Aula restaurada', reminderSoon: 'Aula em breve',
+    paidConfirmed: 'Pagamento confirmado', payClaimed: 'Pagamento PayPal informado', payRejected: 'Pagamento ainda não recebido no PayPal',
+    newPayment: 'Novo lembrete de pagamento', attPresent: 'Presente na aula', attAbsent: 'Ausente na aula',
+    absenceReported: 'Ausência informada', absenceCleared: 'Irá comparecer', newNotice: 'Novo aviso',
+    newMessage: 'Nova mensagem', newMedia: 'Novo ficheiro multimédia', testTitle: 'StepTogether', testBody: 'As notificações em segundo plano estão ativas!'
+  },
+  nl: {
+    newEvent: 'Nieuwe les', newSeries: 'Nieuw vast rooster', updatedEvent: 'Les gewijzigd',
+    cancelledEvent: 'Les geannuleerd', restoredEvent: 'Les hersteld', reminderSoon: 'Les begint binnenkort',
+    paidConfirmed: 'Betaling bevestigd', payClaimed: 'PayPal-betaling gemeld', payRejected: 'Betaling nog niet ontvangen op PayPal',
+    newPayment: 'Nieuwe betalingsherinnering', attPresent: 'Aanwezig bij les', attAbsent: 'Niet aanwezig',
+    absenceReported: 'Afwezigheid gemeld', absenceCleared: 'Komt toch', newNotice: 'Nieuwe aankondiging',
+    newMessage: 'Nieuw bericht', newMedia: 'Nieuw mediabestand', testTitle: 'StepTogether', testBody: 'Achtergrondmeldingen werken!'
+  },
+  da: {
+    newEvent: 'Ny træning', newSeries: 'Nyt fast skema', updatedEvent: 'Træning ændret',
+    cancelledEvent: 'Træning aflyst', restoredEvent: 'Træning genoprettet', reminderSoon: 'Træning starter snart',
+    paidConfirmed: 'Betaling bekræftet', payClaimed: 'PayPal-betaling registreret', payRejected: 'Betaling endnu ikke modtaget på PayPal',
+    newPayment: 'Ny betalingspåmindelse', attPresent: 'Til stede', attAbsent: 'Ikke til stede',
+    absenceReported: 'Fravær meldt', absenceCleared: 'Deltager alligevel', newNotice: 'Ny meddelelse',
+    newMessage: 'Ny besked', newMedia: 'Ny mediefil', testTitle: 'StepTogether', testBody: 'Baggrundsnotifikationer virker!'
+  },
+  sv: {
+    newEvent: 'Ny träning', newSeries: 'Nytt fast schema', updatedEvent: 'Träning ändrad',
+    cancelledEvent: 'Träning inställd', restoredEvent: 'Träning återställd', reminderSoon: 'Träning börjar snart',
+    paidConfirmed: 'Betalning bekräftad', payClaimed: 'PayPal-betalning rapporterad', payRejected: 'Betalning har ännu inte inkommit på PayPal',
+    newPayment: 'Ny betalningspåminnelse', attPresent: 'Närvarande', attAbsent: 'Frånvarande',
+    absenceReported: 'Frånvaro anmäld', absenceCleared: 'Kommer att delta', newNotice: 'Nytt meddelande',
+    newMessage: 'Nytt chattmeddelande', newMedia: 'Ny mediafil', testTitle: 'StepTogether', testBody: 'Bakgrundsnotiser fungerar!'
+  },
+  nb: {
+    newEvent: 'Ny trening', newSeries: 'Ny fast timeplan', updatedEvent: 'Trening endret',
+    cancelledEvent: 'Trening avlyst', restoredEvent: 'Trening gjenopprettet', reminderSoon: 'Trening starter snart',
+    paidConfirmed: 'Betaling bekreftet', payClaimed: 'PayPal-betaling meldt', payRejected: 'Betaling ennå ikke mottatt på PayPal',
+    newPayment: 'Ny betalingspåminnelse', attPresent: 'Til stede', attAbsent: 'Ikke til stede',
+    absenceReported: 'Fravær meldt', absenceCleared: 'Deltar likevel', newNotice: 'Ny kunngjøring',
+    newMessage: 'Ny melding', newMedia: 'Ny mediefil', testTitle: 'StepTogether', testBody: 'Bakgrunnsvarsler fungerer!'
+  },
+  fi: {
+    newEvent: 'Uusi harjoitus', newSeries: 'Uusi toistuva aikataulu', updatedEvent: 'Harjoitus muuttunut',
+    cancelledEvent: 'Harjoitus peruttu', restoredEvent: 'Harjoitus palautettu', reminderSoon: 'Harjoitus alkaa pian',
+    paidConfirmed: 'Maksu vahvistettu', payClaimed: 'PayPal-maksu ilmoitettu', payRejected: 'Maksu ei ole vielä saapunut PayPaliin',
+    newPayment: 'Uusi maksumuistutus', attPresent: 'Paikalla', attAbsent: 'Poissa',
+    absenceReported: 'Poissaolo ilmoitettu', absenceCleared: 'Osallistuu', newNotice: 'Uusi ilmoitus',
+    newMessage: 'Uusi viesti', newMedia: 'Uusi mediatiedosto', testTitle: 'StepTogether', testBody: 'Taustailmoitukset toimivat!'
+  },
+  et: {
+    newEvent: 'Uus treening', newSeries: 'Uus püsiajakava', updatedEvent: 'Treening muudetud',
+    cancelledEvent: 'Treening tühistatud', restoredEvent: 'Treening taastatud', reminderSoon: 'Treening algab peagi',
+    paidConfirmed: 'Makse kinnitatud', payClaimed: 'PayPali makse märgitud', payRejected: 'Makse pole veel PayPali laekunud',
+    newPayment: 'Uus makse meeldetuletus', attPresent: 'Kohal', attAbsent: 'Puudub',
+    absenceReported: 'Puudumisest teatatud', absenceCleared: 'Osaleb', newNotice: 'Uus teadaanne',
+    newMessage: 'Uus sõnum', newMedia: 'Uus meediafail', testTitle: 'StepTogether', testBody: 'Taustateavitused töötavad!'
+  },
+  lv: {
+    newEvent: 'Jauns treniņš', newSeries: 'Jauns regulārs grafiks', updatedEvent: 'Treniņš mainīts',
+    cancelledEvent: 'Treniņš atcelts', restoredEvent: 'Treniņš atjaunots', reminderSoon: 'Drīz sāksies treniņš',
+    paidConfirmed: 'Maksājums apstiprināts', payClaimed: 'Atzīmēts PayPal maksājums', payRejected: 'Maksājums vēl nav saņemts PayPal',
+    newPayment: 'Jauns maksājuma atgādinājums', attPresent: 'Nodarbībā', attAbsent: 'Nav nodarbībā',
+    absenceReported: 'Paziņots par kavējumu', absenceCleared: 'Piedalīsies', newNotice: 'Jauns paziņojums',
+    newMessage: 'Jauna ziņa', newMedia: 'Jauns multivides fails', testTitle: 'StepTogether', testBody: 'Fona paziņojumi darbojas!'
+  },
+  lt: {
+    newEvent: 'Nauja treniruotė', newSeries: 'Naujas nuolatinis tvarkaraštis', updatedEvent: 'Treniruotė pakeista',
+    cancelledEvent: 'Treniruotė atšaukta', restoredEvent: 'Treniruotė atkurta', reminderSoon: 'Netrukus treniruotė',
+    paidConfirmed: 'Mokėjimas patvirtintas', payClaimed: 'Pažymėtas PayPal mokėjimas', payRejected: 'Mokėjimas dar negautas į PayPal',
+    newPayment: 'Naujas mokėjimo priminimas', attPresent: 'Treniruotėje', attAbsent: 'Nėra treniruotėje',
+    absenceReported: 'Pranešta apie neatvykimą', absenceCleared: 'Dalyvaus', newNotice: 'Naujas skelbimas',
+    newMessage: 'Nauja žinutė', newMedia: 'Naujas medijos failas', testTitle: 'StepTogether', testBody: 'Foniniai pranešimai veikia!'
+  },
+  ro: {
+    newEvent: 'Antrenament nou', newSeries: 'Program recurent nou', updatedEvent: 'Antrenament modificat',
+    cancelledEvent: 'Antrenament anulat', restoredEvent: 'Antrenament restabilit', reminderSoon: 'Antrenament în curând',
+    paidConfirmed: 'Plată confirmată', payClaimed: 'Plată PayPal raportată', payRejected: 'Plata nu a sosit încă în PayPal',
+    newPayment: 'Memento nou de plată', attPresent: 'Prezent', attAbsent: 'Absent',
+    absenceReported: 'Absență anunțată', absenceCleared: 'Va participa', newNotice: 'Anunț nou',
+    newMessage: 'Mesaj nou', newMedia: 'Fișier media nou', testTitle: 'StepTogether', testBody: 'Notificările în fundal funcționează!'
+  },
+  bg: {
+    newEvent: 'Нова тренировка', newSeries: 'Нов редовен график', updatedEvent: 'Тренировката е променена',
+    cancelledEvent: 'Тренировката е отменена', restoredEvent: 'Тренировката е възстановена', reminderSoon: 'Скоро започва тренировка',
+    paidConfirmed: 'Плащането е потвърдено', payClaimed: 'Отбелязано плащане в PayPal', payRejected: 'Преводът още не е постъпил в PayPal',
+    newPayment: 'Ново напомняне за плащане', attPresent: 'На тренировка', attAbsent: 'Отсъства',
+    absenceReported: 'Съобщено отсъствие', absenceCleared: 'Ще присъства', newNotice: 'Ново съобщение',
+    newMessage: 'Ново съобщение в чата', newMedia: 'Нов медиен файл', testTitle: 'StepTogether', testBody: 'Фоновите известия работят!'
+  },
+  hu: {
+    newEvent: 'Új edzés', newSeries: 'Új rendszeres órarend', updatedEvent: 'Edzés módosítva',
+    cancelledEvent: 'Edzés elmarad', restoredEvent: 'Edzés visszaállítva', reminderSoon: 'Hamarosan kezdődik az edzés',
+    paidConfirmed: 'Befizetés megerősítve', payClaimed: 'PayPal-fizetés jelezve', payRejected: 'A befizetés még nem érkezett meg PayPalra',
+    newPayment: 'Új fizetési emlékeztető', attPresent: 'Jelen van', attAbsent: 'Hiányzik',
+    absenceReported: 'Hiányzás jelezve', absenceCleared: 'Részt vesz', newNotice: 'Új közlemény',
+    newMessage: 'Új üzenet', newMedia: 'Új médiafájl', testTitle: 'StepTogether', testBody: 'A háttérértesítések működnek!'
+  },
+  el: {
+    newEvent: 'Νέα προπόνηση', newSeries: 'Νέο επαναλαμβανόμενο πρόγραμμα', updatedEvent: 'Η προπόνηση άλλαξε',
+    cancelledEvent: 'Η προπόνηση ακυρώθηκε', restoredEvent: 'Η προπόνηση επανήλθε', reminderSoon: 'Προπόνηση σύντομα',
+    paidConfirmed: 'Η πληρωμή επιβεβαιώθηκε', payClaimed: 'Δηλώθηκε πληρωμή PayPal', payRejected: 'Η πληρωμή δεν ελήφθη ακόμη στο PayPal',
+    newPayment: 'Νέα υπενθύμιση πληρωμής', attPresent: 'Παρών', attAbsent: 'Απών',
+    absenceReported: 'Δηλώθηκε απουσία', absenceCleared: 'Θα παρευρεθεί', newNotice: 'Νέα ανακοίνωση',
+    newMessage: 'Νέο μήνυμα', newMedia: 'Νέο αρχείο πολυμέσων', testTitle: 'StepTogether', testBody: 'Οι ειδοποιήσεις παρασκηνίου λειτουργούν!'
+  },
+  hr: {
+    newEvent: 'Novi trening', newSeries: 'Novi redovni raspored', updatedEvent: 'Trening izmijenjen',
+    cancelledEvent: 'Trening otkazan', restoredEvent: 'Trening vraćen', reminderSoon: 'Uskoro trening',
+    paidConfirmed: 'Uplata potvrđena', payClaimed: 'Prijavljena PayPal uplata', payRejected: 'Uplata još nije stigla na PayPal',
+    newPayment: 'Novi podsjetnik za uplatu', attPresent: 'Na treningu', attAbsent: 'Nije na treningu',
+    absenceReported: 'Prijavljen izostanak', absenceCleared: 'Dolazi na trening', newNotice: 'Nova obavijest',
+    newMessage: 'Nova poruka', newMedia: 'Nova medijska datoteka', testTitle: 'StepTogether', testBody: 'Pozadinske obavijesti rade!'
+  },
+  sl: {
+    newEvent: 'Nov trening', newSeries: 'Nov redni urnik', updatedEvent: 'Trening spremenjen',
+    cancelledEvent: 'Trening odpovedan', restoredEvent: 'Trening obnovljen', reminderSoon: 'Kmalu trening',
+    paidConfirmed: 'Plačilo potrjeno', payClaimed: 'Označeno PayPal plačilo', payRejected: 'Plačilo še ni prispelo na PayPal',
+    newPayment: 'Nov opomnik za plačilo', attPresent: 'Na treningu', attAbsent: 'Odsoten',
+    absenceReported: 'Sporočena odsotnost', absenceCleared: 'Se bo udeležil', newNotice: 'Novo obvestilo',
+    newMessage: 'Novo sporočilo', newMedia: 'Nova medijska datoteka', testTitle: 'StepTogether', testBody: 'Obvestila v ozadju delujejo!'
+  },
+  sr: {
+    newEvent: 'Нови тренинг', newSeries: 'Нови редовни распоред', updatedEvent: 'Тренинг измењен',
+    cancelledEvent: 'Тренинг отказан', restoredEvent: 'Тренинг враћен', reminderSoon: 'Ускоро тренинг',
+    paidConfirmed: 'Уплата потврђена', payClaimed: 'Означена PayPal уплата', payRejected: 'Уплата још није стигла на PayPal',
+    newPayment: 'Нови подсетник за уплату', attPresent: 'На тренингу', attAbsent: 'Одсутан',
+    absenceReported: 'Пријављен изостанак', absenceCleared: 'Долази на тренинг', newNotice: 'Ново обавештење',
+    newMessage: 'Нова порука', newMedia: 'Нова медијска датотека', testTitle: 'StepTogether', testBody: 'Позадинска обавештења раде!'
+  },
+  bs: {
+    newEvent: 'Novi trening', newSeries: 'Novi redovni raspored', updatedEvent: 'Trening izmijenjen',
+    cancelledEvent: 'Trening otkazan', restoredEvent: 'Trening vraćen', reminderSoon: 'Uskoro trening',
+    paidConfirmed: 'Uplata potvrđena', payClaimed: 'Prijavljena PayPal uplata', payRejected: 'Uplata još nije stigla na PayPal',
+    newPayment: 'Novi podsjetnik za uplatu', attPresent: 'Na treningu', attAbsent: 'Odsutan',
+    absenceReported: 'Prijavljen izostanak', absenceCleared: 'Dolazi na trening', newNotice: 'Nova obavijest',
+    newMessage: 'Nova poruka', newMedia: 'Nova medijska datoteka', testTitle: 'StepTogether', testBody: 'Pozadinske obavijesti rade!'
+  },
+  sq: {
+    newEvent: 'Stërvitje e re', newSeries: 'Orar i ri i rregullt', updatedEvent: 'Stërvitja u ndryshua',
+    cancelledEvent: 'Stërvitja u anulua', restoredEvent: 'Stërvitja u rikthye', reminderSoon: 'Stërvitja fillon së shpejti',
+    paidConfirmed: 'Pagesa u konfirmua', payClaimed: 'Pagesa PayPal u raportua', payRejected: 'Pagesa ende nuk ka mbërritur në PayPal',
+    newPayment: 'Kujtesë e re pagese', attPresent: 'I pranishëm', attAbsent: 'Mungon',
+    absenceReported: 'Mungesa u njoftua', absenceCleared: 'Do të marrë pjesë', newNotice: 'Njoftim i ri',
+    newMessage: 'Mesazh i ri', newMedia: 'Skedar i ri media', testTitle: 'StepTogether', testBody: 'Njoftimet në sfond funksionojnë!'
+  },
+  mk: {
+    newEvent: 'Нов тренинг', newSeries: 'Нов редовен распоред', updatedEvent: 'Тренингот е променет',
+    cancelledEvent: 'Тренингот е откажан', restoredEvent: 'Тренингот е вратен', reminderSoon: 'Наскоро тренинг',
+    paidConfirmed: 'Уплатата е потврдена', payClaimed: 'Означена PayPal уплата', payRejected: 'Уплатата сè уште не е пристигната на PayPal',
+    newPayment: 'Нов потсетник за уплата', attPresent: 'Присутен', attAbsent: 'Отсутен',
+    absenceReported: 'Пријавено отсуство', absenceCleared: 'Ќе присуствува', newNotice: 'Ново известување',
+    newMessage: 'Нова порака', newMedia: 'Нова медиумска датотека', testTitle: 'StepTogether', testBody: 'Позадинските известувања работат!'
+  },
+  tr: {
+    newEvent: 'Yeni antrenman', newSeries: 'Yeni düzenli program', updatedEvent: 'Antrenman güncellendi',
+    cancelledEvent: 'Antrenman iptal edildi', restoredEvent: 'Antrenman geri alındı', reminderSoon: 'Yakında antrenman',
+    paidConfirmed: 'Ödeme onaylandı', payClaimed: 'PayPal ödemesi bildirildi', payRejected: 'Ödeme henüz PayPal hesabına ulaşmadı',
+    newPayment: 'Yeni ödeme hatırlatması', attPresent: 'Derste', attAbsent: 'Derste değil',
+    absenceReported: 'Devamsızlık bildirildi', absenceCleared: 'Katılacak', newNotice: 'Yeni duyuru',
+    newMessage: 'Yeni mesaj', newMedia: 'Yeni medya dosyası', testTitle: 'StepTogether', testBody: 'Arka plan bildirimleri çalışıyor!'
+  },
+  is: {
+    newEvent: 'Ný æfing', newSeries: 'Ný föst stundaskrá', updatedEvent: 'Æfingu breytt',
+    cancelledEvent: 'Æfing fellur niður', restoredEvent: 'Æfing endurheimt', reminderSoon: 'Æfing hefst bráðum',
+    paidConfirmed: 'Greiðsla staðfest', payClaimed: 'PayPal-greiðsla tilkynnt', payRejected: 'Greiðsla hefur ekki enn borist á PayPal',
+    newPayment: 'Ný greiðsluáminning', attPresent: 'Mætt(ur)', attAbsent: 'Fjarverandi',
+    absenceReported: 'Tilkynnt um fjarveru', absenceCleared: 'Mætir', newNotice: 'Ný tilkynning',
+    newMessage: 'Ný skilaboð', newMedia: 'Ný margmiðlunarskrá', testTitle: 'StepTogether', testBody: 'Bakgrunnstilkynningar virka!'
   }
 };
 
 export function pushText(lang, key) {
-  const short = String(lang || 'en').split('-')[0].toLowerCase();
+  const short = normalizeAppLang(lang, 'en');
   if (QUOTA_PUSH_COPY[key]) {
     return QUOTA_PUSH_COPY[key][short] || QUOTA_PUSH_COPY[key].en;
   }
@@ -405,6 +489,16 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
     }
   }
 
+  function resolveUserPrefLang(userId, fallbackLang = 'en') {
+    if (!userId) return normalizeAppLang(fallbackLang, 'en');
+    try {
+      const raw = db.prepare('SELECT value FROM preferences WHERE user_id=?').get(userId)?.value;
+      const appLang = normalizeAppLang(safeJson(raw, {})?.appLang, '');
+      if (appLang) return appLang;
+    } catch {}
+    return normalizeAppLang(fallbackLang, 'en');
+  }
+
   async function sendToUsers(userIds, buildPayloadForLang) {
     const uniqueIds = [...new Set((userIds || []).filter(Boolean))];
     if (!uniqueIds.length) return { sent: 0, failed: 0 };
@@ -414,10 +508,18 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
       .all(...uniqueIds);
     if (!subs.length) return { sent: 0, failed: 0 };
 
+    const langByUser = new Map();
+    for (const sub of subs) {
+      if (!langByUser.has(sub.user_id)) {
+        langByUser.set(sub.user_id, resolveUserPrefLang(sub.user_id, sub.lang || 'en'));
+      }
+    }
+
     const results = await Promise.all(
-      subs.map((sub) => {
+      subs.map(async (sub) => {
+        const effLang = langByUser.get(sub.user_id) || normalizeAppLang(sub.lang, 'en');
         const payload = typeof buildPayloadForLang === 'function'
-          ? buildPayloadForLang(sub.lang || 'ru', sub)
+          ? await buildPayloadForLang(effLang, sub)
           : buildPayloadForLang;
         return deliverOne(sub, payload);
       })
@@ -490,12 +592,16 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
           if (seenCheck.get(dedupKey)) continue;
           seenInsert.run(dedupKey, nowMs);
           const gName = groupNames.get(ev.group_id) || '';
-          const res = await sendToUsers([uid], (lang) => ({
-            title: `⏰ ${pushText(lang, 'reminderSoon')}${gName ? ' · ' + gName : ''}`,
-            body: `${ev.title} · ${ev.date} ${ev.start}`,
-            url: '/app/',
-            tag: `rem-${ev.id}-${matched}`
-          }));
+          const res = await sendToUsers([uid], async (lang) => {
+            const trTitle = await translateText(db, ev.title || '', lang);
+            return {
+              title: `⏰ ${pushText(lang, 'reminderSoon')}${gName ? ' · ' + gName : ''}`,
+              body: `${trTitle} · ${ev.date} ${ev.start}`,
+              url: `/app/?ntf=${encodeURIComponent(`evt|${ev.id}|${ev.group_id}|${ev.date || ''}`)}`,
+              ntf: `evt|${ev.id}|${ev.group_id}|${ev.date || ''}`,
+              tag: `rem-${ev.id}-${matched}`
+            };
+          });
           totalSent += res.sent;
           totalFailed += res.failed;
         }
@@ -529,7 +635,7 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
       if (pkBytes.length !== 65 || pkBytes[0] !== 0x04 || authBytes.length !== 16) {
         throw Object.assign(new Error('invalid_push_keys'), { status: 400 });
       }
-      const lang = typeof sub.lang === 'string' && sub.lang.trim() ? sub.lang.trim().slice(0, 12) : 'ru';
+      const lang = normalizeAppLang(sub.lang, '') || resolveUserPrefLang(userId, 'en');
       const ua = typeof sub.userAgent === 'string' ? sub.userAgent.trim().slice(0, 200) : '';
       db.prepare(
         `INSERT INTO push_subscriptions(endpoint,user_id,p256dh,auth,lang,user_agent,updated_at)
@@ -542,6 +648,13 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
            user_agent=excluded.user_agent,
            updated_at=excluded.updated_at`
       ).run(sub.endpoint.trim(), userId, p256dh, auth, lang, ua, Date.now());
+    },
+    updateUserLang(userId, rawLang) {
+      const clean = normalizeAppLang(rawLang, '');
+      if (!userId || !clean) return;
+      try {
+        db.prepare('UPDATE push_subscriptions SET lang=?,updated_at=? WHERE user_id=?').run(clean, Date.now(), userId);
+      } catch {}
     },
     removeSubscription(userId, { endpoint, all } = {}) {
       if (!userId) return;

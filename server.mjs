@@ -8,6 +8,7 @@ import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,normalizeNoticeAudiences,resolveNoticeTargetUserIds,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword} from './workspace-state.mjs';
 import {initPush,createPushService,pushText} from './web-push.mjs';
+import {initTranslationCache,normalizeAppLang,translateText,translateBatch,buildStateTranslationsMap,localizeStateDataForLang} from './translate.mjs';
 import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {sendConfiguredMail} from './registration-mail.mjs';
@@ -177,6 +178,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  `);
  initWorkspace(db);
  initPush(db);
+ initTranslationCache(db);
  initCloudSchema(db);
  const cloudSync=createSupabaseSync(db,{supabaseUrl,supabaseKey});
  const syncTimer=setInterval(()=>void cloudSync.flush(),5000);
@@ -184,6 +186,33 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  const push=createPushService(db,{sender:pushSender});
  const webauthn=createWebAuthnService(db,fail);
  const get=(sql,...p)=>db.prepare(sql).get(...p),all=(sql,...p)=>db.prepare(sql).all(...p),run=(sql,...p)=>db.prepare(sql).run(...p);
+ function getUserAppLang(uid){
+  if(!uid)return '';
+  try{
+   const raw=get('SELECT value FROM preferences WHERE user_id=?',uid)?.value;
+   const prefLang=normalizeAppLang(raw?JSON.parse(raw)?.appLang:'', '');
+   if(prefLang)return prefLang;
+   const subLang=normalizeAppLang(get('SELECT lang FROM push_subscriptions WHERE user_id=? ORDER BY updated_at DESC LIMIT 1',uid)?.lang,'');
+   return subLang;
+  }catch{return ''}
+ }
+ function setUserAppLang(uid,rawLang){
+  const clean=normalizeAppLang(rawLang,'');
+  if(!uid||!clean)return '';
+  try{
+   const raw=get('SELECT value FROM preferences WHERE user_id=?',uid)?.value;
+   const prefs=raw?JSON.parse(raw):{};
+   if(prefs.appLang!==clean){
+    prefs.appLang=clean;
+    run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',uid,JSON.stringify(prefs));
+   }
+   push.updateUserLang(uid,clean);
+   for(const c of sseClients){
+    if(c.userId===uid)c.lang=clean;
+   }
+  }catch{}
+  return clean;
+ }
  const normChildLoginName=v=>String(v||'').trim().replace(/\s+/g,' ').toLowerCase();
  function resolveRootChildRow(m){
   let cur=m;
@@ -326,11 +355,53 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
   if(!sseClients.size)return;
   const targets=new Set((userIds||[]).filter(uid=>uid&&uid!==excludeUserId));
   if(!targets.size)return;
-  const frame=`event: sync\ndata: ${JSON.stringify(payload)}\n${SSE_PAD}\n\n`;
+  const matching=[];
   for(const c of sseClients){
-   if(targets.has(c.userId)){
+   if(targets.has(c.userId))matching.push(c);
+  }
+  if(!matching.length)return;
+  const hasTranslatable=Boolean(payload?.msg?.text||payload?.notice?.title||payload?.notice?.text);
+  if(!hasTranslatable){
+   const frame=`event: sync\ndata: ${JSON.stringify(payload)}\n${SSE_PAD}\n\n`;
+   for(const c of matching){
     try{c.res.write(frame)}catch{sseClients.delete(c)}
    }
+   return;
+  }
+  const byLang=new Map();
+  for(const c of matching){
+   const cl=c.lang||getUserAppLang(c.userId)||'';
+   if(!byLang.has(cl))byLang.set(cl,[]);
+   byLang.get(cl).push(c);
+  }
+  const srcLang=normalizeAppLang(payload.actorLang||'','');
+  for(const [cl,clients] of byLang.entries()){
+   if(!cl||(srcLang&&cl===srcLang)){
+    const frame=`event: sync\ndata: ${JSON.stringify(payload)}\n${SSE_PAD}\n\n`;
+    for(const c of clients){
+     try{c.res.write(frame)}catch{sseClients.delete(c)}
+    }
+    continue;
+   }
+   (async()=>{
+    let locPayload=payload;
+    try{
+     if(payload.msg?.text){
+      const tr=await translateText(db,payload.msg.text,cl,{sourceLang:srcLang});
+      if(tr&&tr!==payload.msg.text)locPayload={...payload,targetLang:cl,msg:{...payload.msg,trText:tr}};
+     }else if(payload.notice){
+      const [trT,trB]=await Promise.all([
+       payload.notice.title?translateText(db,payload.notice.title,cl,{sourceLang:srcLang}):'',
+       payload.notice.text?translateText(db,payload.notice.text,cl,{sourceLang:srcLang}):''
+      ]);
+      locPayload={...payload,targetLang:cl,notice:{...payload.notice,trTitle:trT||payload.notice.title,trText:trB||payload.notice.text}};
+     }
+    }catch{}
+    const frame=`event: sync\ndata: ${JSON.stringify(locPayload)}\n${SSE_PAD}\n\n`;
+    for(const c of clients){
+     try{c.res.write(frame)}catch{sseClients.delete(c)}
+    }
+   })();
   }
  }
  function broadcastToGroup(groupId,payload,excludeUserId=''){
@@ -742,7 +813,9 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-store, no-transform, must-revalidate','Connection':'keep-alive','Content-Encoding':'identity','X-Accel-Buffering':'no'});
      res.flushHeaders?.();
      res.write(`retry: 1200\n: connected ${Date.now()} ${' '.repeat(2048)}\n\n`);
-     const client={res,userId:user.id};
+     const initStreamLang=normalizeAppLang(url.searchParams.get('lang')||req.headers['x-app-lang'],'')||getUserAppLang(user.id);
+     if(initStreamLang)setUserAppLang(user.id,initStreamLang);
+     const client={res,userId:user.id,lang:initStreamLang};
      sseClients.add(client);
      const cleanup=()=>{sseClients.delete(client)};
      req.on('close',cleanup);
@@ -763,7 +836,24 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      run('DELETE FROM native_bio_tokens WHERE user_id=?',user.id);
      return response(res,200,{ok:true});
     }
+    if(route==='/api/lang'&&req.method==='POST'){
+     const b=await body(req,4096);
+     const savedLang=setUserAppLang(user.id,b?.lang);
+     if(!savedLang)fail(400,'invalid');
+     return response(res,200,{ok:true,appLang:savedLang});
+    }
+    if(route==='/api/translate'&&req.method==='POST'){
+     const b=await body(req,65536);
+     const tl=normalizeAppLang(b?.targetLang,'');
+     if(!tl||!Array.isArray(b?.texts)||b.texts.length>120)fail(400,'invalid');
+     const cleanTexts=b.texts.map(x=>typeof x==='string'?x.slice(0,4000):'');
+     const translations=await translateBatch(db,cleanTexts,tl);
+     return response(res,200,{ok:true,targetLang:tl,translations});
+    }
     if(route==='/api/state'&&req.method==='GET'){
+     const reqLang=normalizeAppLang(url.searchParams.get('lang')||req.headers['x-app-lang'],'');
+     if(reqLang)setUserAppLang(user.id,reqLang);
+     const effLang=reqLang||getUserAppLang(user.id);
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      const coachSubscription=user.base_role==='coach'?evaluateCoachSubscription(db,user):null;
@@ -771,10 +861,12 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(ua.includes('SyncJob')&&state?.data){
       const myId=user.id,myName=user.name;
       const notMine=item=>item?.authorId?item.authorId!==myId:(item?.author&&myName?item.author!==myName:true);
-      const filteredData={...state.data,messages:(state.data.messages||[]).filter(notMine),notices:(state.data.notices||[]).filter(notMine)};
-      return response(res,200,{...state,data:filteredData,appearance,coachSubscription});
+      let filteredData={...state.data,messages:(state.data.messages||[]).filter(notMine),notices:(state.data.notices||[]).filter(notMine)};
+      if(effLang)filteredData=await localizeStateDataForLang(db,filteredData,effLang,user.id);
+      return response(res,200,{...state,data:filteredData,appLang:effLang,appearance,coachSubscription});
      }
-     return response(res,200,{...state,appearance,coachSubscription});
+     const translations=effLang&&state?.data?await buildStateTranslationsMap(db,state.data,effLang,user.id):{};
+     return response(res,200,{...state,appLang:effLang,translations,appearance,coachSubscription});
     }
     if(route==='/api/messages'&&req.method==='POST'){
      const b=await body(req,32768);
@@ -801,8 +893,10 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      let createdNew=false;
      db.exec('BEGIN IMMEDIATE');
      try{
+      const senderLang=normalizeAppLang(b?.lang||req.headers['x-app-lang'],'')||getUserAppLang(user.id);
       if(!existing){
        const val={title:'',text:msgText,author:user.name,from:user.name,createdAt:nowIso,date:nowIso};
+       if(senderLang)val.lang=senderLang;
        if(chatId)val.chatId=chatId;
        run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',msgId,gid,user.id,JSON.stringify(val));
        if(chatId&&roomVal?.isDirect&&Array.isArray(roomVal.leftBy)&&roomVal.leftBy.length){
@@ -822,18 +916,25 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      }catch(err){db.exec('ROLLBACK');throw err}
      if(createdNew){
       const gName=a.g?.name||'';
-      const liveMsg={id:msgId,group:gid,chatId:chatId||'',title:'',text:msgText,author:user.name,from:user.name,authorId:user.id,createdAt:nowIso,date:nowIso};
+      const senderLang=normalizeAppLang(b?.lang||req.headers['x-app-lang'],'')||getUserAppLang(user.id);
+      const liveMsg={id:msgId,group:gid,chatId:chatId||'',title:'',text:msgText,author:user.name,from:user.name,authorId:user.id,createdAt:nowIso,date:nowIso,lang:senderLang};
       if(chatId&&roomVal){
        const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
-       broadcastToUsers(targetUids,{kind:'message',groupId:gid,groupName:gName,chatId,chatTitle:roomVal.title||'',msgId,actorId:user.id,ts:nowMs,msg:liveMsg});
+       broadcastToUsers(targetUids,{kind:'message',groupId:gid,groupName:gName,chatId,chatTitle:roomVal.title||'',msgId,actorId:user.id,actorLang:senderLang,ts:nowMs,msg:liveMsg});
        const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
        if(pushTargets.length){
         const roomLabel=roomVal.title?roomVal.title+(gName?' · '+gName:''):(gName||'');
-        push.sendToUsers(pushTargets,lang=>({title:'☷ '+(roomLabel||pushText(lang,'newMessage')),body:`${user.name}: ${msgText}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'+chatId),ntf:'msg|'+msgId+'|'+gid+'|'+chatId,tag:'msg-'+msgId})).catch(()=>{});
+        push.sendToUsers(pushTargets,async lang=>{
+         const trMsg=await translateText(db,msgText,lang,{sourceLang:senderLang});
+         return{title:'☷ '+(roomLabel||pushText(lang,'newMessage')),body:`${user.name}: ${trMsg}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'+chatId),ntf:'msg|'+msgId+'|'+gid+'|'+chatId,tag:'msg-'+msgId};
+        }).catch(()=>{});
        }
       }else{
-       broadcastToGroup(gid,{kind:'message',groupId:gid,groupName:gName,chatId:'',chatTitle:'',msgId,actorId:user.id,ts:nowMs,msg:liveMsg});
-       push.notifyGroup(gid,user.id,lang=>({title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${msgText}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'),ntf:'msg|'+msgId+'|'+gid+'|',tag:'msg-'+msgId})).catch(()=>{});
+       broadcastToGroup(gid,{kind:'message',groupId:gid,groupName:gName,chatId:'',chatTitle:'',msgId,actorId:user.id,actorLang:senderLang,ts:nowMs,msg:liveMsg});
+       push.notifyGroup(gid,user.id,async lang=>{
+        const trMsg=await translateText(db,msgText,lang,{sourceLang:senderLang});
+        return{title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${trMsg}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'),ntf:'msg|'+msgId+'|'+gid+'|',tag:'msg-'+msgId};
+       }).catch(()=>{});
       }
      }
      const state=getWorkspaceState(db,user);
@@ -909,13 +1010,19 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      run('UPDATE events SET details=? WHERE id=?',JSON.stringify(nextDet),ev.id);
      broadcastToGroup(ev.group_id,{kind:'event-cancel',groupId:ev.group_id,actorId:user.id,ts:Date.now()});
      const gName=a.g?.name||'';
-     push.notifyGroup(ev.group_id,user.id,lang=>({
-      title:(cancelled?'✕ '+pushText(lang,'cancelledEvent'):'↩ '+pushText(lang,'restoredEvent'))+(gName?' · '+gName:''),
-      body:`${ev.title} · ${ev.date} ${ev.start}${reason?' · '+reason:''}`,
-      url:'/app/?ntf='+encodeURIComponent(`evt|${ev.id}|${ev.group_id}|${ev.date||''}`),
-      ntf:`evt|${ev.id}|${ev.group_id}|${ev.date||''}`,
-      tag:`evt-cancel-${ev.id}`
-     })).catch(()=>{});
+     push.notifyGroup(ev.group_id,user.id,async lang=>{
+      const [trEv,trReason]=await Promise.all([
+       translateText(db,ev.title||'',lang),
+       reason?translateText(db,reason,lang):''
+      ]);
+      return{
+       title:(cancelled?'✕ '+pushText(lang,'cancelledEvent'):'↩ '+pushText(lang,'restoredEvent'))+(gName?' · '+gName:''),
+       body:`${trEv} · ${ev.date} ${ev.start}${trReason?' · '+trReason:''}`,
+       url:'/app/?ntf='+encodeURIComponent(`evt|${ev.id}|${ev.group_id}|${ev.date||''}`),
+       ntf:`evt|${ev.id}|${ev.group_id}|${ev.date||''}`,
+       tag:`evt-cancel-${ev.id}`
+      };
+     }).catch(()=>{});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{...state,appearance});
@@ -981,12 +1088,16 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(notifyTargets.length){
       const gName=a.g?.name||'';
       const whoText=a.role==='parent'&&senderName&&senderName!==childName?`${childName} (${senderName})`:childName;
-      push.sendToUsers(notifyTargets,lang=>{
+      push.sendToUsers(notifyTargets,async lang=>{
        let ts='';
-       try{ts=new Intl.DateTimeFormat(lang||'ru',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Europe/Berlin'}).format(new Date(nowIso))}catch{}
+       try{ts=new Intl.DateTimeFormat(lang||'en',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Europe/Berlin'}).format(new Date(nowIso))}catch{}
+       const [trEv,trReason]=await Promise.all([
+        translateText(db,ev.title||'',lang),
+        absent&&reason?translateText(db,reason.replace(/\s+/g,' '),lang):''
+       ]);
        return{
         title:(absent?'✕ '+pushText(lang,'absenceReported'):'✓ '+pushText(lang,'absenceCleared'))+(gName?' · '+gName:''),
-        body:`${whoText} · ${ev.title} (${ev.date} ${ev.start})${absent&&reason?' — '+reason.replace(/\s+/g,' '):''}${ts?' · '+ts:''}`,
+        body:`${whoText} · ${trEv} (${ev.date} ${ev.start})${absent&&trReason?' — '+trReason:''}${ts?' · '+ts:''}`,
         url:'/app/?ntf='+encodeURIComponent(`evt|${ev.id}|${ev.group_id}|${ev.date||''}`),
         ntf:`evt|${ev.id}|${ev.group_id}|${ev.date||''}`,
         tag:`evt-abs-${ev.id}-${memberKey}`
@@ -1052,18 +1163,30 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
          newSeriesBuckets.get(bk).push(v);
         }else if(oldEv.date!==v.date||oldEv.start!==v.time||oldEv.title!==v.title){
          const gName=groupNameOf(v.group);
-         await push.notifyGroup(v.group,user.id,lang=>({title:'🔔 '+pushText(lang,'updatedEvent')+(gName?' · '+gName:''),body:`${v.title} · ${v.date} ${v.time}`,url:'/app/?ntf='+encodeURIComponent(`evt|${v.id}|${v.group}|${v.date||''}`),ntf:`evt|${v.id}|${v.group}|${v.date||''}`,tag:'evt-'+v.id}));
+         await push.notifyGroup(v.group,user.id,async lang=>{
+          const trTitle=await translateText(db,v.title||'',lang);
+          return{title:'🔔 '+pushText(lang,'updatedEvent')+(gName?' · '+gName:''),body:`${trTitle} · ${v.date} ${v.time}`,url:'/app/?ntf='+encodeURIComponent(`evt|${v.id}|${v.group}|${v.date||''}`),ntf:`evt|${v.id}|${v.group}|${v.date||''}`,tag:'evt-'+v.id};
+         });
         }
        }else if(op.entity==='notice'&&!prevNotice.get(v.id)){
         const gName=groupNameOf(v.group);
-        await push.notifyGroup(v.group,user.id,lang=>({title:'☷ '+pushText(lang,'newNotice')+(gName?' · '+gName:''),body:(v.title?v.title+': ':'')+(v.text||''),url:'/app/?ntf='+encodeURIComponent(`ntc|${v.id}|${v.group}`),ntf:`ntc|${v.id}|${v.group}`,tag:'ntc-'+v.id}));
+        await push.notifyGroup(v.group,user.id,async lang=>{
+         const [trT,trB]=await Promise.all([v.title?translateText(db,v.title,lang):'',v.text?translateText(db,v.text,lang):'']);
+         return{title:'☷ '+pushText(lang,'newNotice')+(gName?' · '+gName:''),body:(trT?trT+': ':'')+(trB||''),url:'/app/?ntf='+encodeURIComponent(`ntc|${v.id}|${v.group}`),ntf:`ntc|${v.id}|${v.group}`,tag:'ntc-'+v.id};
+        });
        }else if(op.entity==='message'&&!prevMsg.get(v.id)){
         const gName=groupNameOf(v.group);
-        await push.notifyGroup(v.group,user.id,lang=>({title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${v.text||''}`,url:'/app/?ntf='+encodeURIComponent(`msg|${v.id}|${v.group}|${v.chatId||''}`),ntf:`msg|${v.id}|${v.group}|${v.chatId||''}`,tag:'msg-'+v.id}));
+        await push.notifyGroup(v.group,user.id,async lang=>{
+         const trB=await translateText(db,v.text||'',lang);
+         return{title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${trB}`,url:'/app/?ntf='+encodeURIComponent(`msg|${v.id}|${v.group}|${v.chatId||''}`),ntf:`msg|${v.id}|${v.group}|${v.chatId||''}`,tag:'msg-'+v.id};
+        });
        }else if(op.entity==='payment'&&!prevPay.get(v.id)){
         const gName=groupNameOf(v.group);
         const recIds=[...new Set(all("SELECT DISTINCT m.user_id,u.email,m.role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.group_id=? AND m.role IN ('parent','student')",v.group).filter(r=>!(r.role==='student'&&/^child-[a-zA-Z0-9_-]+@invite\.local$/.test(String(r.email||'')))).map(r=>r.user_id).filter(uid=>uid&&uid!==user.id))];
-        if(recIds.length)await push.sendToUsers(recIds,lang=>({title:'€ '+pushText(lang,'newPayment')+(gName?' · '+gName:''),body:`${v.title}${v.amount?' · '+v.amount:''} · ${v.dueDate}`,url:'/app/?ntf='+encodeURIComponent(`pay|${v.id}|${v.group}`),ntf:`pay|${v.id}|${v.group}`,tag:'pay-'+v.id}));
+        if(recIds.length)await push.sendToUsers(recIds,async lang=>{
+         const trT=await translateText(db,v.title||'',lang);
+         return{title:'€ '+pushText(lang,'newPayment')+(gName?' · '+gName:''),body:`${trT}${v.amount?' · '+v.amount:''} · ${v.dueDate}`,url:'/app/?ntf='+encodeURIComponent(`pay|${v.id}|${v.group}`),ntf:`pay|${v.id}|${v.group}`,tag:'pay-'+v.id};
+        });
        }else if(op.entity==='attendance'){
         let oldEntries={};try{oldEntries=JSON.parse(prevAtt.get(v.id)||'{}')?.entries||{}}catch{}
         const newEntries=v.entries&&typeof v.entries==='object'?v.entries:{};
@@ -1084,7 +1207,10 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        const first=arr[0];if(!first)continue;
        const gName=groupNameOf(first.group);
        const isSeries=arr.length>1;
-       await push.notifyGroup(first.group,user.id,lang=>({title:(isSeries?'🔁 '+pushText(lang,'newSeries'):'🔔 '+pushText(lang,'newEvent'))+(gName?' · '+gName:''),body:`${first.title}${isSeries?' ('+arr.length+')':''} · ${first.date} ${first.time}`,url:'/app/?ntf='+encodeURIComponent(`evt|${first.id}|${first.group}|${first.date||''}`),ntf:`evt|${first.id}|${first.group}|${first.date||''}`,tag:isSeries?'series-'+(first.seriesId||first.id):'evt-'+first.id}));
+       await push.notifyGroup(first.group,user.id,async lang=>{
+        const trTitle=await translateText(db,first.title||'',lang);
+        return{title:(isSeries?'🔁 '+pushText(lang,'newSeries'):'🔔 '+pushText(lang,'newEvent'))+(gName?' · '+gName:''),body:`${trTitle}${isSeries?' ('+arr.length+')':''} · ${first.date} ${first.time}`,url:'/app/?ntf='+encodeURIComponent(`evt|${first.id}|${first.group}|${first.date||''}`),ntf:`evt|${first.id}|${first.group}|${first.date||''}`,tag:isSeries?'series-'+(first.seriesId||first.id):'evt-'+first.id};
+       });
       }
      }).catch(()=>{});
      return response(res,200,nextState);
@@ -1283,9 +1409,15 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       const gName=get('SELECT name FROM groups WHERE id=?',row.group_id)?.name||'';
       const whoSuffix=memberLabels.length?' · '+memberLabels.join(', '):'';
       if(paid){
-       push.sendToUsers(targets,lang=>({title:'✓ '+pushText(lang,'paidConfirmed')+(gName?' · '+gName:''),body:(val.title||'')+whoSuffix,url:'/app/?ntf='+encodeURIComponent(`pay|${pid}|${row.group_id}`),ntf:`pay|${pid}|${row.group_id}`,tag:'paid-'+pid+'-'+targetKeys[0]})).catch(()=>{});
+       push.sendToUsers(targets,async lang=>{
+        const trT=await translateText(db,val.title||'',lang);
+        return{title:'✓ '+pushText(lang,'paidConfirmed')+(gName?' · '+gName:''),body:trT+whoSuffix,url:'/app/?ntf='+encodeURIComponent(`pay|${pid}|${row.group_id}`),ntf:`pay|${pid}|${row.group_id}`,tag:'paid-'+pid+'-'+targetKeys[0]};
+       }).catch(()=>{});
       }else if(rejectClaim){
-       push.sendToUsers(targets,lang=>({title:'✕ '+pushText(lang,'payRejected')+(gName?' · '+gName:''),body:(val.title||'')+whoSuffix,url:'/app/?ntf='+encodeURIComponent(`pay|${pid}|${row.group_id}`),ntf:`pay|${pid}|${row.group_id}`,tag:'payrej-'+pid+'-'+targetKeys[0]})).catch(()=>{});
+       push.sendToUsers(targets,async lang=>{
+        const trT=await translateText(db,val.title||'',lang);
+        return{title:'✕ '+pushText(lang,'payRejected')+(gName?' · '+gName:''),body:trT+whoSuffix,url:'/app/?ntf='+encodeURIComponent(`pay|${pid}|${row.group_id}`),ntf:`pay|${pid}|${row.group_id}`,tag:'payrej-'+pid+'-'+targetKeys[0]};
+       }).catch(()=>{});
       }
      }
      const state=getWorkspaceState(db,user);
@@ -1353,7 +1485,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       const notifyTargets=[rowOwnerId].filter(uid=>uid&&uid!==user.id);
       if(notifyTargets.length){
        const gName=a.g?.name||'';
-       push.sendToUsers(notifyTargets,lang=>{let ts='';try{ts=new Intl.DateTimeFormat(lang||'ru',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Europe/Berlin'}).format(new Date(nowIso))}catch{}return{title:'💳 '+pushText(lang,'payClaimed')+(gName?' · '+gName:''),body:`${kidsNames.join(', ')} (${senderName}) · ${val.title||''}${totalText?' · '+totalText:''}${ts?' · '+ts:''}`,url:'/app/?ntf='+encodeURIComponent(`pay|${pid}|${row.group_id}`),ntf:`pay|${pid}|${row.group_id}`,tag:'payclm-'+pid+'-'+user.id}}).catch(()=>{});
+       push.sendToUsers(notifyTargets,async lang=>{let ts='';try{ts=new Intl.DateTimeFormat(lang||'en',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Europe/Berlin'}).format(new Date(nowIso))}catch{}const trT=await translateText(db,val.title||'',lang);return{title:'💳 '+pushText(lang,'payClaimed')+(gName?' · '+gName:''),body:`${kidsNames.join(', ')} (${senderName}) · ${trT}${totalText?' · '+totalText:''}${ts?' · '+ts:''}`,url:'/app/?ntf='+encodeURIComponent(`pay|${pid}|${row.group_id}`),ntf:`pay|${pid}|${row.group_id}`,tag:'payclm-'+pid+'-'+user.id}}).catch(()=>{});
       }
      }
      const state=getWorkspaceState(db,user);
@@ -1915,14 +2047,22 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const audiences=normalizeNoticeAudiences(b?.audiences);
      const nid='notice-'+id();
      const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
+     const senderLang=normalizeAppLang(b?.lang||req.headers['x-app-lang'],'')||getUserAppLang(user.id);
      const val={title,text:noticeText,audiences,author:user.name,from:user.name,createdAt:nowIso,date:nowIso};
+     if(senderLang)val.lang=senderLang;
      run('INSERT INTO annotations VALUES(?,?,?,?,?)','notice',nid,gid,user.id,JSON.stringify(val));
      const targetUids=resolveNoticeTargetUserIds(db,gid,a.g?.owner_id,audiences);
-     broadcastToUsers(targetUids,{kind:'notice',groupId:gid,groupName:a.g?.name||'',noticeId:nid,actorId:user.id,ts:nowMs,notice:{...val,id:nid,group:gid,authorId:user.id}});
+     broadcastToUsers(targetUids,{kind:'notice',groupId:gid,groupName:a.g?.name||'',noticeId:nid,actorId:user.id,actorLang:senderLang,ts:nowMs,notice:{...val,id:nid,group:gid,authorId:user.id}});
      const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
      if(pushTargets.length){
       const gName=a.g?.name||'';
-      push.sendToUsers(pushTargets,lang=>({title:'📢 '+(title||pushText(lang,'newMessage'))+(gName?' · '+gName:''),body:noticeText||title,url:'/app/?ntf='+encodeURIComponent(`ntc|${nid}|${gid}`),ntf:`ntc|${nid}|${gid}`,tag:'ntc-'+nid})).catch(()=>{});
+      push.sendToUsers(pushTargets,async lang=>{
+       const [trT,trB]=await Promise.all([
+        title?translateText(db,title,lang,{sourceLang:senderLang}):'',
+        noticeText?translateText(db,noticeText,lang,{sourceLang:senderLang}):''
+       ]);
+       return{title:'📢 '+(trT||pushText(lang,'newNotice'))+(gName?' · '+gName:''),body:trB||trT,url:'/app/?ntf='+encodeURIComponent(`ntc|${nid}|${gid}`),ntf:`ntc|${nid}|${gid}`,tag:'ntc-'+nid};
+      }).catch(()=>{});
      }
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;

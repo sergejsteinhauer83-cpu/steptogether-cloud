@@ -201,7 +201,7 @@ export function filterCandidatesForRole(allCands,viewerRole,ownSpecsSet=new Set(
   if(viewerRole==='student')return c.category!=='parent';
   if(viewerRole==='parent')return c.category!=='child';
   return true;
- });
+ }).map(c=>viewerRole==='parent'?{...c,sublabel:''}:c);
 }
 export function sanitizeChatMemberSpecs(db,gid,ownerId,rawSpecs,{actorRole='coach',keepSpecs=[],includeOwner=true}={}){
  if(!Array.isArray(rawSpecs)||!gid)return[];

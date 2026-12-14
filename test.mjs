@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261214a'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261214b'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -97,7 +97,7 @@ try{
  assert.ok(appJs.includes('renderPayPalSettingsCard')&&appJs.includes('payTimestamp')&&appJs.includes('buildPayPalCheckoutUrl')&&appJs.includes('rejectAdminPayClaim')&&appJs.includes('approveAdminPayClaim')&&appJs.includes('pp-owner-line')&&appJs.includes('function paymentHomeReminder(){return \'\'}')&&appJs.includes("+'-'+todayISO()"),'PayPal owner name badge, daily payment tile blink & clean Home without bottom payment banner present');
  assert.ok(appJs.includes('occupiedChildColorsMap')&&appJs.includes('renderEventAbsenceBox')&&!appJs.includes('${renderCoachAbsencesSummary(e)}')&&appJs.includes('groupReportedAbsencesOnDate')&&appJs.includes('attendanceSortedGroups')&&appJs.includes('staffPaymentGroupsSummary')&&appJs.includes('openPaymentsGroup')&&appJs.includes('closePaymentsGroup')&&appJs.includes('is-fullscreen-chat')&&appJs.includes('SVG_TAB_ONE_PLUS')&&appJs.includes('SVG_TAB_TWO_PLUS')&&appJs.includes('SVG_TAB_MUSIC')&&appJs.includes('SVG_TAB_CLIP')&&appJs.includes('SVG_TAB_FOLDER')&&appJs.includes('is-icon-tabs-v1')&&appJs.includes('openDirectPersonModal')&&appJs.includes('openGroupNoticeForm')&&appJs.includes('media-origin-pill')&&appJs.includes('msg-media-toolbar-right')&&!appJs.includes("<p style=\"margin:0 0 10px\">${esc(startCopyApp('msgNoMedia'))}</p>")&&appJs.includes('notice-aud-badge')&&appJs.includes('stepBackOneScreen')&&appJs.includes('__handleNativeBack')&&appJs.includes('openExitAppConfirmDialog')&&appJs.includes('confirmExitAppYes')&&appJs.includes('syncAppBackHistory')&&appJs.includes('openChatRoomModal')&&appJs.includes('renderGroupSubChatsPane')&&appJs.includes('openChatRoom')&&appJs.includes('closeChatRoom')&&appJs.includes('toggleChatAttachMenu')&&appJs.includes('onChatCameraClick')&&appJs.includes('wa-camera-btn')&&appJs.includes('requestFilesPermission')&&appJs.includes('requestCameraPermission')&&appJs.includes('requestMicPermission')&&appJs.includes('onVoiceBtnPointerDown')&&appJs.includes('onGlobalVoicePointerMove')&&appJs.includes('eraseVoiceRecording')&&appJs.includes('startLiveWaveformLoop')&&appJs.includes('wa-rec-wave')&&appJs.includes('wa-lock-track')&&appJs.includes('wa-attach-sheet')&&appJs.includes('showPhonePermissionDialog')&&appJs.includes("sensitivity:'base',numeric:true")&&appJs.includes('att-back-arrow-btn')&&!appJs.includes('att-date-pills')&&appJs.includes('currentMonthYearLabel')&&appJs.includes('stat-month-badge')&&appJs.includes('<textarea id=')&&appJs.includes('att-abs-reason-block')&&appJs.includes("startCopyApp('absSentNote')")&&!appJs.includes('absSentToast'),'Variant 1 icon tabs, 1-on-1 DM picker, unified media vault with chat origin, targeted notices, voice waveform & permissions JS present');
  const bridgeJs=await (await fetch(base+'/app/bridge.js')).text();
- assert.ok(bridgeJs.includes("new EventSource('/api/stream')")&&bridgeJs.includes('sendInstantChatMessage')&&bridgeJs.includes('saveGroupPayPalUrl')&&bridgeJs.includes('claimPaymentSent')&&bridgeJs.includes('serverInviteQuickShare')&&bridgeJs.includes('saveEventAbsence')&&bridgeJs.includes('createGroupNoticeTargeted')&&bridgeJs.includes('deleteGroupNoticeTargeted')&&bridgeJs.includes('addSpecs')&&bridgeJs.includes('addParentChildDirect')&&bridgeJs.includes('addChildDirectDialog')&&bridgeJs.includes('openQuotaUpgradeDialog')&&bridgeJs.includes('submitQuotaOrder')&&bridgeJs.includes('allowHidden:true')&&bridgeJs.includes('seedSeenIds')&&bridgeJs.includes('__onNativeNotificationTap')&&bridgeJs.includes('__navigateNotificationTarget')&&bridgeJs.includes('consumePendingTarget')&&bridgeJs.includes('steptogether-badge-96.png')&&bridgeJs.includes('syncDeviceAppBadge')&&bridgeJs.includes('setBadgeCount')&&bridgeJs.includes('clearChatNotifications'),'live SSE stream, notification deep-link routing, app icon unread counter badge & dancer badge bridge present');
+ assert.ok(bridgeJs.includes("new EventSource('/api/stream'")&&bridgeJs.includes('syncAppLanguage')&&bridgeJs.includes('setAppLanguage')&&bridgeJs.includes('sendInstantChatMessage')&&bridgeJs.includes('saveGroupPayPalUrl')&&bridgeJs.includes('claimPaymentSent')&&bridgeJs.includes('serverInviteQuickShare')&&bridgeJs.includes('saveEventAbsence')&&bridgeJs.includes('createGroupNoticeTargeted')&&bridgeJs.includes('deleteGroupNoticeTargeted')&&bridgeJs.includes('addSpecs')&&bridgeJs.includes('addParentChildDirect')&&bridgeJs.includes('addChildDirectDialog')&&bridgeJs.includes('openQuotaUpgradeDialog')&&bridgeJs.includes('submitQuotaOrder')&&bridgeJs.includes('allowHidden:true')&&bridgeJs.includes('seedSeenIds')&&bridgeJs.includes('__onNativeNotificationTap')&&bridgeJs.includes('__navigateNotificationTarget')&&bridgeJs.includes('consumePendingTarget')&&bridgeJs.includes('steptogether-badge-96.png')&&bridgeJs.includes('syncDeviceAppBadge')&&bridgeJs.includes('setBadgeCount')&&bridgeJs.includes('clearChatNotifications'),'live SSE stream, notification deep-link routing, app language sync, app icon unread counter badge & dancer badge bridge present');
  const appCss=await (await fetch(base+'/app/server.css')).text();
  assert.ok(appCss.includes('#accountUserName')&&appCss.includes('color: var(--theme-accent) !important')&&appCss.includes('select#pickerYear')&&appCss.includes('.msg-tab-label'),'theme-colored header name, widened year frame & msg-tab-label styles present');
  assert.ok(appCss.includes('themeSheetSlideUp')&&appCss.includes('scroll-snap-type: x mandatory')&&appCss.includes('#themeDialog::backdrop'),'swipeable bottom theme sheet CSS without blur present');
@@ -630,8 +630,8 @@ try{
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,35,'real StepTogether.apk is versionCode 35');
- assert.equal(realApkMeta.versionName,'1.1.4','real StepTogether.apk is versionName 1.1.4');
+ assert.equal(realApkMeta.versionCode,36,'real StepTogether.apk is versionCode 36');
+ assert.equal(realApkMeta.versionName,'1.1.5','real StepTogether.apk is versionName 1.1.5');
  assert.equal(realApkMeta.packageName,'app.nashascena.demo');
 
  const authSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','auth.js'),'utf8');
@@ -950,6 +950,43 @@ try{
  const reAddRes=await request(`groups/${group}/chats/${holdChatId}`,{cookie:pPhoneOk.cookie,method:'PUT',body:{addSpecs:[parentSpecs[0]]}});
  assert.equal(reAddRes.status,200,'existing chat member added participant via gear -> Add person');
  assert.equal((await request('state',{cookie:parent})).json.data.groupChats.some(c=>c.id===holdChatId),true,'re-added participant immediately sees chat again');
+
+ // Тест 4 новых функций (v20261214b / APK v36):
+ // 1) В «Сообщениях» у родителя — только группы и только взрослые (без блока детей сверху, без детских чипов и без подписи чужих детей):
+ {
+  const parentStateCheck=(await request('state',{cookie:pPhoneOk.cookie})).json;
+  const pCands=parentStateCheck.data.groupChatCandidates[group]||[];
+  assert.equal(pCands.some(c=>c.category==='child'),false,'parent chat candidates contain zero child profiles');
+  assert.equal(pCands.every(c=>!c.sublabel),true,'parent chat candidates have empty sublabel (no foreign children listed under adults)');
+  assert.ok(appSrc.includes("if(!isFullChat&&page!=='messages')html+=parentChildPanel();"),'parentChildPanel omitted on page===messages');
+  assert.ok(appSrc.includes('for(const gid of childGroupIds(c))add(gid,groupNameById(gid));'),'accessibleMessageGroups omits child subtitle chips for parents');
+ }
+ // 2) Язык уведомлений и автоперевод сообщений по выбранному языку приложения (на всех 31 языках):
+ {
+  const {pushText:ptTest}=await import('./web-push.mjs');
+  for(const code of ['en','ru','de','fr','es','it','pl','uk','cs','sk','pt','nl','da','sv','nb','fi','et','lv','lt','ro','bg','hu','el','hr','sl','sr','bs','sq','mk','tr','is']){
+   assert.ok(ptTest(code,'newEvent')&&ptTest(code,'newMessage')&&ptTest(code,'newPayment'),`pushText covers ${code}`);
+  }
+  assert.equal(ptTest('de','newEvent'),'Neuer Termin');
+  assert.equal(ptTest('tr','newEvent'),'Yeni antrenman');
+  assert.equal((await request('lang',{cookie:pPhoneOk.cookie,body:{lang:'de'}})).status,200,'parent set app language to de');
+  assert.equal((await request('messages',{cookie:login.cookie,body:{id:'msg-tr-train-1',groupId:group,chatId:holdChatId,text:'Завтра тренировка в 17:00',lang:'ru'}})).status,201);
+  const deState=(await request('state',{cookie:pPhoneOk.cookie})).json;
+  assert.equal(deState.appLang,'de','state returns persisted appLang=de');
+  assert.equal(deState.translations?.['Завтра тренировка в 17:00'],'Morgen Training um 17:00','Russian message translated into German app language in state.translations');
+  const syncJobRes=await fetch(base+'/api/state',{headers:{cookie:pPhoneOk.cookie,'User-Agent':'OurStageNative/36 SyncJob','X-App-Lang':'de'}});
+  const syncJobJson=await syncJobRes.json();
+  assert.equal(syncJobJson.data.messages.find(m=>m.id==='msg-tr-train-1')?.text,'Morgen Training um 17:00','Android SyncJob receives translated German message text directly');
+  const trBatchRes=await request('translate',{cookie:pPhoneOk.cookie,body:{targetLang:'de',texts:['Завтра тренировка','Тренировка отменена']}});
+  assert.equal(trBatchRes.status,200);
+  assert.deepEqual(trBatchRes.json.translations,['Morgen Training','Training abgesagt'],'POST /api/translate translates schedule phrases across languages');
+ }
+ // 3) Ближайшие события на Главной — с воскресенья по следующее воскресенье включительно, и 4) Жёлтые неоплаченные платежи в Календаре + выразительная сумма:
+ {
+  assert.ok(appSrc.includes('function sundayToSundayBounds(')&&appSrc.includes('currentWeekRangeLabel()'),'Sunday-to-Sunday upcoming window active on Home');
+  assert.ok(appSrc.includes('function isCalendarUnpaidPayment(')&&appSrc.includes('.filter(isCalendarUnpaidPayment)'),'paid payments automatically excluded from Calendar');
+  assert.ok(appSrc.includes('payment-amount-big')&&appCss.includes('.payment-amount-big')&&appCss.includes('.calendar .day.has-payment-date')&&appCss.includes('#fde047'),'bright yellow calendar payment styling and large expressive payment amount active');
+ }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
