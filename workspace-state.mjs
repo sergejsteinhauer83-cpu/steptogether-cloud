@@ -591,7 +591,7 @@ export function getWorkspaceState(db,user){
   const authorFallbackPP=sanitizePayPalUrl(Object.hasOwn(authorMap,n.group_id)?authorMap[n.group_id]:(authorPrefs.defaultPayPalUrl||''));
   const cleanPayPal=sanitizePayPalUrl(val.paypalUrl||authorFallbackPP||'');
   const authorCP=authorPrefs.coachProfile||{};
-  const authorName=([authorCP.firstName,authorCP.lastName].filter(Boolean).join(' ').trim())||getUserRow(authorId)?.name||text(val.authorName,120)||'';
+  const authorName=([authorCP.lastName,authorCP.firstName].filter(Boolean).join(' ').trim())||getUserRow(authorId)?.name||text(val.authorName,120)||'';
   const isMine=Boolean(authorId&&authorId===user.id);
   if(role==='teacher'||role==='assistant')return{...val,paypalUrl:cleanPayPal,id:n.id,group:n.group_id,authorId,authorName,isMine,paidEntries,claimedEntries};
   const {paidEntries:_omit,claimedEntries:_omitC,...publicVal}=val;
