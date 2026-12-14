@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261214e'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261214f'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -998,6 +998,37 @@ try{
   assert.ok(appSrc.includes('function sundayToSundayBounds(')&&appSrc.includes('currentWeekRangeLabel()'),'Sunday-to-Sunday upcoming window active on Home');
   assert.ok(appSrc.includes('function isCalendarUnpaidPayment(')&&appSrc.includes('.filter(isCalendarUnpaidPayment)'),'paid payments automatically excluded from Calendar');
   assert.ok(appSrc.includes('payment-amount-big')&&appCss.includes('.payment-amount-big')&&appCss.includes('.calendar .day.has-payment-date')&&appCss.includes('#fde047'),'bright yellow calendar payment styling and large expressive payment amount active');
+ }
+ // 5) Взаимные фото собеседников в «Сообщениях» (я вижу его фото, а он — моё), фото профиля Родителя (parent-<uid>) и увеличение по нажатию:
+ {
+  const tinyPngDataUrl='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0ioAAAAASUVORK5CYII=';
+  const adminUid=login.json.user.id;
+  const parentUid=(await request('state',{cookie:pPhoneOk.cookie})).json.user.id;
+  const putAdminPhoto=await request('photo/coach-'+adminUid,{cookie:login.cookie,method:'PUT',body:{dataUrl:tinyPngDataUrl}});
+  assert.equal(putAdminPhoto.status,200,'admin uploaded own profile photo');
+  const putParentPhoto=await request('photo/parent-'+parentUid,{cookie:pPhoneOk.cookie,method:'PUT',body:{dataUrl:tinyPngDataUrl}});
+  assert.equal(putParentPhoto.status,200,'parent uploaded own profile photo');
+  assert.ok(putParentPhoto.json.data.parentProfile?.photoUrl?.startsWith('/api/photo/parent-'+parentUid),'parentProfile exposes photoUrl and photoKey');
+  assert.equal(putParentPhoto.json.data.parentProfile?.photoKey,'parent-'+parentUid);
+  // Создаём личный диалог 1-на-1 между Администратором и Родителем:
+  const dmRes=await request('groups/'+group+'/chats',{cookie:login.cookie,body:{title:'',memberSpecs:['user:'+parentUid],isDirect:true,autoTitle:true}});
+  assert.equal(dmRes.status,201,'1-on-1 direct chat created between admin and parent');
+  const dmId=dmRes.json.chatId;
+  // Администратор видит в чате фото Родителя (и может открыть его по GET /api/photo/parent-<uid> для увеличения):
+  const adminDmState=(await request('state',{cookie:login.cookie})).json;
+  const adminDmRoom=adminDmState.data.groupChats.find(r=>r.id===dmId);
+  assert.ok(adminDmRoom?.peerPhotoUrl?.startsWith('/api/photo/parent-'+parentUid),'admin sees parent peerPhotoUrl in 1-on-1 chat');
+  assert.ok(adminDmState.data.groupChatAuthorPhotos?.[group]?.[parentUid]?.startsWith('/api/photo/parent-'+parentUid),'admin has parent photo in groupChatAuthorPhotos');
+  const adminFetchParentPhoto=await fetch(base+adminDmRoom.peerPhotoUrl,{headers:{cookie:login.cookie}});
+  assert.equal(adminFetchParentPhoto.status,200,'admin can load parent photo (200 OK) for avatar and full-screen lightbox');
+  // Родитель видит в этом же чате фото Администратора (и может открыть его по GET /api/photo/coach-<uid> для увеличения):
+  const parentDmState=(await request('state',{cookie:pPhoneOk.cookie})).json;
+  const parentDmRoom=parentDmState.data.groupChats.find(r=>r.id===dmId);
+  assert.ok(parentDmRoom?.peerPhotoUrl?.startsWith('/api/photo/coach-'+adminUid),'parent sees admin peerPhotoUrl in the same 1-on-1 chat');
+  assert.ok(parentDmState.data.groupChatAuthorPhotos?.[group]?.[adminUid]?.startsWith('/api/photo/coach-'+adminUid),'parent has admin photo in groupChatAuthorPhotos');
+  const parentFetchAdminPhoto=await fetch(base+parentDmRoom.peerPhotoUrl,{headers:{cookie:pPhoneOk.cookie}});
+  assert.equal(parentFetchAdminPhoto.status,200,'parent can load admin photo (200 OK) for avatar and full-screen lightbox');
+  assert.ok(appSrc.includes('function chatAvatarMarkup(')&&appSrc.includes('function resolveChatMessageAuthorPhoto(')&&appCss.includes('img.msg-photo-avatar')&&appCss.includes('img.msg-bubble-avatar'),'clickable lightbox avatar markup and circular CSS active in app.js and server.css');
  }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);

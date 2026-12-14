@@ -315,7 +315,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  function response(res,status,value,extra={}){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra});res.end(JSON.stringify(value))}
  async function body(req,maxBytes=32768){if(!req.headers['content-type']?.startsWith('application/json'))fail(415,'json_required');let text='';for await(const c of req){text+=c;if(Buffer.byteLength(text)>maxBytes)fail(413,'too_large')}try{return JSON.parse(text||'{}')}catch{fail(400,'invalid')}}
  function photoAccess(user,photoKey,write){
-  if(!/^(coach|assistant|child|student)-[a-zA-Z0-9_-]{1,120}$/.test(photoKey))return false;
+  if(!/^(coach|assistant|parent|child|student)-[a-zA-Z0-9_-]{1,120}$/.test(photoKey))return false;
   if(photoKey.startsWith('coach-')){
    const uid=photoKey.slice(6);
    if(write)return user.id===uid&&user.base_role==='coach';
@@ -327,6 +327,12 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    if(write)return user.id===aid;
    if(user.id===aid)return true;
    return Boolean(get('SELECT 1 FROM memberships a JOIN groups g ON g.id=a.group_id WHERE a.user_id=? AND a.role=? AND (g.owner_id=? OR EXISTS(SELECT 1 FROM memberships m WHERE m.group_id=g.id AND m.user_id=?))',aid,'assistant',user.id,user.id));
+  }
+  if(photoKey.startsWith('parent-')){
+   const pid=photoKey.slice(7);
+   if(write)return user.id===pid;
+   if(user.id===pid)return true;
+   return Boolean(get('SELECT 1 FROM memberships p JOIN groups g ON g.id=p.group_id WHERE p.user_id=? AND p.role=? AND (g.owner_id=? OR EXISTS(SELECT 1 FROM memberships v WHERE v.group_id=g.id AND v.user_id=?))',pid,'parent',user.id,user.id));
   }
   if(photoKey.startsWith('child-')){
    const mid=photoKey.slice(6);
@@ -350,12 +356,12 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    if(isOwnParent)return true;
    if(!cPerms.showPhoto)return false;
    if(isChildUser||m.owner_id===user.id)return true;
-   return Boolean(get('SELECT 1 FROM memberships WHERE user_id=? AND group_id=? AND role=?',user.id,m.group_id,'assistant'));
+   return Boolean(get('SELECT 1 FROM memberships WHERE user_id=? AND group_id=?',user.id,m.group_id));
   }
   const sid=photoKey.slice(8);
   if(write)return user.id===sid;
   if(user.id===sid)return true;
-  if(get('SELECT 1 FROM memberships m JOIN groups g ON g.id=m.group_id WHERE m.user_id=? AND m.role=? AND (g.owner_id=? OR EXISTS(SELECT 1 FROM memberships a WHERE a.group_id=g.id AND a.user_id=? AND a.role=?))',sid,'student',user.id,user.id,'assistant'))return true;
+  if(get('SELECT 1 FROM memberships m JOIN groups g ON g.id=m.group_id WHERE m.user_id=? AND m.role=? AND (g.owner_id=? OR EXISTS(SELECT 1 FROM memberships a WHERE a.group_id=g.id AND a.user_id=?))',sid,'student',user.id,user.id))return true;
   if(user.base_role==='coach')return all("SELECT value FROM annotations WHERE kind='archive' AND author_id=?",user.id).some(a=>{try{return JSON.parse(a.value||'{}').photoKey===photoKey}catch{return false}});
   return false;
  }
