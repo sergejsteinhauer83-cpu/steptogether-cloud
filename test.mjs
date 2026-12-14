@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261214g'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261214h'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -1031,6 +1031,7 @@ try{
   assert.ok(appSrc.includes('function chatAvatarMarkup(')&&appSrc.includes('function resolveChatMessageAuthorPhoto(')&&appCss.includes('img.msg-photo-avatar')&&appCss.includes('img.msg-bubble-avatar'),'clickable lightbox avatar markup and circular CSS active in app.js and server.css');
   const bridgeSrc=readFileSync('public/app/bridge.js','utf8');
   assert.ok(appSrc.includes('function scrollChatToLatest(')&&appSrc.includes('function requestChatForceScrollLatest(')&&appSrc.includes('prevChatWasNearBottom')&&bridgeSrc.includes('activeSyncPromise'),'latest message auto-scroll and background sync await active in app.js and bridge.js');
+  assert.ok(appHtml.includes('interactive-widget=resizes-content')&&appCss.includes('html.is-native-android')&&appCss.includes('html.is-keyboard-open')&&appSrc.includes('wasTimerActive'),'flush bottom compose bar without double Android inset and reliable touch hold selection active');
  }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
