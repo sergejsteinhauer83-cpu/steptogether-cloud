@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261215d'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261215e'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -1135,7 +1135,7 @@ try{
   assert.ok(appSrc.includes('has-unread-msg')&&appCss.includes('nav#nav button.has-unread-msg .nav-ico-wrap .nav-unread-badge'),'unread messages count rendered directly inside blue chat bubble icon');
   assert.ok(appSrc.includes('function setCalendarViewMode(')&&appSrc.includes('function shiftCalendarWeek(')&&appSrc.includes('function toggleCalendarWeekDay(')&&appSrc.includes('class="cal-dual-switch"')&&!appSrc.includes('matchingKidsForEvent')&&appCss.includes('.calendar.is-compact-month')&&appCss.includes('.cal-week-day-card'),'animated Calendar with Week on left, Month on right, and Mon-Sun accordion active');
   assert.ok(appSrc.includes('payment-blink')&&appCss.includes('@keyframes stHomePaymentFlash')&&appSrc.includes('is-cal-compact-row')&&appSrc.includes('is-compact-pay-card')&&appCss.includes('html body .payment-card.is-cal-compact-row'),'Home payment tile keeps orange-yellow flash while Calendar & Payments cards are compact and non-blinking');
-  assert.ok(appSrc.includes('function openInterfaceScaleBar(')&&appSrc.includes('UI_SCALE_STEPS')&&appSrc.includes('uiScaleFloatingBar')&&appCss.includes('--st-ui-scale')&&appCss.includes('.settings-v4-text'),'unified Settings/Groups tile format and − / ＋ interface scaling bar on Home active');
+  assert.ok(appSrc.includes('function openInterfaceScaleBar(')&&appSrc.includes('UI_SCALE_STEPS')&&appSrc.includes('uiScaleFloatingBar')&&appCss.includes('--st-ui-scale')&&!appCss.includes('zoom: var(--st-ui-scale')&&appCss.includes('grid-template-columns: minmax(0, 1fr)')&&appCss.includes('.settings-v4-text'),'unified responsive Settings/Groups tile format and zoom-free − / ＋ interface scaling bar on Home active');
   const authLocalesSrc=readFileSync('public/auth-locales.js','utf8');
   assert.ok(authLocalesSrc.includes("const CAL_SCALE_V1_KEYS=['calModeWeek','uiScaleTitle','uiScaleSub','uiScaleStandard','uiScaleDone']"),'31-language translations wired for Week mode and Interface scaling');
   const themesCssSrc=readFileSync('public/app/themes.css','utf8');
