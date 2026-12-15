@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261215a'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261215b'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -1127,6 +1127,10 @@ try{
   assert.equal(appSrc.includes('calendar-today'),false,'redundant Today full-date banner completely removed from Calendar for all roles');
   assert.ok(appSrc.includes("['family','👪']")&&appSrc.includes('function renderParentFamilyPage(')&&appSrc.includes('function parentKidsCompactChipsRow(')&&appSrc.includes('if(page!==\'family\'&&parentChildOpen&&child===id){closeParentChild();return}'),'Parent left menu Family item, clean child chips bar on Home/Calendar, and tap-again reset to all children active');
   assert.ok(appSrc.includes('function compactEventRowMarkup(')&&appSrc.includes('if(!renderingEventDetails)return compactEventRowMarkup(e);')&&appCss.includes('button.card.compact-event-row')&&appCss.includes('.compact-ev-kid-pill'),'compact single-row clickable lesson cards active for all roles with full details modal on tap');
+  // 8) v20261215b: Вариант 2 ультра-тонких 4 окон на Главной телефона, все группы в Ближайших событиях у Администратора и Куратора, значок №2 (2 силуэта) для «Куратора», убрана плашка роли из верхней шапки, чистый раздел «Сообщения» без верхних заголовков с лупой справа:
+  assert.ok(appSrc.includes('function allAccessibleRoleEvents(')&&appSrc.includes('return allAccessibleRoleEvents().filter(')&&appSrc.includes('SVG_CURATORS_ICON')&&appSrc.includes("['assistants',SVG_CURATORS_ICON]"),'Admin & Curator see upcoming events across all assigned groups and Curator uses 2-person silhouette SVG icon');
+  assert.ok(appSrc.includes("let html=(page==='home'||page==='messages')?'':")&&!appSrc.includes('class="msg-hub-head"')&&appSrc.includes('msg-search-icon-right')&&appSrc.includes('SVG_SEARCH_LENS'),'Messages header clutter removed and right-hand search magnifying glass icon active');
+  assert.ok(latestBridge.includes('if(oldBadge)oldBadge.remove()')&&appCss.includes('.shell > header .account #roleBadge')&&appCss.includes('.stats .stat.stat-action > div > strong'),'Header role badge removed and Variant 2 ultra-thin mobile Home tiles active');
  }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
