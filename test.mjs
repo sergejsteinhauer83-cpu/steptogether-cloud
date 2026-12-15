@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261215b'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261215c'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -1123,14 +1123,25 @@ try{
   // Проверяем клиентское сжатие фото до Full HD, пакетную отправку до 20 фото/видео и кнопку «Сохранить» в альбом StepTogether на всех 31 языках:
   const latestBridge=readFileSync('public/app/bridge.js','utf8');
   assert.ok(latestBridge.includes('prepareChatImageForUpload')&&latestBridge.includes('saveStepTogetherMedia')&&latestBridge.includes('saveToGallery')&&appSrc.includes('const MAX_CHAT_BATCH_FILES=20;')&&appSrc.includes('photo-lightbox-save-btn')&&appSrc.includes('chatGalleryInput')&&appSrc.includes('multiple'),'Full HD photo compression, 20-file batch limit, and StepTogether album save button wired');
-  // 7) Пункт левого меню «Семья» на 31 языке, чистый Календарь без строки «Сегодня, вторник...» для всех ролей и компактные строки занятий в 1 ряд (с цветным бейджем имени ребёнка только у Родителя и без фамилии у остальных ролей):
+  // 7) Пункт левого меню «Семья» (с зелёным семейным деревом SVG_FAMILY_TREE_ICON) на 31 языке, чистый Календарь без строки «Сегодня, вторник...» для всех ролей и компактные строки занятий в 1 ряд (с цветным бейджем имени ребёнка только у Родителя и без фамилии у остальных ролей):
   assert.equal(appSrc.includes('calendar-today'),false,'redundant Today full-date banner completely removed from Calendar for all roles');
-  assert.ok(appSrc.includes("['family','👪']")&&appSrc.includes('function renderParentFamilyPage(')&&appSrc.includes('function parentKidsCompactChipsRow(')&&appSrc.includes('if(page!==\'family\'&&parentChildOpen&&child===id){closeParentChild();return}'),'Parent left menu Family item, clean child chips bar on Home/Calendar, and tap-again reset to all children active');
+  assert.ok(appSrc.includes("['family',SVG_FAMILY_TREE_ICON]")&&appSrc.includes('function renderParentFamilyPage(')&&appSrc.includes('function parentKidsCompactChipsRow(')&&appSrc.includes('if(page!==\'family\'&&parentChildOpen&&child===id){closeParentChild();return}'),'Parent left menu Family tree item, clean child chips bar on Home/Calendar, and tap-again reset to all children active');
   assert.ok(appSrc.includes('function compactEventRowMarkup(')&&appSrc.includes('if(!renderingEventDetails)return compactEventRowMarkup(e);')&&appCss.includes('button.card.compact-event-row')&&appCss.includes('.compact-ev-kid-pill'),'compact single-row clickable lesson cards active for all roles with full details modal on tap');
-  // 8) v20261215b: Вариант 2 ультра-тонких 4 окон на Главной телефона, все группы в Ближайших событиях у Администратора и Куратора, значок №2 (2 силуэта) для «Куратора», убрана плашка роли из верхней шапки, чистый раздел «Сообщения» без верхних заголовков с лупой справа:
+  // 8) v20261215b + v20261215c: цветные векторные значки во всём левом меню и карточках, счётчик сообщений внутри голубого облачка, анимационный Календарь («Неделя» слева / «Месяц» справа), компактные статичные Платежи (с сохранением мигания на Главной), единый стандарт Настроек/Групп, масштаб интерфейса − / ＋ на Главной и проверка всех 11 цветовых тем:
   assert.ok(appSrc.includes('function allAccessibleRoleEvents(')&&appSrc.includes('return allAccessibleRoleEvents().filter(')&&appSrc.includes('SVG_CURATORS_ICON')&&appSrc.includes("['assistants',SVG_CURATORS_ICON]"),'Admin & Curator see upcoming events across all assigned groups and Curator uses 2-person silhouette SVG icon');
-  assert.ok(appSrc.includes("let html=(page==='home'||page==='messages')?'':")&&!appSrc.includes('class="msg-hub-head"')&&appSrc.includes('msg-search-icon-right')&&appSrc.includes('SVG_SEARCH_LENS'),'Messages header clutter removed and right-hand search magnifying glass icon active');
-  assert.ok(latestBridge.includes('if(oldBadge)oldBadge.remove()')&&appCss.includes('.shell > header .account #roleBadge')&&appCss.includes('.stats .stat.stat-action > div > strong'),'Header role badge removed and Variant 2 ultra-thin mobile Home tiles active');
+  assert.ok(appSrc.includes("let html=(['home','messages','calendar','payments','settings'].includes(page))?'':")&&!appSrc.includes('class="msg-hub-head"')&&appSrc.includes('msg-search-icon-right')&&appSrc.includes('SVG_SEARCH_LENS'),'Top page header clutter removed on Home/Messages/Calendar/Payments/Settings and right-hand search magnifying glass icon active');
+  assert.ok(latestBridge.includes('if(oldBadge)oldBadge.remove()')&&appCss.includes('.shell > header .account #roleBadge')&&appCss.includes('.stats .stat.stat-action > div > strong'),'Header role badge removed and 2x2 mobile Home tiles active');
+  assert.ok(appSrc.includes('SVG_HOME_ICON')&&appSrc.includes('SVG_GROUPS_ICON')&&appSrc.includes('SVG_CALENDAR_ICON')&&appSrc.includes('SVG_ATTENDANCE_ICON')&&appSrc.includes('svgPaymentsCoinIcon')&&appSrc.includes('SVG_MESSAGES_ICON')&&appSrc.includes('SVG_FAMILY_TREE_ICON')&&appSrc.includes('SVG_SETTINGS_ICON')&&appSrc.includes('SVG_STAR_STAGE_ICON'),'colorful SVG icon suite active across sidebar and Home tiles');
+  assert.ok(appSrc.includes('has-unread-msg')&&appCss.includes('nav#nav button.has-unread-msg .nav-ico-wrap .nav-unread-badge'),'unread messages count rendered directly inside blue chat bubble icon');
+  assert.ok(appSrc.includes('function setCalendarViewMode(')&&appSrc.includes('function shiftCalendarWeek(')&&appSrc.includes('function toggleCalendarWeekDay(')&&appSrc.includes('class="cal-dual-switch"')&&appCss.includes('.calendar.is-compact-month')&&appCss.includes('.cal-week-day-card'),'animated Calendar with Week on left, Month on right, and Mon-Sun accordion active');
+  assert.ok(appSrc.includes('payment-blink')&&appCss.includes('@keyframes stHomePaymentFlash')&&appSrc.includes('is-cal-compact-row')&&appSrc.includes('is-compact-pay-card')&&appCss.includes('html body .payment-card.is-cal-compact-row'),'Home payment tile keeps orange-yellow flash while Calendar & Payments cards are compact and non-blinking');
+  assert.ok(appSrc.includes('function openInterfaceScaleBar(')&&appSrc.includes('UI_SCALE_STEPS')&&appSrc.includes('uiScaleFloatingBar')&&appCss.includes('--st-ui-scale')&&appCss.includes('.settings-v4-text'),'unified Settings/Groups tile format and − / ＋ interface scaling bar on Home active');
+  const authLocalesSrc=readFileSync('public/auth-locales.js','utf8');
+  assert.ok(authLocalesSrc.includes("const CAL_SCALE_V1_KEYS=['calModeWeek','uiScaleTitle','uiScaleSub','uiScaleStandard','uiScaleDone']"),'31-language translations wired for Week mode and Interface scaling');
+  const themesCssSrc=readFileSync('public/app/themes.css','utf8');
+  for(const th of ['classic-white','night-mode','nordic-light','aurora-glass','sage-olive','rose-ballet','soft-clay','emerald-lounge','neo-studio','warm-family','stage-glow']){
+   assert.ok(themesCssSrc.includes(`data-stage-theme="${th}"`),`theme ${th} defined in themes.css for full color compatibility`);
+  }
  }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
