@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261215c'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261215d'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -1133,7 +1133,7 @@ try{
   assert.ok(latestBridge.includes('if(oldBadge)oldBadge.remove()')&&appCss.includes('.shell > header .account #roleBadge')&&appCss.includes('.stats .stat.stat-action > div > strong'),'Header role badge removed and 2x2 mobile Home tiles active');
   assert.ok(appSrc.includes('SVG_HOME_ICON')&&appSrc.includes('SVG_GROUPS_ICON')&&appSrc.includes('SVG_CALENDAR_ICON')&&appSrc.includes('SVG_ATTENDANCE_ICON')&&appSrc.includes('svgPaymentsCoinIcon')&&appSrc.includes('SVG_MESSAGES_ICON')&&appSrc.includes('SVG_FAMILY_TREE_ICON')&&appSrc.includes('SVG_SETTINGS_ICON')&&appSrc.includes('SVG_STAR_STAGE_ICON'),'colorful SVG icon suite active across sidebar and Home tiles');
   assert.ok(appSrc.includes('has-unread-msg')&&appCss.includes('nav#nav button.has-unread-msg .nav-ico-wrap .nav-unread-badge'),'unread messages count rendered directly inside blue chat bubble icon');
-  assert.ok(appSrc.includes('function setCalendarViewMode(')&&appSrc.includes('function shiftCalendarWeek(')&&appSrc.includes('function toggleCalendarWeekDay(')&&appSrc.includes('class="cal-dual-switch"')&&appCss.includes('.calendar.is-compact-month')&&appCss.includes('.cal-week-day-card'),'animated Calendar with Week on left, Month on right, and Mon-Sun accordion active');
+  assert.ok(appSrc.includes('function setCalendarViewMode(')&&appSrc.includes('function shiftCalendarWeek(')&&appSrc.includes('function toggleCalendarWeekDay(')&&appSrc.includes('class="cal-dual-switch"')&&!appSrc.includes('matchingKidsForEvent')&&appCss.includes('.calendar.is-compact-month')&&appCss.includes('.cal-week-day-card'),'animated Calendar with Week on left, Month on right, and Mon-Sun accordion active');
   assert.ok(appSrc.includes('payment-blink')&&appCss.includes('@keyframes stHomePaymentFlash')&&appSrc.includes('is-cal-compact-row')&&appSrc.includes('is-compact-pay-card')&&appCss.includes('html body .payment-card.is-cal-compact-row'),'Home payment tile keeps orange-yellow flash while Calendar & Payments cards are compact and non-blinking');
   assert.ok(appSrc.includes('function openInterfaceScaleBar(')&&appSrc.includes('UI_SCALE_STEPS')&&appSrc.includes('uiScaleFloatingBar')&&appCss.includes('--st-ui-scale')&&appCss.includes('.settings-v4-text'),'unified Settings/Groups tile format and − / ＋ interface scaling bar on Home active');
   const authLocalesSrc=readFileSync('public/auth-locales.js','utf8');
