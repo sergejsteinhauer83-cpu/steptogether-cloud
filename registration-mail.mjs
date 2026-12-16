@@ -10,6 +10,145 @@ const dailyLimit = 25;
 const retryDelay = 300;
 const addressPattern = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
 
+export const RESET_MAIL_COPY = {
+  en: ['StepTogether — Password reset', 'Hello {0},', 'To set a new password in StepTogether, tap the button or open your personal link below (valid for 30 minutes):', 'Set new password', 'If you did not request a password reset, simply ignore this email.'],
+  ru: ['StepTogether — Восстановление пароля', 'Здравствуйте, {0}!', 'Чтобы задать новый пароль в StepTogether, нажмите на кнопку или откройте личную ссылку ниже (действует 30 минут):', 'Задать новый пароль', 'Если вы не запрашивали сброс пароля, просто проигнорируйте это письмо.'],
+  de: ['StepTogether — Passwort zurücksetzen', 'Hallo {0},', 'Um ein neues Passwort in StepTogether festzulegen, tippe auf den Button oder öffne deinen persönlichen Link (30 Minuten gültig):', 'Neues Passwort festlegen', 'Falls du kein neues Passwort angefordert hast, kannst du diese E-Mail einfach ignorieren.'],
+  fr: ['StepTogether — Réinitialisation du mot de passe', 'Bonjour {0},', 'Pour définir un nouveau mot de passe dans StepTogether, appuyez sur le bouton ou ouvrez votre lien personnel ci-dessous (valable 30 minutes) :', 'Nouveau mot de passe', 'Si vous n’avez pas demandé cette réinitialisation, ignorez simplement cet e-mail.'],
+  es: ['StepTogether — Restablecer contraseña', 'Hola {0}:', 'Para establecer una nueva contraseña en StepTogether, pulsa el botón o abre tu enlace personal (válido durante 30 minutos):', 'Crear nueva contraseña', 'Si no solicitaste restablecer tu contraseña, simplemente ignora este correo.'],
+  it: ['StepTogether — Reimpostazione password', 'Ciao {0},', 'Per impostare una nuova password in StepTogether, tocca il pulsante o apri il tuo link personale qui sotto (valido per 30 minuti):', 'Imposta nuova password', 'Se non hai richiesto il ripristino della password, ignora semplicemente questa email.'],
+  pl: ['StepTogether — Resetowanie hasła', 'Cześć {0},', 'Aby ustawić nowe hasło w StepTogether, kliknij przycisk lub otwórz swój osobisty link poniżej (ważny przez 30 minut):', 'Ustaw nowe hasło', 'Jeśli nie prosiłeś(-aś) o reset hasła, po prostu zignoruj tę wiadomość.'],
+  uk: ['StepTogether — Відновлення пароля', 'Вітаємо, {0}!', 'Щоб задати новий пароль у StepTogether, натисніть кнопку або відкрийте особисте посилання нижче (діє 30 хвилин):', 'Задати новий пароль', 'Якщо ви не запитували скидання пароля, просто проігноруйте цей лист.'],
+  cs: ['StepTogether — Obnovení hesla', 'Dobrý den, {0},', 'Pro nastavení nového hesla ve StepTogether klepněte na tlačítko nebo otevřete svůj osobní odkaz níže (platí 30 minut):', 'Nastavit nové heslo', 'Pokud jste o obnovení hesla nežádali, tento e-mail jednoduše ignorujte.'],
+  sk: ['StepTogether — Obnovenie hesla', 'Dobrý deň, {0},', 'Ak si chcete nastaviť nové heslo v StepTogether, ťuknite na tlačidlo alebo otvorte svoj osobný odkaz nižšie (platí 30 minút):', 'Nastaviť nové heslo', 'Ak ste o obnovenie hesla nežiadali, tento e-mail jednoducho ignorujte.'],
+  pt: ['StepTogether — Redefinir palavra-passe', 'Olá {0},', 'Para definir uma nova palavra-passe no StepTogether, toque no botão ou abra a sua ligação pessoal abaixo (válida por 30 minutos):', 'Definir nova palavra-passe', 'Se não pediu a reposição da palavra-passe, ignore simplesmente este e-mail.'],
+  nl: ['StepTogether — Wachtwoord herstellen', 'Hallo {0},', 'Om een nieuw wachtwoord in StepTogether in te stellen, tik je op de knop of open je je persoonlijke link hieronder (30 minuten geldig):', 'Nieuw wachtwoord instellen', 'Als je geen nieuw wachtwoord hebt aangevraagd, kun je deze e-mail gewoon negeren.'],
+  da: ['StepTogether — Nulstil adgangskode', 'Hej {0},', 'For at vælge en ny adgangskode i StepTogether skal du trykke på knappen eller åbne dit personlige link nedenfor (gyldigt i 30 minutter):', 'Vælg ny adgangskode', 'Hvis du ikke har bedt om at nulstille din adgangskode, kan du blot ignorere denne e-mail.'],
+  sv: ['StepTogether — Återställ lösenord', 'Hej {0},', 'För att välja ett nytt lösenord i StepTogether, tryck på knappen eller öppna din personliga länk nedan (giltig i 30 minuter):', 'Välj nytt lösenord', 'Om du inte har begärt återställning av lösenordet kan du ignorera det här mejlet.'],
+  nb: ['StepTogether — Tilbakestill passord', 'Hei {0},', 'For å velge et nytt passord i StepTogether, trykk på knappen eller åpne din personlige lenke nedenfor (gyldig i 30 minutter):', 'Velg nytt passord', 'Hvis du ikke ba om å tilbakestille passordet, kan du bare se bort fra denne e-posten.'],
+  fi: ['StepTogether — Salasanan palautus', 'Hei {0},', 'Aseta uusi salasana StepTogetheriin napauttamalla painiketta tai avaamalla alla oleva henkilökohtainen linkki (voimassa 30 minuuttia):', 'Aseta uusi salasana', 'Jos et pyytänyt salasanan vaihtoa, voit jättää tämän viestin huomiotta.'],
+  et: ['StepTogether — Parooli lähtestamine', 'Tere, {0}!', 'Uue parooli määramiseks StepTogetheris puuduta nuppu või ava allolev isiklik link (kehtib 30 minutit):', 'Määra uus parool', 'Kui sa ei tellinud parooli lähtestamist, eira lihtsalt seda kirja.'],
+  lv: ['StepTogether — Paroles atjaunošana', 'Sveiki, {0}!', 'Lai iestatītu jaunu paroli lietotnē StepTogether, nospiediet pogu vai atveriet savu personīgo saiti zemāk (derīga 30 minūtes):', 'Iestatīt jaunu paroli', 'Ja neesat pieprasījis paroles maiņu, vienkārši ignorējiet šo vēstuli.'],
+  lt: ['StepTogether — Slaptažodžio atkūrimas', 'Sveiki, {0}!', 'Norėdami nustatyti naują StepTogether slaptažodį, paspauskite mygtuką arba atidarykite savo asmeninę nuorodą žemiau (galioja 30 minučių):', 'Nustatyti naują slaptažodį', 'Jei neprašėte pakeisti slaptažodžio, tiesiog nepaisykite šio laiško.'],
+  ro: ['StepTogether — Resetare parolă', 'Bună, {0}!', 'Pentru a seta o parolă nouă în StepTogether, apasă butonul sau deschide linkul personal de mai jos (valabil 30 de minute):', 'Setează parola nouă', 'Dacă nu ai solicitat resetarea parolei, ignoră acest e-mail.'],
+  bg: ['StepTogether — Възстановяване на парола', 'Здравейте, {0}!', 'За да зададете нова парола в StepTogether, натиснете бутона или отворете личната връзка по-долу (валидна 30 минути):', 'Задай нова парола', 'Ако не сте заявявали смяна на паролата, просто игнорирайте този имейл.'],
+  hu: ['StepTogether — Jelszó visszaállítása', 'Kedves {0}!', 'Új StepTogether-jelszó beállításához érintsd meg a gombot, vagy nyisd meg az alábbi személyes hivatkozást (30 percig érvényes):', 'Új jelszó beállítása', 'Ha nem kértél jelszó-visszaállítást, hagyd figyelmen kívül ezt az üzenetet.'],
+  el: ['StepTogether — Επαναφορά κωδικού', 'Γεια σας {0},', 'Για να ορίσετε νέο κωδικό στο StepTogether, πατήστε το κουμπί ή ανοίξτε τον προσωπικό σας σύνδεσμο παρακάτω (ισχύει για 30 λεπτά):', 'Ορισμός νέου κωδικού', 'Αν δεν ζητήσατε επαναφορά κωδικού, αγνοήστε αυτό το email.'],
+  hr: ['StepTogether — Obnova lozinke', 'Pozdrav {0},', 'Za postavljanje nove lozinke u StepTogetheru dodirnite gumb ili otvorite svoju osobnu poveznicu u nastavku (vrijedi 30 minuta):', 'Postavi novu lozinku', 'Ako niste zatražili promjenu lozinke, slobodno zanemarite ovu poruku.'],
+  sl: ['StepTogether — Ponastavitev gesla', 'Pozdravljeni, {0},', 'Če želite nastaviti novo geslo v StepTogether, tapnite gumb ali odprite spodnjo osebno povezavo (velja 30 minut):', 'Nastavi novo geslo', 'Če niste zahtevali ponastavitve gesla, to sporočilo preprosto prezrite.'],
+  sr: ['StepTogether — Ресетовање лозинке', 'Здраво {0},', 'Да бисте поставили нову лозинку у StepTogether, притисните дугме или отворите своју личну везу испод (важи 30 минута):', 'Постави нову лозинку', 'Ако нисте затражили промену лозинке, слободно занемарите ову поруку.'],
+  bs: ['StepTogether — Resetovanje lozinke', 'Pozdrav {0},', 'Za postavljanje nove lozinke u StepTogether dodirnite dugme ili otvorite svoj lični link ispod (važi 30 minuta):', 'Postavi novu lozinku', 'Ako niste zatražili promjenu lozinke, slobodno zanemarite ovu poruku.'],
+  sq: ['StepTogether — Rivendosja e fjalëkalimit', 'Përshëndetje {0},', 'Për të vendosur një fjalëkalim të ri në StepTogether, prekni butonin ose hapni lidhjen tuaj personale më poshtë (e vlefshme për 30 minuta):', 'Vendos fjalëkalim të ri', 'Nëse nuk keni kërkuar rivendosjen e fjalëkalimit, thjesht injorojeni këtë email.'],
+  mk: ['StepTogether — Ресетирање лозинка', 'Здраво {0},', 'За да поставите нова лозинка во StepTogether, притиснете го копчето или отворете ја личната врска подолу (важи 30 минути):', 'Постави нова лозинка', 'Ако не побаравте ресетирање на лозинката, едноставно игнорирајте ја оваа порака.'],
+  tr: ['StepTogether — Şifre sıfırlama', 'Merhaba {0},', 'StepTogether’da yeni bir şifre belirlemek için aşağıdaki düğmeye dokunun veya kişisel bağlantınızı açın (30 dakika geçerlidir):', 'Yeni şifre belirle', 'Şifre sıfırlama talebinde bulunmadıysanız bu e-postayı dikkate almayın.'],
+  is: ['StepTogether — Endurstilla lykilorð', 'Halló {0},', 'Til að velja nýtt lykilorð í StepTogether skaltu ýta á hnappinn eða opna persónulega hlekkinn hér að neðan (gildir í 30 mínútur):', 'Velja nýtt lykilorð', 'Ef þú baðst ekki um endurstillingu lykilorðs geturðu hunsað þennan tölvupóst.']
+};
+
+const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+export function buildPasswordResetEmail({ lang = 'ru', name = '', resetUrl = '' } = {}) {
+  const code = Object.hasOwn(RESET_MAIL_COPY, lang) ? lang : 'en';
+  const [subject, greetFmt, intro, btnLabel, ignore] = RESET_MAIL_COPY[code];
+  const cleanName = String(name || '').trim() || 'StepTogether';
+  const greeting = greetFmt.replace('{0}', cleanName);
+  const text = `${greeting}\n\n${intro}\n${resetUrl}\n\n${ignore}`;
+  const html = `<!doctype html><html><body style="margin:0;padding:24px 14px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a">
+    <div style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:18px;padding:28px 24px;border:1px solid #e2e8f0">
+      <div style="font-size:19px;font-weight:800;color:#4f46e5;margin-bottom:14px">✦ StepTogether</div>
+      <p style="font-size:16px;font-weight:600;margin:0 0 12px">${escHtml(greeting)}</p>
+      <p style="font-size:14.5px;line-height:1.55;color:#334155;margin:0 0 20px">${escHtml(intro)}</p>
+      <div style="margin:0 0 22px">
+        <a href="${escHtml(resetUrl)}" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:700;font-size:15px;padding:12px 22px;border-radius:12px">${escHtml(btnLabel)}</a>
+      </div>
+      <p style="font-size:12.5px;line-height:1.5;color:#64748b;word-break:break-all;margin:0 0 16px">${escHtml(resetUrl)}</p>
+      <hr style="border:0;border-top:1px solid #e2e8f0;margin:16px 0">
+      <p style="font-size:12.5px;line-height:1.5;color:#64748b;margin:0">${escHtml(ignore)}</p>
+    </div>
+  </body></html>`;
+  return { subject, text, html };
+}
+
+export function maskApiKey(rawKey) {
+  const k = String(rawKey || '').trim();
+  if (!k) return '';
+  if (k.length <= 12) return k.slice(0, 3) + '••••••';
+  return `${k.slice(0, 8)}••••••••${k.slice(-4)}`;
+}
+
+export function getCloudMailConfig(db, { decryptText } = {}) {
+  let dbSender = '';
+  let dbEncKey = '';
+  if (db) {
+    try {
+      dbSender = String(db.prepare("SELECT value FROM platform_settings WHERE key='mail_sender_email'").get()?.value || '').trim();
+      dbEncKey = String(db.prepare("SELECT value FROM platform_settings WHERE key='mail_brevo_api_key_enc'").get()?.value || '').trim();
+    } catch {}
+  }
+  const dbKey = dbEncKey && typeof decryptText === 'function' ? String(decryptText(dbEncKey) || '').trim() : '';
+  const envSender = String(process.env.MAIL_SENDER_EMAIL || '').trim();
+  const envKey = String(process.env.BREVO_API_KEY || '').trim();
+  const senderEmail = (addressPattern.test(dbSender) ? dbSender : (addressPattern.test(envSender) ? envSender : ''));
+  const apiKey = dbKey || envKey;
+  const configured = Boolean(senderEmail && apiKey);
+  return {
+    configured,
+    senderEmail: senderEmail || dbSender || envSender,
+    senderName: 'StepTogether',
+    apiKey,
+    maskedKey: maskApiKey(apiKey)
+  };
+}
+
+export async function sendBrevoOrConfiguredMail({
+  db,
+  decryptText,
+  directory = path.join(root, 'data'),
+  to,
+  toName = '',
+  subject,
+  text,
+  html = '',
+  brevoApiUrl = process.env.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email'
+}) {
+  const recipient = String(to || '').trim();
+  if (!addressPattern.test(recipient)) throw new Error('Invalid recipient');
+  const cloud = getCloudMailConfig(db, { decryptText });
+  if (cloud.configured) {
+    const payload = {
+      sender: { name: cloud.senderName, email: cloud.senderEmail },
+      to: [{ email: recipient, ...(toName ? { name: String(toName).slice(0, 120) } : {}) }],
+      subject: String(subject || 'StepTogether'),
+      textContent: String(text || '')
+    };
+    if (html) payload.htmlContent = String(html);
+    const res = await fetch(brevoApiUrl, {
+      method: 'POST',
+      headers: {
+        'accept': 'application/json',
+        'content-type': 'application/json',
+        'api-key': cloud.apiKey
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const errJson = await res.json();
+        detail = String(errJson?.message || errJson?.code || '');
+      } catch {
+        detail = await res.text().catch(() => '');
+      }
+      const err = new Error(`Brevo HTTP ${res.status}${detail ? ': ' + detail.slice(0, 240) : ''}`);
+      err.brevoStatus = res.status;
+      err.brevoDetail = detail.slice(0, 240);
+      throw err;
+    }
+    return { configured: true, sent: true, provider: 'brevo' };
+  }
+  return sendConfiguredMail({ directory, to: recipient, subject, text });
+}
+
 export function initRegistrationMail(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS registration_mail (

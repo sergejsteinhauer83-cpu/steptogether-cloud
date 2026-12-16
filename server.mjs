@@ -11,7 +11,7 @@ import {initPush,createPushService,pushText} from './web-push.mjs';
 import {initTranslationCache,normalizeAppLang,CHAT_TRANSLATION_ENABLED,translateText,translateBatch,buildStateTranslationsMap,localizeStateDataForLang} from './translate.mjs';
 import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
-import {sendConfiguredMail} from './registration-mail.mjs';
+import {buildPasswordResetEmail,getCloudMailConfig,sendBrevoOrConfiguredMail,sendConfiguredMail} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
 import {adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,initCloudSchema,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeIban,processIncomingBankTransactions,recordDownload,sanitizeStoreHttpsUrl} from './supabase-sync.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
@@ -157,7 +157,7 @@ export function readApkVersionMeta(apkPath){
  apkMetaCache.set(cacheKey,out);
  return out;
 }
-export function createHomeServer({directory=path.join(base,'data'),port=8790,host='127.0.0.1',downloadAPK,mailSender,pushSender,ownerSecret=process.env.OWNER_SECRET||'',supabaseUrl=process.env.SUPABASE_URL||'',supabaseKey=process.env.SUPABASE_SERVICE_KEY||''}={}){
+export function createHomeServer({directory=path.join(base,'data'),port=8790,host='127.0.0.1',downloadAPK,mailSender,brevoApiUrl,pushSender,ownerSecret=process.env.OWNER_SECRET||'',supabaseUrl=process.env.SUPABASE_URL||'',supabaseKey=process.env.SUPABASE_SERVICE_KEY||''}={}){
  let publicOrigin='';
  ensureAssetsUnpacked();
  mkdirSync(directory,{recursive:true});
@@ -646,7 +646,84 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     }
     if(route==='/api/owner/logout'&&req.method==='POST')return response(res,200,{ok:true},{'Set-Cookie':'st_owner=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'});
     if(!verifyOwnerCookie(req))fail(401,'owner_sign_in');
-    if(route==='/api/owner/dashboard'&&req.method==='GET')return response(res,200,getOwnerDashboardData(db));
+    const getOwnerMailSummary=()=>{
+     const cfg=getCloudMailConfig(db,{decryptText:raw=>decryptStoredText(db,raw)});
+     return{configured:cfg.configured,senderEmail:cfg.senderEmail||'',maskedKey:cfg.maskedKey||''};
+    };
+    const describeUserRole=(uRow)=>{
+     if(uRow.base_role==='coach')return 'Администратор';
+     const roles=new Set(all('SELECT role FROM memberships WHERE user_id=?',uRow.id).map(r=>r.role));
+     if(roles.has('assistant'))return 'Coach';
+     if(roles.has('parent'))return 'Родитель';
+     if(roles.has('student'))return 'Участник';
+     return 'Пользователь';
+    };
+    if(route==='/api/owner/dashboard'&&req.method==='GET')return response(res,200,{...getOwnerDashboardData(db),mail:getOwnerMailSummary()});
+    if(route==='/api/owner/mail-settings'&&req.method==='POST'){
+     const b=await body(req);
+     if(b.clear===true){
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('mail_sender_email','')");
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('mail_brevo_api_key_enc','')");
+      await cloudSync.flush();
+      return response(res,200,{ok:true,mail:getOwnerMailSummary()});
+     }
+     const senderEmail=str(b.senderEmail,254).toLowerCase();
+     const rawApiKey=typeof b.brevoApiKey==='string'?b.brevoApiKey.trim().slice(0,300):'';
+     if(!senderEmail||!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(senderEmail))fail(400,'invalid_email');
+     const prevCfg=getCloudMailConfig(db,{decryptText:raw=>decryptStoredText(db,raw)});
+     if(!rawApiKey&&!prevCfg.apiKey)fail(400,'missing_api_key');
+     run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('mail_sender_email',?)",senderEmail);
+     if(rawApiKey){
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('mail_brevo_api_key_enc',?)",encryptStoredText(db,rawApiKey));
+     }
+     await cloudSync.flush();
+     return response(res,200,{ok:true,mail:getOwnerMailSummary()});
+    }
+    if(route==='/api/owner/mail-test'&&req.method==='POST'){
+     const b=await body(req);
+     const cfg=getCloudMailConfig(db,{decryptText:raw=>decryptStoredText(db,raw)});
+     if(!cfg.configured&&!mailSender)fail(503,'mail_not_configured');
+     const toEmail=str(b.toEmail,254).toLowerCase()||cfg.senderEmail;
+     if(!toEmail||!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(toEmail))fail(400,'invalid_email');
+     const sampleUrl=(publicOrigin||origin)+'/';
+     const subject='StepTogether — Проверка автоматической почты ✓';
+     const text=`Поздравляем! Автоматическая отправка писем StepTogether успешно настроена и работает.\n\nАдрес приложения: ${sampleUrl}\nОтправитель: StepTogether <${cfg.senderEmail||toEmail}>\n\nТеперь все пользователи могут самостоятельно восстанавливать забытый пароль по кнопке «Забыли пароль?» на экране входа.`;
+     const deliver=mailSender||(payload=>sendBrevoOrConfiguredMail({db,decryptText:raw=>decryptStoredText(db,raw),directory,brevoApiUrl,...payload}));
+     try{
+      await deliver({to:toEmail,subject,text});
+     }catch(err){
+      fail(502,'mail_delivery_failed',{detail:String(err?.brevoDetail||err?.message||'').slice(0,240)});
+     }
+     return response(res,200,{ok:true,sentTo:toEmail});
+    }
+    if(route==='/api/owner/users'&&req.method==='GET'){
+     const q=str(url.searchParams.get('q'),120).toLowerCase();
+     const allAdultUsers=all("SELECT id,email,name,base_role,created_at FROM users WHERE lower(email) NOT LIKE '%@invite.local' ORDER BY created_at DESC,name ASC");
+     const matched=(q?allAdultUsers.filter(u=>u.email.toLowerCase().includes(q)||u.name.toLowerCase().includes(q)):allAdultUsers).slice(0,25);
+     return response(res,200,{users:matched.map(u=>({id:u.id,email:u.email,name:u.name,roleLabel:describeUserRole(u),createdAt:u.created_at||0}))});
+    }
+    if(route==='/api/owner/password-reset'&&req.method==='POST'){
+     const b=await body(req);
+     const uid=str(b.userId,120),em=str(b.email,254).toLowerCase();
+     const target=uid?get('SELECT id,email,name,base_role FROM users WHERE id=?',uid):(em?get('SELECT id,email,name,base_role FROM users WHERE lower(email)=?',em):null);
+     if(!target||String(target.email||'').toLowerCase().endsWith('@invite.local'))fail(404,'not_found');
+     const directPw=typeof b.newPassword==='string'?b.newPassword:'';
+     if(directPw){
+      if(directPw.length<4||directPw.length>128)fail(400,'invalid_password');
+      const salt=randomBytes(16).toString('hex'),hash=await hashPassword(directPw,salt);
+      run('UPDATE users SET salt=?,password_hash=? WHERE id=?',salt,hash,target.id);
+      run('DELETE FROM password_resets WHERE user_id=?',target.id);
+      run('DELETE FROM sessions WHERE user_id=?',target.id);
+      await cloudSync.flush();
+      return response(res,200,{ok:true,mode:'direct',user:{id:target.id,name:target.name,email:target.email,roleLabel:describeUserRole(target)}});
+     }
+     const rawToken=token();
+     run('DELETE FROM password_resets WHERE user_id=? OR expires<?',target.id,Date.now());
+     run('INSERT INTO password_resets(hash,user_id,expires,used) VALUES(?,?,?,0)',digest(rawToken),target.id,Date.now()+1800000);
+     await cloudSync.flush();
+     const resetUrl=(publicOrigin||origin)+'/?reset='+rawToken;
+     return response(res,200,{ok:true,mode:'link',resetUrl,expiresMinutes:30,user:{id:target.id,name:target.name,email:target.email,roleLabel:describeUserRole(target)}});
+    }
     if(route==='/api/owner/settings'&&req.method==='POST'){
      const b=await body(req),days=Math.max(0,Math.min(365,Math.floor(Number(b.defaultTrialDays??14)))),price=str(b.priceLabel,80)||'9,99 € / месяц',contact=str(b.paymentContact,600);
      const maxGroups=Math.max(1,Math.min(500,Math.floor(Number(b.defaultMaxGroups??10)))),maxCoaches=Math.max(0,Math.min(200,Math.floor(Number(b.defaultMaxCoaches??3))));
@@ -836,21 +913,27 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     limited(req,'auth',10);const b=await body(req),email=str(b.email,254).toLowerCase();
     if(!/^\S+@\S+\.\S+$/.test(email))fail(400,'invalid_email');
     const u=get('SELECT id,email,name FROM users WHERE email=?',email);
-    const deliver=mailSender||(payload=>sendConfiguredMail({directory,...payload}));
+    const cloudMail=getCloudMailConfig(db,{decryptText:raw=>decryptStoredText(db,raw)});
+    const hasLocalMailFile=Boolean(statSync(path.join(directory,'registration-mail.local.json'),{throwIfNoEntry:false})?.isFile());
+    const deliver=mailSender||(payload=>sendBrevoOrConfiguredMail({db,decryptText:raw=>decryptStoredText(db,raw),directory,brevoApiUrl,...payload}));
     if(!u||u.email.endsWith('@invite.local')){
-     if(!mailSender&&!statSync(path.join(directory,'registration-mail.local.json'),{throwIfNoEntry:false})?.isFile())fail(503,'mail_not_configured');
+     if(!mailSender&&!cloudMail.configured&&!hasLocalMailFile)fail(503,'mail_not_configured');
      return response(res,200,{ok:true});
     }
     const rawToken=token();
     run('DELETE FROM password_resets WHERE user_id=? OR expires<?',u.id,Date.now());
     run('INSERT INTO password_resets(hash,user_id,expires,used) VALUES(?,?,?,0)',digest(rawToken),u.id,Date.now()+1800000);
-    const resetUrl=origin+'/?reset='+rawToken;
+    const resetUrl=(publicOrigin||origin)+'/?reset='+rawToken;
+    const reqLang=normalizeAppLang(b?.lang||req.headers['x-app-lang'],'')||getUserAppLang(u.id)||'ru';
+    const mailCopy=buildPasswordResetEmail({lang:reqLang,name:u.name,resetUrl});
     let delivery;
     try{
      delivery=await deliver({
       to:u.email,
-      subject:'StepTogether — сброс пароля / Password reset',
-      text:`Здравствуйте, ${u.name}!\n\nЧтобы задать новый пароль в StepTogether, откройте вашу личную ссылку (действует 30 минут):\n${resetUrl}\n\nЕсли вы не запрашивали сброс пароля, просто проигнорируйте это письмо.`
+      toName:u.name,
+      subject:mailCopy.subject,
+      text:mailCopy.text,
+      html:mailCopy.html
      });
     }catch{fail(502,'mail_delivery_failed')}
     if(delivery&&delivery.configured===false)fail(503,'mail_not_configured');

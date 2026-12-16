@@ -124,7 +124,9 @@ export function ensureDefaultSettings(db) {
     ['mac_store_url', ''],
     ['android_package_name', 'app.nashascena.demo'],
     ['android_sha256_fingerprints', DEFAULT_APK_SHA256],
-    ['apple_app_id', '']
+    ['apple_app_id', ''],
+    ['mail_sender_email', ''],
+    ['mail_brevo_api_key_enc', '']
   ];
   const stmt = db.prepare('INSERT OR IGNORE INTO platform_settings(key, value) VALUES (?, ?)');
   for (const [k, v] of defaults) stmt.run(k, v);

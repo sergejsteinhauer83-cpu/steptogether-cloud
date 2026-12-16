@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import {existsSync,mkdtempSync,readdirSync,readFileSync,writeFileSync} from 'node:fs';
+import http from 'node:http';
+import {existsSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import vm from 'node:vm';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -84,7 +86,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261216e'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261216f'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -1218,6 +1220,99 @@ try{
    assert.equal(putPupilChatPhoto.status,200,'student/child creator uploaded photo to own group chat');
    const delPupilChatPhoto=await request(`photo/chatphoto-${pupilChatId}`,{method:'DELETE',cookie:pupil,body:{}});
    assert.equal(delPupilChatPhoto.status,200,'student/child creator removed photo from own group chat');
+  }
+
+  // 12) v20261216f: Автоматическое восстановление пароля через облачный HTTPS-шлюз Brevo на всех 31 языках (с шифрованием AES-256-GCM ключа в platform_settings) и аварийный сброс пароля строго в Пульте Владельца (/owner, без кнопок сброса у Администраторов групп):
+  const {RESET_MAIL_COPY}=await import('./registration-mail.mjs');
+  const allLangCodes=Object.keys((await import('./public/app/i18n.js').catch(()=>({I18N:null}))).I18N||{});
+  assert.equal(Object.keys(RESET_MAIL_COPY).length,31,'RESET_MAIL_COPY covers all 31 languages');
+  for(const [lc,tuple]of Object.entries(RESET_MAIL_COPY)){
+   assert.equal(Array.isArray(tuple)&&tuple.length,5,`RESET_MAIL_COPY.${lc} has 5 entries`);
+  }
+  assert.equal(appSrc.includes('owner/password-reset'),false,'Group Administrators have NO password-reset controls inside /app/');
+
+  // Поднимаем локальный mock-сервер Brevo API и отдельный тестовый экземпляр StepTogether с ownerSecret и brevoApiUrl:
+  const brevoSent=[];
+  const mockBrevo=http.createServer(async(req,res)=>{
+   let raw='';for await(const c of req)raw+=c;
+   brevoSent.push({headers:req.headers,body:JSON.parse(raw||'{}')});
+   res.writeHead(201,{'Content-Type':'application/json'});
+   res.end(JSON.stringify({messageId:'<mock-brevo-1@steptogether>'}));
+  });
+  await new Promise(r=>mockBrevo.listen(0,'127.0.0.1',r));
+  const brevoPort=mockBrevo.address().port;
+  const mailTestDir=mkdtempSync(path.join(tmpdir(),'st-brevo-'));
+  const mailApp=createHomeServer({directory:mailTestDir,port:0,ownerSecret:'TestOwnerSecret-2026!',brevoApiUrl:`http://127.0.0.1:${brevoPort}/v3/smtp/email`});
+  const mailAddr=await mailApp.start();
+  const mailBase=`http://127.0.0.1:${mailAddr.port}`;
+  try{
+   const mReq=async(route,{method='POST',cookie='',body}={},rawHeaders={})=>{
+    const r=await fetch(`${mailBase}/api/${route}`,{
+     method:body===undefined&&method==='POST'?'GET':method,
+     headers:{...(body!==undefined?{'Content-Type':'application/json','X-Our-Stage':'1'}:{}),...(cookie?{cookie}:{}),...rawHeaders},
+     body:body!==undefined?JSON.stringify(body):undefined
+    });
+    return{status:r.status,cookie:r.headers.get('set-cookie')?.split(';')[0]||'',json:await r.json()};
+   };
+   const regU=await mReq('register',{body:{firstName:'Lukas',lastName:'Bauer',email:'lukas@dance.de',password:'OldPass123'}});
+   assert.equal(regU.status,200,'registered test user for password reset');
+
+   // До настройки ключа Brevo запрос сброса возвращает 503 mail_not_configured:
+   assert.equal((await mReq('password-reset/request',{body:{email:'lukas@dance.de',lang:'de'}})).status,503,'503 before Brevo key configured');
+
+   // Без куки владельца доступ к /api/owner/mail-settings и /api/owner/password-reset закрыт (401):
+   assert.equal((await mReq('owner/mail-settings',{body:{senderEmail:'noreply@steptogether.de',brevoApiKey:'xkeysib-secret-1234567890'}})).status,401,'unauthenticated blocked from owner mail-settings');
+   assert.equal((await mReq('owner/password-reset',{body:{email:'lukas@dance.de'}})).status,401,'unauthenticated blocked from owner password-reset');
+
+   // Входим в Пульт Владельца и сохраняем ключ Brevo:
+   const owLogin=await mReq('owner/login',{body:{secret:'TestOwnerSecret-2026!'}});
+   assert.equal(owLogin.status,200,'owner logged in');
+   const saveMail=await mReq('owner/mail-settings',{cookie:owLogin.cookie,body:{senderEmail:'noreply@steptogether.de',brevoApiKey:'xkeysib-secret-9876543210abcdef'}});
+   assert.equal(saveMail.status,200,'owner saved Brevo mail settings');
+   assert.equal(saveMail.json.mail.configured,true,'mail marked configured');
+   assert.equal(saveMail.json.mail.maskedKey.includes('9876543210'),false,'full API key never exposed in dashboard response');
+   const storedEncKey=mailApp.db.prepare("SELECT value FROM platform_settings WHERE key='mail_brevo_api_key_enc'").get()?.value||'';
+   assert.ok(storedEncKey.startsWith('stenc1:')&&!storedEncKey.includes('xkeysib-secret'),'Brevo API key encrypted with AES-256-GCM stenc1: in platform_settings');
+
+   // Кнопка тестового письма в Пульте Владельца отправляет письмо через Brevo:
+   const testMailRes=await mReq('owner/mail-test',{cookie:owLogin.cookie,body:{toEmail:'owner-check@steptogether.de'}});
+   assert.equal(testMailRes.status,200,'owner test email sent via Brevo');
+   assert.equal(brevoSent.length,1,'Brevo endpoint received test email');
+   assert.equal(brevoSent[0].headers['api-key'],'xkeysib-secret-9876543210abcdef','decrypted API key sent to Brevo');
+
+   // Пользователь нажимает «Забыли пароль?» на немецком языке (lang: 'de') — письмо автоматически уходит через Brevo с немецким текстом и кнопкой:
+   const reqResetDe=await mReq('password-reset/request',{body:{email:'lukas@dance.de',lang:'de'}});
+   assert.equal(reqResetDe.status,200,'password reset email automatically sent via Brevo');
+   assert.equal(brevoSent.length,2,'Brevo received localized password reset email');
+   assert.ok(brevoSent[1].body.subject.includes('Passwort zurücksetzen'),'German reset subject used');
+   assert.equal(brevoSent[1].body.sender.name,'StepTogether','sender name is StepTogether');
+   const linkMatch=String(brevoSent[1].body.textContent||'').match(/\?reset=([A-Za-z0-9_-]+)/);
+   assert.ok(linkMatch,'one-time reset token present in email');
+
+   // Пользователь переходит по ссылке из письма и задаёт новый пароль:
+   const confReset=await mReq('password-reset/confirm',{body:{token:linkMatch[1],password:'NewPass777!'}});
+   assert.equal(confReset.status,200,'user confirmed new password from email link');
+   assert.equal((await mReq('login',{body:{email:'lukas@dance.de',password:'OldPass123'}})).status,401,'old password rejected');
+   assert.equal((await mReq('login',{body:{email:'lukas@dance.de',password:'NewPass777!'}})).status,200,'new password works');
+
+   // Аварийный сброс строго в Пульте Владельца (поиск пользователя, генерация одноразовой ссылки и прямая установка нового пароля):
+   const searchUsers=await mReq('owner/users?q=lukas',{method:'GET',cookie:owLogin.cookie});
+   assert.equal(searchUsers.status,200,'owner searched users');
+   assert.equal(searchUsers.json.users.length,1,'found Lukas in owner search');
+   const targetUid=searchUsers.json.users[0].id;
+   const owLinkRes=await mReq('owner/password-reset',{cookie:owLogin.cookie,body:{userId:targetUid}});
+   assert.equal(owLinkRes.status,200,'owner generated emergency 30-min reset link');
+   const owTok=String(owLinkRes.json.resetUrl||'').split('?reset=')[1];
+   assert.ok(owTok,'emergency reset token returned to owner');
+   assert.equal((await mReq('password-reset/confirm',{body:{token:owTok,password:'FromLink888'}})).status,200,'emergency link reset succeeded');
+
+   const owDirectRes=await mReq('owner/password-reset',{cookie:owLogin.cookie,body:{userId:targetUid,newPassword:'OwnerDirect999'}});
+   assert.equal(owDirectRes.status,200,'owner set new password directly');
+   assert.equal((await mReq('login',{body:{email:'lukas@dance.de',password:'OwnerDirect999'}})).status,200,'direct owner emergency password works immediately');
+  }finally{
+   await mailApp.close();
+   await new Promise(r=>mockBrevo.close(r));
+   rmSync(mailTestDir,{recursive:true,force:true});
   }
  }
 
