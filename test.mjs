@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261216c'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261216d'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -758,9 +758,9 @@ try{
   const locCheck={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
   locCheck.globalThis=locCheck;
   vm.runInNewContext(readFileSync('public/app/i18n.js','utf8')+'\n'+readFileSync('public/auth-locales.js','utf8')+'\nwindow.__i18n=I18N;window.__start=START_AUTH_COPY;',locCheck);
-  assert.equal(locCheck.window.__i18n.ru.assistant,'Куратор','Russian gender-neutral role is Куратор');
-  assert.equal(locCheck.window.__i18n.de.assistant,'Gruppenleitung','German gender-neutral role is Gruppenleitung');
-  assert.equal(locCheck.window.__i18n.en.assistant,'Coordinator','English gender-neutral role is Coordinator');
+  assert.equal(locCheck.window.__i18n.ru.assistant,'Coach','Russian assistant role is international Coach');
+  assert.equal(locCheck.window.__i18n.de.assistant,'Coach','German assistant role is international Coach');
+  assert.equal(locCheck.window.__i18n.en.assistant,'Coach','English assistant role is international Coach');
   assert.equal(locCheck.window.__i18n.ru.permissionPayments,'Управление платежами и сборами участников','payment permission renamed accurately');
   assert.ok(appJs.includes('openAssistantGroup')&&appJs.includes('is-danger-permission')&&appJs.includes('openPhotoLightbox')&&appJs.includes('paymentSavePayPalSwitch'),'2-step Curator groups, red danger frame, photo lightbox & savePayPal switch present in app.js');
   assert.ok(bridgeJs.includes('openChildPermissionsDialog')&&bridgeJs.includes('childCurrentPwView'),'child permissions dialog and current child password view present in bridge.js');
@@ -882,11 +882,16 @@ try{
     }
    }
   }
+  for(const [code] of allLangs){
+   assert.equal(fullLocCtx.window.__all.I18N[code].assistant,'Coach',`I18N.${code}.assistant is Coach across all 31 languages`);
+   assert.equal(fullLocCtx.window.__all.I18N[code].assistants,'Coach',`I18N.${code}.assistants is Coach across all 31 languages`);
+   assert.equal(fullLocCtx.window.__all.START_AUTH_COPY[code].noticeTargetCoaches,'Coach',`START_AUTH_COPY.${code}.noticeTargetCoaches is Coach`);
+  }
   for(const [k,v] of Object.entries(fullLocCtx.window.__all.I18N.ru)){
-   assert.ok(!/(коуч|тренер)/i.test(String(v)),`I18N.ru.${k} free of legacy coach/trainer term`);
+   assert.ok(!/(куратор|коуч|тренер|помощник)/i.test(String(v)),`I18N.ru.${k} free of legacy curator/коуч/trainer/helper term`);
   }
   for(const [k,v] of Object.entries(fullLocCtx.window.__all.START_AUTH_COPY.ru)){
-   assert.ok(!/(коуч|тренер)/i.test(String(v)),`START_AUTH_COPY.ru.${k} free of legacy coach/trainer term`);
+   assert.ok(!/(куратор|коуч|тренер|помощник)/i.test(String(v)),`START_AUTH_COPY.ru.${k} free of legacy curator/коуч/trainer/helper term`);
   }
   assert.ok(appCss.includes('.child-workspace.is-compact-kid .child-settings summary')&&appCss.includes('color-mix(in srgb, var(--kid-color'),'child settings button matches selected child panel color');
   assert.ok(appSrc.includes('parentActiveGroupIds()')&&appSrc.includes("['groups','home','calendar','payments'].includes(p)")&&appSrc.includes("['home','calendar','payments','messages','upcoming'].includes(page)"),'parent calendar shows all children by default and keeps calendar page on child select / back-to-children');
