@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261216d'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261216e'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -1156,6 +1156,69 @@ try{
   assert.ok(!appSrc.includes('<span class="payment-dot"')&&appCss.includes('html body .payment-dot')&&appCss.includes('rgba(255, 255, 255, 0.82)'),'Red blinking dot and dark square removed from Home Payments tile');
   assert.ok(appSrc.includes('function openAttendanceOverrideConfirmDialog(')&&appSrc.includes('confirmAttendanceOverrideYes')&&appSrc.includes('const orderedStudents=[...students].sort(')&&authLocalesSrc.includes("const ATT_OVERRIDE_V1_KEYS=['attOverrideAskTitle','attOverrideAskBodyFmt']"),'Attendance confirmation prompt on overriding parent absence and top-pinned absent sorting active across 31 languages');
   assert.ok(appCss.includes('html body :is(main, dialog) .textbutton')&&appCss.includes('html body .sectiontitle h2')&&appCss.includes('html body :is(main, dialog) .empty-day')&&appCss.includes('html body .parent-kid-chip-name'),'Universal --st-ui-scale wired across all buttons, headings, chips, and empty cards');
+
+  // 11) v20261216e: Фото для основных групп (grpphoto-<gid>, загружает и меняет строго создатель-Администратор) и фото для групповых чатов из нескольких человек в «Сообщениях» (chatphoto-<cid>, загружает и меняет строго тот пользователь — родитель, ребёнок, участник, Coach или Администратор — который создал этот чат):
+  const sampleGroupPhotoUrl='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+  assert.ok(authLocalesSrc.includes("const GROUP_PHOTO_V1_KEYS=['groupPhotoBtn','changeGroupPhotoBtn']"),'31-language groupPhotoBtn & changeGroupPhotoBtn keys active');
+  assert.ok(appSrc.includes('function groupIconOrPhotoMarkup(')&&appSrc.includes('function pickChatRoomDraftPhoto(')&&appSrc.includes('currentSubChat.canEditPhoto')&&appCss.includes('.group-icon.has-group-photo'),'Group & multi-person chat photo UI controls wired in gear menu, create modal, and directory rows');
+
+  // 11a) Основная группа: не-создатели (родитель, ученик, другая студия) получают 403 при попытке загрузить фото основной группы:
+  assert.equal((await request(`photo/grpphoto-${group}`,{method:'PUT',cookie:parent,body:{dataUrl:sampleGroupPhotoUrl}})).status,403,'parent cannot change main studio group photo');
+  assert.equal((await request(`photo/grpphoto-${group}`,{method:'PUT',cookie:pupil,body:{dataUrl:sampleGroupPhotoUrl}})).status,403,'student cannot change main studio group photo');
+  assert.equal((await request(`photo/grpphoto-${group}`,{method:'PUT',cookie:second,body:{dataUrl:sampleGroupPhotoUrl}})).status,403,'other studio admin cannot change main studio group photo');
+
+  // Создатель-Администратор загружает фото основной группы (шифруется AES-256-GCM STENC1 в БД):
+  const putMainGrpPhoto=await request(`photo/grpphoto-${group}`,{method:'PUT',cookie:login.cookie,body:{dataUrl:sampleGroupPhotoUrl}});
+  assert.equal(putMainGrpPhoto.status,200,'creator-Administrator uploaded main group photo');
+  assert.ok(putMainGrpPhoto.json.data.groupPhotos?.[group]?.startsWith(`/api/photo/grpphoto-${group}`),'groupPhotos map exposes main group photoUrl');
+  const rawGrpPhotoDb=app.db.prepare('SELECT data FROM user_photos WHERE photo_key=?').get(`grpphoto-${group}`);
+  assert.equal(Buffer.from(rawGrpPhotoDb.data).subarray(0,6).toString('utf8'),'STENC1','main group photo encrypted with AES-256-GCM in SQLite');
+
+  // Все участники этой группы (родитель, ученик, администратор) видят photoUrl и могут открыть фото (200 OK), а чужая студия получает 403:
+  const pStateWithGrpPhoto=(await request('state',{cookie:parent})).json;
+  assert.ok(pStateWithGrpPhoto.data.groupPhotos?.[group]?.startsWith(`/api/photo/grpphoto-${group}`),'parent sees main group photoUrl in state');
+  assert.equal((await fetch(base+pStateWithGrpPhoto.data.groupPhotos[group],{headers:{cookie:parent}})).status,200,'parent loads main group photo');
+  assert.equal((await fetch(base+pStateWithGrpPhoto.data.groupPhotos[group],{headers:{cookie:pupil}})).status,200,'student loads main group photo');
+  assert.equal((await fetch(base+pStateWithGrpPhoto.data.groupPhotos[group],{headers:{cookie:second}})).status,403,'other studio blocked from reading main group photo');
+  assert.equal((await request(`photo/grpphoto-${group}`,{method:'DELETE',cookie:parent,body:{}})).status,403,'parent cannot delete main group photo');
+
+  // 11b) Групповой чат из нескольких человек в «Сообщениях» (privChatId создан Родителем 1 с Родителем 2):
+  const p1ChatRoom=(await request('state',{cookie:parent})).json.data.groupChats.find(c=>c.id===privChatId);
+  const p2ChatRoom=(await request('state',{cookie:pPhoneOk.cookie})).json.data.groupChats.find(c=>c.id===privChatId);
+  assert.equal(p1ChatRoom?.canEditPhoto,true,'creator parent has canEditPhoto=true on multi-person chat');
+  assert.equal(p2ChatRoom?.canEditPhoto,false,'non-creator member parent has canEditPhoto=false on multi-person chat');
+
+  // Второй участник чата (не создатель), не приглашённый админ и ученик получают 403 при попытке поставить фото чата:
+  assert.equal((await request(`photo/chatphoto-${privChatId}`,{method:'PUT',cookie:pPhoneOk.cookie,body:{dataUrl:sampleGroupPhotoUrl}})).status,403,'non-creator chat member cannot change group chat photo');
+  assert.equal((await request(`photo/chatphoto-${privChatId}`,{method:'PUT',cookie:login.cookie,body:{dataUrl:sampleGroupPhotoUrl}})).status,403,'non-creator admin cannot overwrite private parent group chat photo');
+  assert.equal((await request(`photo/chatphoto-${privChatId}`,{method:'PUT',cookie:pupil,body:{dataUrl:sampleGroupPhotoUrl}})).status,403,'outsider student cannot set private group chat photo');
+
+  // Создатель чата (Родитель 1) ставит фото чата (200 OK, шифруется STENC1):
+  const putChatPhoto=await request(`photo/chatphoto-${privChatId}`,{method:'PUT',cookie:parent,body:{dataUrl:sampleGroupPhotoUrl}});
+  assert.equal(putChatPhoto.status,200,'chat creator parent uploaded group chat photo');
+  const rawChatPhotoDb=app.db.prepare('SELECT data FROM user_photos WHERE photo_key=?').get(`chatphoto-${privChatId}`);
+  assert.equal(Buffer.from(rawChatPhotoDb.data).subarray(0,6).toString('utf8'),'STENC1','group chat photo encrypted with AES-256-GCM in SQLite');
+
+  // Второй участник чата видит фото и открывает его (200 OK), а посторонние (ученик, не приглашённый админ, другая студия) получают 403 даже на чтение:
+  const p2AfterChatPhoto=(await request('state',{cookie:pPhoneOk.cookie})).json.data.groupChats.find(c=>c.id===privChatId);
+  assert.ok(p2AfterChatPhoto?.photoUrl?.startsWith(`/api/photo/chatphoto-${privChatId}`),'invited chat member sees group chat photoUrl');
+  assert.equal((await fetch(base+p2AfterChatPhoto.photoUrl,{headers:{cookie:pPhoneOk.cookie}})).status,200,'invited chat member loads decrypted group chat photo');
+  assert.equal((await fetch(base+p2AfterChatPhoto.photoUrl,{headers:{cookie:pupil}})).status,403,'non-member of chat blocked with 403 from reading group chat photo');
+  assert.equal((await fetch(base+p2AfterChatPhoto.photoUrl,{headers:{cookie:login.cookie}})).status,403,'uninvited admin blocked with 403 from reading private group chat photo');
+  assert.equal((await fetch(base+p2AfterChatPhoto.photoUrl,{headers:{cookie:second}})).status,403,'other studio blocked with 403 from reading group chat photo');
+  assert.equal((await request(`photo/chatphoto-${privChatId}`,{method:'DELETE',cookie:pPhoneOk.cookie,body:{}})).status,403,'non-creator member cannot delete group chat photo');
+
+  // 11c) Ученик / ребёнок (pupil) тоже может создать групповой чат в «Сообщениях» и поставить/удалить фото своего чата:
+  const pupilCands=(await request('state',{cookie:pupil})).json.data.groupChatCandidates?.[group]||[];
+  if(pupilCands.length>0){
+   const pupilChatRes=await request(`groups/${group}/chats`,{cookie:pupil,body:{title:'Чат танцоров',memberSpecs:[pupilCands[0].spec],isDirect:false,autoTitle:false}});
+   assert.equal(pupilChatRes.status,201,'student/child created multi-person group chat');
+   const pupilChatId=pupilChatRes.json.chatId;
+   const putPupilChatPhoto=await request(`photo/chatphoto-${pupilChatId}`,{method:'PUT',cookie:pupil,body:{dataUrl:sampleGroupPhotoUrl}});
+   assert.equal(putPupilChatPhoto.status,200,'student/child creator uploaded photo to own group chat');
+   const delPupilChatPhoto=await request(`photo/chatphoto-${pupilChatId}`,{method:'DELETE',cookie:pupil,body:{}});
+   assert.equal(delPupilChatPhoto.status,200,'student/child creator removed photo from own group chat');
+  }
  }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);

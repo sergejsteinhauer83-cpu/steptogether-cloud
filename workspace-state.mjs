@@ -738,9 +738,14 @@ export function getWorkspaceState(db,user){
   const peerPhotoUrl=singlePeer?(singlePeer.photoUrl||''):'';
   const peerName=singlePeer?(singlePeer.name||resolvedTitle):'';
   const canStaffView=(role==='teacher'||role==='assistant');
-  const canDeleteRoom=(role==='teacher'||role==='assistant'||val.createdBy===user.id);
+  const creatorId=val.createdBy||n.author_id||'';
+  const isDirectBool=Boolean(val.isDirect);
+  const chatPhotoKey=!isDirectBool?('chatphoto-'+n.id):'';
+  const chatPhotoUrl=chatPhotoKey?photoUrlFor(chatPhotoKey):'';
+  const canEditPhoto=!isDirectBool&&Boolean(creatorId&&creatorId===user.id)&&!(linkedChildPerms&&!linkedChildPerms.allowChat);
+  const canDeleteRoom=(role==='teacher'||role==='assistant'||creatorId===user.id);
   const memberNames=cleanSpecs.map(s=>candBySpec.get(s)?.name||'').filter(Boolean);
-  return{id:n.id,group:n.group_id,title:resolvedTitle,rawTitle:text(val.title,100),isDirect:Boolean(val.isDirect),autoTitle:Boolean(val.autoTitle),peerPhotoUrl,peerName,canEdit:true,canDelete:canDeleteRoom,memberCount:cleanSpecs.length,memberSpecs:cleanSpecs,memberNames:canStaffView?memberNames:peerNames,createdAt:val.createdAt||'',updatedAt:val.updatedAt||val.createdAt||''};
+  return{id:n.id,group:n.group_id,title:resolvedTitle,rawTitle:text(val.title,100),isDirect:isDirectBool,autoTitle:Boolean(val.autoTitle),photoKey:chatPhotoKey,photoUrl:chatPhotoUrl,canEditPhoto,creatorId,peerPhotoUrl,peerName,canEdit:true,canDelete:canDeleteRoom,memberCount:cleanSpecs.length,memberSpecs:cleanSpecs,memberNames:canStaffView?memberNames:peerNames,createdAt:val.createdAt||'',updatedAt:val.updatedAt||val.createdAt||''};
  });
  const accessibleChatRoomIds=new Set(groupChats.map(c=>c.id));
  const accessibleChatTitleById=new Map(groupChats.map(c=>[c.id,c.title]));
@@ -799,7 +804,9 @@ export function getWorkspaceState(db,user){
  const parentPhotoKey=role==='parent'?('parent-'+user.id):'';
  const parentPhotoUrl=parentPhotoKey?photoUrlFor(parentPhotoKey):'';
  const parentProfileOut={...(prefs.parentProfile||{firstName:user.name,lastName:''}),...(parentPhotoKey?{photoKey:parentPhotoKey,photoUrl:parentPhotoUrl}:{})};
- const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,groupChats,groupChatCandidates,groupChatAuthorPhotos,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,groupBirthdays,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:parentProfileOut,coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,shareBirthday:c.shareBirthday,shareBirthdayGroup:Boolean(c.shareBirthdayGroup)}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
+ const groupPhotos=Object.fromEntries(groups.map(g=>[g.id,photoUrlFor('grpphoto-'+g.id)]));
+ const ownedGroupIds=groups.filter(g=>g.owner_id===user.id).map(g=>g.id);
+ const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,groupChats,groupChatCandidates,groupChatAuthorPhotos,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,groupBirthdays,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),groupPhotos,ownedGroupIds,adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:parentProfileOut,coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,shareBirthday:c.shareBirthday,shareBirthdayGroup:Boolean(c.shareBirthdayGroup)}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
  if(role==='assistant'){
   const assistantPhotoKey='assistant-'+user.id;
   data.assistantProfile={id:user.id,name:user.name,photoKey:assistantPhotoKey,photoUrl:photoUrlFor(assistantPhotoKey)};

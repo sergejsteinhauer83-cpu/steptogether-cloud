@@ -315,7 +315,33 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  function response(res,status,value,extra={}){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra});res.end(JSON.stringify(value))}
  async function body(req,maxBytes=32768){if(!req.headers['content-type']?.startsWith('application/json'))fail(415,'json_required');let text='';for await(const c of req){text+=c;if(Buffer.byteLength(text)>maxBytes)fail(413,'too_large')}try{return JSON.parse(text||'{}')}catch{fail(400,'invalid')}}
  function photoAccess(user,photoKey,write){
-  if(!/^(coach|assistant|parent|child|student)-[a-zA-Z0-9_-]{1,120}$/.test(photoKey))return false;
+  if(!/^(coach|assistant|parent|child|student|grpphoto|chatphoto)-[a-zA-Z0-9_-]{1,155}$/.test(photoKey))return false;
+  if(photoKey.startsWith('grpphoto-')){
+   const gid=photoKey.slice(9);
+   const g=get('SELECT id,owner_id FROM groups WHERE id=?',gid);
+   if(!g)return false;
+   if(write)return g.owner_id===user.id;
+   if(g.owner_id===user.id)return true;
+   return Boolean(get('SELECT 1 FROM memberships WHERE group_id=? AND user_id=?',gid,user.id));
+  }
+  if(photoKey.startsWith('chatphoto-')){
+   const cid=photoKey.slice(10);
+   const row=get("SELECT id,group_id,author_id,value FROM annotations WHERE id=? AND kind='chatroom'",cid);
+   if(!row)return false;
+   const g=get('SELECT id,owner_id FROM groups WHERE id=?',row.group_id);
+   if(!g)return false;
+   if(g.owner_id!==user.id&&!get('SELECT 1 FROM memberships WHERE group_id=? AND user_id=?',g.id,user.id))return false;
+   let rv={};try{rv=JSON.parse(row.value||'{}')||{}}catch{}
+   if(!isUserInChatRoom(db,g.id,g.owner_id,rv,user))return false;
+   if(write){
+    if(rv.isDirect)return false;
+    const lcPerms=getLinkedChildPermissions(db,user);
+    if(lcPerms&&!lcPerms.allowChat)return false;
+    const creatorId=rv.createdBy||row.author_id||'';
+    return Boolean(creatorId&&creatorId===user.id);
+   }
+   return true;
+  }
   if(photoKey.startsWith('coach-')){
    const uid=photoKey.slice(6);
    if(write)return user.id===uid&&user.base_role==='coach';
@@ -1001,9 +1027,22 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      run('INSERT INTO user_appearance(user_id,theme) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET theme=excluded.theme',user.id,appearance);
      return response(res,200,{appearance});
     }
-    const photoMatch=route.match(/^\/api\/photo\/([a-zA-Z0-9_-]{4,140})$/);
+    const photoMatch=route.match(/^\/api\/photo\/([a-zA-Z0-9_-]{4,170})$/);
     if(photoMatch){
      const photoKey=photoMatch[1];
+     const notifySharedPhotoChange=(pk)=>{
+      if(pk.startsWith('grpphoto-')){
+       broadcastToGroup(pk.slice(9),{kind:'photo',photoKey:pk,actorId:user.id,ts:Date.now()},user.id);
+      }else if(pk.startsWith('chatphoto-')){
+       const rRow=get("SELECT group_id,value FROM annotations WHERE id=? AND kind='chatroom'",pk.slice(10));
+       if(rRow){
+        const gRow=get('SELECT owner_id FROM groups WHERE id=?',rRow.group_id);
+        let rv={};try{rv=JSON.parse(rRow.value||'{}')||{}}catch{}
+        const uids=resolveChatRoomUserIds(db,rRow.group_id,gRow?.owner_id,rv.memberSpecs,rv);
+        broadcastToUsers(uids,{kind:'photo',groupId:rRow.group_id,chatId:pk.slice(10),photoKey:pk,actorId:user.id,ts:Date.now()},user.id);
+       }
+      }
+     };
      if(req.method==='GET'||req.method==='HEAD'){
       if(!photoAccess(user,photoKey,false))fail(403,'forbidden');
       const row=get('SELECT mime,data,updated_at FROM user_photos WHERE photo_key=?',photoKey);
@@ -1023,6 +1062,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       const encPhotoBuf=encryptStoredBlob(db,plainBuf);
       const now=Date.now();
       run('INSERT INTO user_photos(photo_key,mime,data,updated_at) VALUES(?,?,?,?) ON CONFLICT(photo_key) DO UPDATE SET mime=excluded.mime,data=excluded.data,updated_at=excluded.updated_at',photoKey,match[1],encPhotoBuf,now);
+      notifySharedPhotoChange(photoKey);
       const state=getWorkspaceState(db,user);
       const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
       return response(res,200,{...state,appearance,photoUrl:`/api/photo/${encodeURIComponent(photoKey)}?v=${now}`});
@@ -1030,6 +1070,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(req.method==='DELETE'){
       if(!photoAccess(user,photoKey,true))fail(403,'forbidden');
       run('DELETE FROM user_photos WHERE photo_key=?',photoKey);
+      notifySharedPhotoChange(photoKey);
       const state=getWorkspaceState(db,user);
       const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
       return response(res,200,{...state,appearance,photoUrl:''});
@@ -1311,8 +1352,11 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const gid=groupMatch[1],a=groupAccess(user,gid);
      if(a.role!=='coach'&&!(a.role==='assistant'&&a.permissions.deleteGroups))fail(403,'forbidden');
      const storedFiles=all('SELECT storage_name FROM group_media WHERE group_id=?',gid).map(r=>r.storage_name);
+     const groupChatPhotoKeys=all("SELECT id FROM annotations WHERE group_id=? AND kind='chatroom'",gid).map(r=>'chatphoto-'+r.id);
      db.exec('BEGIN IMMEDIATE');
      try{
+      run('DELETE FROM user_photos WHERE photo_key=?','grpphoto-'+gid);
+      for(const cpk of groupChatPhotoKeys)run('DELETE FROM user_photos WHERE photo_key=?',cpk);
       run('DELETE FROM group_media WHERE group_id=?',gid);
       run('DELETE FROM annotations WHERE group_id=?',gid);
       run('DELETE FROM events WHERE group_id=?',gid);
@@ -2097,6 +2141,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      let deletedMediaFiles=[];
      db.exec('BEGIN IMMEDIATE');
      try{
+      run('DELETE FROM user_photos WHERE photo_key=?','chatphoto-'+chatId);
       run('DELETE FROM annotations WHERE id=?',chatId);
       const candMedia=[];
       for(const mRow of all("SELECT id,value FROM annotations WHERE group_id=? AND kind='message'",gid)){
@@ -2186,6 +2231,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        const nextVal={...rv,leftBy,memberSpecs:nextSpecs,updatedAt:nowIso};
        const remaining=resolveChatRoomUserIds(db,gid,a.g?.owner_id,nextSpecs,nextVal);
        if(!remaining.length){
+        run('DELETE FROM user_photos WHERE photo_key=?','chatphoto-'+cid);
         run('DELETE FROM annotations WHERE id=?',cid);
         for(const mRow of all("SELECT id,value FROM annotations WHERE group_id=? AND kind='message'",gid)){
          let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{}
