@@ -84,7 +84,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261215e'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261216a'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -1142,6 +1142,10 @@ try{
   for(const th of ['classic-white','night-mode','nordic-light','aurora-glass','sage-olive','rose-ballet','soft-clay','emerald-lounge','neo-studio','warm-family','stage-glow']){
    assert.ok(themesCssSrc.includes(`data-stage-theme="${th}"`),`theme ${th} defined in themes.css for full color compatibility`);
   }
+  // 9) v20261216a: обязательная причина пропуска у родителя + автозакрытие окна с подтверждением отправки, список отсутствующих внутри открытого занятия у Администратора и Куратора (в т.ч. по пуш-ссылке) и увеличенная стрелочка раскрытия дня в недельном Календаре:
+  assert.ok(appSrc.includes("(renderCoachAbsencesSummary(e)+(showCancelBtn?")&&appSrc.includes('function openAttendanceFromEventDetails(')&&appCss.includes('.abs-coach-reason'),'Admin & Curator see absent members and reasons directly inside opened event details');
+  assert.ok(appSrc.includes("if(!hasOtherDraft&&$('#eventDetailsDialog')?.open)$('#eventDetailsDialog').close()")&&latestBridge.includes("if(!hasMoreDrafts&&$('#eventDetailsDialog')?.open)$('#eventDetailsDialog').close()")&&latestBridge.includes("showServerToast('✓ '+startAuthCopy(absent?'absSentNote':'absWillCome'))"),'Parent absence modal auto-closes and shows sent confirmation toast');
+  assert.ok(appSrc.includes('SVG_WEEK_CHEVRON')&&appCss.includes('.cal-week-chevron svg.cal-week-chevron-svg'),'Enlarged prominent week-day expand chevron active in Calendar');
  }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
