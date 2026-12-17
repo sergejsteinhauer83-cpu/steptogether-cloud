@@ -86,7 +86,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261217a'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261217b'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -1335,8 +1335,13 @@ try{
    }
    assert.ok(pushText(code,'newPollTitle')&&pushText(code,'pollRemindTitle'),`poll push copy exists for ${code}`);
   }
-  const appJsSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','app','app.js'),'utf8');
+  assert.equal(copy31.ru.pollQuestionLbl,'Вопрос','short Question label in Russian');
+  assert.equal(copy31.ru.pollOptionsLbl,'Варианты','short Options label in Russian');
+  assert.equal(copy31.de.pollQuestionLbl,'Frage','short Question label in German');
+  assert.equal(copy31.de.pollOptionsLbl,'Optionen','short Options label in German');
+  const appJsSrc=readFileSync(path.join(rootDir,'public','app','app.js'),'utf8');
   assert.ok(appJsSrc.includes("pct:'121%'")&&appJsSrc.includes("pct:'128%'"),'UI scale steps 121% and 128% enabled');
+  assert.ok(appJsSrc.includes('autoGrowPollTextarea')&&appJsSrc.includes("deadlineTime:'23:59'"),'auto-growing poll fields and 23:59 default deadline enabled');
   assert.ok(appJsSrc.includes('poll-solid-dialog')&&appJsSrc.includes('poll-voters-center-row'),'solid opaque poll dialogs and centered bottom Who Voted button rendered');
 
   // Создание голосования с >12 вариантами (15 вариантов — без лимита в 12), шифрование AES-256-GCM в БД:
