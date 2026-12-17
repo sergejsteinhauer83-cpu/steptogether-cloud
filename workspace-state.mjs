@@ -109,6 +109,42 @@ export function decryptStoredText(db,raw){
   return Buffer.concat([decipher.update(Buffer.from(rest[2],'hex')),decipher.final()]).toString('utf8');
  }catch{return raw}
 }
+export function hydratePollObject(db,rawPoll,fullCands=[],nowMs=Date.now()){
+ if(!rawPoll||typeof rawPoll!=='object'||!Array.isArray(rawPoll.options))return null;
+ const candByUid=new Map();
+ for(const c of (fullCands||[])){
+  if(c?.userId&&!candByUid.has(c.userId))candByUid.set(c.userId,c);
+ }
+ const deadlineMs=Number(rawPoll.deadlineMs)||0;
+ const hasDeadline=Boolean(rawPoll.hasDeadline&&(rawPoll.deadlineDate||deadlineMs>0));
+ const closed=Boolean(rawPoll.closedManual||(hasDeadline&&deadlineMs>0&&nowMs>=deadlineMs));
+ const snapNames=(rawPoll.voterNames&&typeof rawPoll.voterNames==='object')?rawPoll.voterNames:{};
+ const options=rawPoll.options.map((opt,idx)=>{
+  const oid=text(String(opt?.id||('opt-'+(idx+1))),120)||('opt-'+(idx+1));
+  const otext=text(opt?.text,100);
+  const voterIds=[...new Set((Array.isArray(opt?.voterIds)?opt.voterIds:[]).map(x=>text(String(x||''),150)).filter(Boolean))];
+  const voters=voterIds.map(uid=>{
+   const c=candByUid.get(uid);
+   if(c)return{userId:uid,name:c.name||'',photoUrl:c.photoUrl||''};
+   const u=db.prepare('SELECT name FROM users WHERE id=?').get(uid);
+   return{userId:uid,name:u?.name||snapNames[uid]||'',photoUrl:''};
+  });
+  return{id:oid,text:otext,voterIds,voters};
+ }).filter(o=>Boolean(o.text));
+ return{
+  question:text(rawPoll.question,300),
+  multi:Boolean(rawPoll.multi),
+  hasDeadline,
+  deadlineDate:text(rawPoll.deadlineDate,10),
+  deadlineTime:text(rawPoll.deadlineTime,5),
+  deadlineMs,
+  dailyRemind:Boolean(rawPoll.dailyRemind),
+  closedManual:Boolean(rawPoll.closedManual),
+  closed,
+  edited:Boolean(rawPoll.edited),
+  options
+ };
+}
 export const CHAT_POLICY_ROLES=['assistant','parent','student'];
 export const CHAT_CAP_KEYS=['chat','photo','files','voice'];
 export const DEFAULT_CHAT_POLICY={
@@ -779,7 +815,15 @@ export function getWorkspaceState(db,user){
   if(Array.isArray(mv.deletedFor)&&mv.deletedFor.includes(user.id))return false;
   if(mv.chatId)return accessibleChatRoomIds.has(mv.chatId);
   return true;
- }).map(n=>{const mv=json(n.value);return{...mv,title:decryptStoredText(db,mv.title),text:decryptStoredText(db,mv.text),id:n.id,group:n.group_id,authorId:n.author_id}});
+ }).map(n=>{
+  const {pollEnc,...mv}=json(n.value);
+  let poll=null;
+  if(typeof pollEnc==='string'&&pollEnc){
+   const decPoll=json(decryptStoredText(db,pollEnc),null);
+   if(decPoll)poll=hydratePollObject(db,decPoll,fullCandidatesByGroup.get(n.group_id)||[]);
+  }
+  return{...mv,...(poll?{poll}:{}),title:decryptStoredText(db,mv.title),text:decryptStoredText(db,mv.text),id:n.id,group:n.group_id,authorId:n.author_id};
+ });
  const visibleNoticesList=notes.filter(n=>n.kind==='notice'&&canUserSeeNotice(role,isLinkedChildAccount,json(n.value))).map(n=>{
   const nv=json(n.value);
   return{...nv,title:decryptStoredText(db,nv.title),text:decryptStoredText(db,nv.text),audiences:normalizeNoticeAudiences(nv.audiences),id:n.id,group:n.group_id,authorId:n.author_id};

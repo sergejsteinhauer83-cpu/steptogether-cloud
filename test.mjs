@@ -86,7 +86,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261216f'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261217a'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -1222,7 +1222,7 @@ try{
    assert.equal(delPupilChatPhoto.status,200,'student/child creator removed photo from own group chat');
   }
 
-  // 12) v20261216f: Автоматическое восстановление пароля через облачный HTTPS-шлюз Brevo на всех 31 языках (с шифрованием AES-256-GCM ключа в platform_settings) и аварийный сброс пароля строго в Пульте Владельца (/owner, без кнопок сброса у Администраторов групп):
+  // 12) v20261217a: Автоматическое восстановление пароля через облачный HTTPS-шлюз Brevo на всех 31 языках (с шифрованием AES-256-GCM ключа в platform_settings) и аварийный сброс пароля строго в Пульте Владельца (/owner, без кнопок сброса у Администраторов групп):
   const {RESET_MAIL_COPY}=await import('./registration-mail.mjs');
   const allLangCodes=Object.keys((await import('./public/app/i18n.js').catch(()=>({I18N:null}))).I18N||{});
   assert.equal(Object.keys(RESET_MAIL_COPY).length,31,'RESET_MAIL_COPY covers all 31 languages');
@@ -1314,6 +1314,124 @@ try{
    await new Promise(r=>mockBrevo.close(r));
    rmSync(mailTestDir,{recursive:true,force:true});
   }
+ }
+
+ // 13. Голосования в чатах (Abstimmung / Polls ?v=20261217a) + масштаб до 128%:
+ {
+  const {pushText}=await import('./web-push.mjs');
+  const rootDir=path.dirname(fileURLToPath(import.meta.url));
+  const i18nSrc=readFileSync(path.join(rootDir,'public','app','i18n.js'),'utf8');
+  const authLocSrc=readFileSync(path.join(rootDir,'public','auth-locales.js'),'utf8');
+  const locCtx={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
+  locCtx.globalThis=locCtx;
+  vm.runInNewContext(i18nSrc+'\n'+authLocSrc+'\nwindow.__copy=START_AUTH_COPY;',locCtx);
+  const copy31=locCtx.window.__copy;
+  const all31Codes=['en','ru','de','fr','es','it','pl','uk','cs','sk','pt','nl','da','sv','nb','fi','et','lv','lt','ro','bg','hu','el','hr','sl','sr','bs','sq','mk','tr','is'];
+  const reqPollKeys=['attMenuPoll','pollNewTitle','pollEditTitle','pollQuestionLbl','pollQuestionPh','pollOptionsLbl','pollOptionPhFmt','pollDeadlineSw','pollDailyRemindSw','pollDailyRemindSub','pollMultiSw','pollSingleTag','pollMultiTag','pollPublishBtn','pollCloseEarlyBtn','pollEditBtn','pollEditedTag','pollUntilFmt','pollClosedTag','pollWhoVotedBtn','pollNoVotesOpt','pollErrNeedQuestion','pollErrNeedOptions'];
+  for(const code of all31Codes){
+   assert.ok(copy31[code],'START_AUTH_COPY exists for '+code);
+   for(const pk of reqPollKeys){
+    assert.ok(typeof copy31[code][pk]==='string'&&copy31[code][pk].length>0,`poll key ${pk} translated for ${code}`);
+   }
+   assert.ok(pushText(code,'newPollTitle')&&pushText(code,'pollRemindTitle'),`poll push copy exists for ${code}`);
+  }
+  const appJsSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','app','app.js'),'utf8');
+  assert.ok(appJsSrc.includes("pct:'121%'")&&appJsSrc.includes("pct:'128%'"),'UI scale steps 121% and 128% enabled');
+  assert.ok(appJsSrc.includes('poll-solid-dialog')&&appJsSrc.includes('poll-voters-center-row'),'solid opaque poll dialogs and centered bottom Who Voted button rendered');
+
+  // Создание голосования с >12 вариантами (15 вариантов — без лимита в 12), шифрование AES-256-GCM в БД:
+  const fifteenOpts=Array.from({length:15},(_,i)=>`Пункт номер ${i+1}`);
+  const futureMs=Date.now()+48*3600*1000;
+  const futD=new Date(futureMs);
+  const futDate=`${futD.getUTCFullYear()}-${String(futD.getUTCMonth()+1).padStart(2,'0')}-${String(futD.getUTCDate()).padStart(2,'0')}`;
+  const createPollRes=await request(`groups/${group}/polls`,{
+   cookie:parent,
+   body:{
+    question:'Кто что принесёт на праздник группы?',
+    options:fifteenOpts,
+    multi:true,
+    hasDeadline:true,
+    deadlineDate:futDate,
+    deadlineTime:'20:00',
+    deadlineMs:futureMs,
+    dailyRemind:true,
+    lang:'ru'
+   }
+  });
+  assert.equal(createPollRes.status,201,'parent created poll in group chat');
+  const pollId=createPollRes.json.pollId;
+  assert.ok(pollId&&pollId.startsWith('poll-'),'pollId returned');
+  assert.equal(createPollRes.json.msg.poll.options.length,15,'all 15 options saved without 12-option cap');
+
+  // Проверка шифрования AES-256-GCM в SQLite:
+  const rawDbPoll=app.db.prepare('SELECT value FROM annotations WHERE id=?').get(pollId)?.value||'';
+  assert.ok(rawDbPoll.includes('stenc1:')&&!rawDbPoll.includes('праздник группы')&&!rawDbPoll.includes('Пункт номер 1'),'poll question and options encrypted with AES-256-GCM at rest');
+
+  // Голосование участников (мультивыбор) + запрет редактирования не-автором:
+  const opt1Id=createPollRes.json.msg.poll.options[0].id;
+  const opt2Id=createPollRes.json.msg.poll.options[1].id;
+  assert.equal((await request(`groups/${group}/polls/${pollId}`,{method:'PUT',cookie:owner,body:{question:'Чужая правка',options:['А','Б']}})).status,403,'non-creator (even Admin) cannot edit parent poll');
+
+  const v1=await request(`groups/${group}/polls/${pollId}/vote`,{cookie:parent,body:{optionId:opt1Id}});
+  assert.equal(v1.status,200,'parent voted opt1');
+  const v2=await request(`groups/${group}/polls/${pollId}/vote`,{cookie:parent,body:{optionId:opt2Id}});
+  assert.equal(v2.status,200,'parent multi-voted opt2');
+  assert.equal(v2.json.msg.poll.options[0].voters.length,1,'opt1 has 1 voter');
+  assert.equal(v2.json.msg.poll.options[1].voters.length,1,'opt2 has 1 voter');
+
+  const vOwner=await request(`groups/${group}/polls/${pollId}/vote`,{cookie:owner,body:{optionId:opt1Id}});
+  assert.equal(vOwner.status,200,'owner voted opt1');
+  assert.equal(vOwner.json.msg.poll.options[0].voters.length,2,'opt1 now has 2 voters with names and photo metadata');
+
+  // Автор редактирует опрос и добавляет 16-й вариант — существующие голоса полностью сохраняются:
+  const editRes=await request(`groups/${group}/polls/${pollId}`,{
+   method:'PUT',
+   cookie:parent,
+   body:{
+    question:'Кто что принесёт на праздник группы в субботу?',
+    options:[...vOwner.json.msg.poll.options.map(o=>({id:o.id,text:o.text})),{text:'Шестнадцатый новый вариант'}],
+    multi:true,
+    hasDeadline:true,
+    deadlineDate:futDate,
+    deadlineTime:'20:00',
+    deadlineMs:futureMs,
+    dailyRemind:true
+   }
+  });
+  assert.equal(editRes.status,200,'creator edited poll and added 16th option');
+  assert.equal(editRes.json.msg.poll.options.length,16,'16 options after creator edit');
+  assert.equal(editRes.json.msg.poll.edited,true,'poll marked edited');
+  assert.equal(editRes.json.msg.poll.options[0].voters.length,2,'existing 2 votes on opt1 preserved after edit');
+
+  // Ежедневные напоминания строго тем, кто ещё НЕ проголосовал:
+  const sameDaySweep=await app.runPollReminderSweep(Date.now());
+  assert.equal(sameDaySweep.remindedUsers,0,'no duplicate daily reminder on creation day');
+
+  const nextDayMs=Date.now()+25*3600*1000;
+  const nextDaySweep1=await app.runPollReminderSweep(nextDayMs);
+  assert.ok(nextDaySweep1.remindedUsers>=1,'non-voters (e.g. assistant) reminded on next day');
+  const nextDaySweepDup=await app.runPollReminderSweep(nextDayMs+60000);
+  assert.equal(nextDaySweepDup.remindedUsers,0,'at most one reminder per non-voter per calendar day');
+
+  // Досрочное / по сроку закрытие голосования блокирует новые голоса и останавливает напоминания:
+  const closeRes=await request(`groups/${group}/polls/${pollId}`,{method:'PUT',cookie:parent,body:{closeNow:true}});
+  assert.equal(closeRes.status,200,'creator closed poll');
+  assert.equal(closeRes.json.msg.poll.closed,true,'poll marked closed');
+  assert.equal((await request(`groups/${group}/polls/${pollId}/vote`,{cookie:assistant,body:{optionId:opt1Id}})).status,409,'voting blocked with 409 after poll closed');
+  const closedSweep=await app.runPollReminderSweep(Date.now()+50*3600*1000);
+  assert.equal(closedSweep.remindedUsers,0,'no reminders sent after poll is closed');
+
+  // Приватность голосования в закрытом под-чате:
+  const privChat=await request(`groups/${group}/chats`,{cookie:owner,body:{title:'Закрытый оргкомитет',memberSpecs:[]}});
+  assert.equal(privChat.status,201,'owner created private sub-chat');
+  const privPoll=await request(`groups/${group}/polls`,{
+   cookie:owner,
+   body:{chatId:privChat.json.chatId,question:'Секретный вопрос?',options:['Да','Нет'],multi:false,hasDeadline:false,dailyRemind:false}
+  });
+  assert.equal(privPoll.status,201,'poll created inside private sub-chat');
+  assert.equal((await request(`groups/${group}/polls/${privPoll.json.pollId}/vote`,{cookie:parent,body:{optionId:privPoll.json.msg.poll.options[0].id}})).status,403,'outsider blocked from voting in private sub-chat poll');
+  const parentWsAfter=await request('state',{cookie:parent});
+  assert.equal(parentWsAfter.json.data.messages.some(m=>m.id===privPoll.json.pollId),false,'outsider never sees private sub-chat poll in workspace');
  }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);

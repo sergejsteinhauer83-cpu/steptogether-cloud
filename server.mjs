@@ -6,7 +6,7 @@ import {createReadStream,existsSync,mkdirSync,readFileSync,statSync,unlinkSync,w
 import {gzipSync,inflateRawSync} from 'node:zlib';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,normalizeNoticeAudiences,resolveNoticeTargetUserIds,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword,encryptStoredBlob,decryptStoredBlob,encryptStoredText,decryptStoredText} from './workspace-state.mjs';
+import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,buildGroupChatCandidates,hydratePollObject,normalizeNoticeAudiences,resolveNoticeTargetUserIds,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword,encryptStoredBlob,decryptStoredBlob,encryptStoredText,decryptStoredText} from './workspace-state.mjs';
 import {initPush,createPushService,pushText} from './web-push.mjs';
 import {initTranslationCache,normalizeAppLang,CHAT_TRANSLATION_ENABLED,translateText,translateBatch,buildStateTranslationsMap,localizeStateDataForLang} from './translate.mjs';
 import {loadIdentity} from './identity.mjs';
@@ -398,6 +398,94 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  const SSE_PAD=': '+' '.repeat(1024);
  const ssePingTimer=setInterval(()=>{const hb=': ping '+' '.repeat(256)+'\n\n';for(const c of sseClients){try{c.res.write(hb)}catch{sseClients.delete(c)}}},12000);
  if(typeof ssePingTimer.unref==='function')ssePingTimer.unref();
+ function formatLocalDayKey(ms){
+  const d=new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+ }
+ function parsePollDeadlineInput(b,nowMs,requireFuture=false){
+  const hasDeadline=b?.hasDeadline===true;
+  if(!hasDeadline)return{hasDeadline:false,deadlineDate:'',deadlineTime:'',deadlineMs:0};
+  const deadlineDate=str(b?.deadlineDate,10);
+  const deadlineTime=str(b?.deadlineTime,5)||'23:59';
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(deadlineDate)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(deadlineTime))fail(400,'invalid_deadline');
+  const utcRef=Date.parse(`${deadlineDate}T${deadlineTime}:00Z`);
+  if(!Number.isFinite(utcRef))fail(400,'invalid_deadline');
+  const clientMs=Number(b?.deadlineMs)||0;
+  const deadlineMs=(Number.isFinite(clientMs)&&clientMs>0&&Math.abs(clientMs-utcRef)<=26*3600*1000)?Math.trunc(clientMs):utcRef;
+  if(requireFuture&&deadlineMs<=nowMs)fail(400,'deadline_past');
+  return{hasDeadline:true,deadlineDate,deadlineTime,deadlineMs};
+ }
+ let pollSweepBusy=false;
+ async function runPollReminderSweep(nowMs=Date.now()){
+  if(pollSweepBusy)return{remindedUsers:0,pollsChecked:0};
+  pollSweepBusy=true;
+  try{
+   const dayKey=formatLocalDayKey(nowMs);
+   const rows=all("SELECT id,group_id,author_id,value FROM annotations WHERE kind='message' AND value LIKE '%pollEnc%'");
+   if(!rows.length)return{remindedUsers:0,pollsChecked:0};
+   const seenCheck=db.prepare('SELECT 1 FROM push_sent_log WHERE dedup_key=?');
+   const seenInsert=db.prepare('INSERT OR IGNORE INTO push_sent_log(dedup_key,sent_at) VALUES(?,?)');
+   let remindedUsers=0;
+   let pollsChecked=0;
+   for(const row of rows){
+    let mv={};try{mv=JSON.parse(row.value||'{}')||{}}catch{continue}
+    if(!mv.pollEnc)continue;
+    let rawPoll=null;try{rawPoll=JSON.parse(decryptStoredText(db,mv.pollEnc)||'null')}catch{rawPoll=null}
+    if(!rawPoll||!Array.isArray(rawPoll.options))continue;
+    pollsChecked++;
+    if(!rawPoll.dailyRemind)continue;
+    if(rawPoll.closedManual)continue;
+    if(rawPoll.hasDeadline&&Number(rawPoll.deadlineMs)>0&&nowMs>=Number(rawPoll.deadlineMs))continue;
+    if(rawPoll.createdDay&&rawPoll.createdDay===dayKey)continue;
+    const g=get('SELECT id,owner_id,name FROM groups WHERE id=?',row.group_id);
+    if(!g)continue;
+    let eligibleUids=[];
+    let chatTitle='';
+    if(mv.chatId){
+     const rRow=get("SELECT value FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",mv.chatId,g.id);
+     if(!rRow)continue;
+     let rv={};try{rv=JSON.parse(rRow.value||'{}')||{}}catch{continue}
+     chatTitle=str(rv.title,100);
+     eligibleUids=resolveChatRoomUserIds(db,g.id,g.owner_id,rv.memberSpecs,rv);
+    }else{
+     eligibleUids=push.getGroupMemberUserIds(g.id);
+    }
+    const deletedForSet=new Set(Array.isArray(mv.deletedFor)?mv.deletedFor:[]);
+    eligibleUids=[...new Set(eligibleUids.filter(uid=>{
+     if(!uid||deletedForSet.has(uid))return false;
+     const uRow=get('SELECT id,email FROM users WHERE id=?',uid);
+     if(!uRow)return false;
+     const lc=getLinkedChildPermissions(db,uRow);
+     if(lc&&!lc.allowChat)return false;
+     return true;
+    }))];
+    if(!eligibleUids.length)continue;
+    const votedSet=new Set(rawPoll.options.flatMap(o=>Array.isArray(o?.voterIds)?o.voterIds:[]));
+    const nonVoters=eligibleUids.filter(uid=>!votedSet.has(uid));
+    if(!nonVoters.length)continue;
+    const roomLabel=chatTitle?chatTitle+(g.name?' · '+g.name:''):(g.name||'');
+    for(const uid of nonVoters){
+     const dedupKey=`pollrem:${uid}:${row.id}:${dayKey}`;
+     if(seenCheck.get(dedupKey))continue;
+     seenInsert.run(dedupKey,nowMs);
+     remindedUsers++;
+     broadcastToUsers([uid],{kind:'poll-reminder',groupId:g.id,groupName:g.name||'',chatId:mv.chatId||'',chatTitle,pollId:row.id,question:rawPoll.question||'',ts:nowMs});
+     await push.sendToUsers([uid],lang=>({
+      title:'🔔 '+pushText(lang,'pollRemindTitle')+(roomLabel?' · '+roomLabel:''),
+      body:'📊 '+(rawPoll.question||''),
+      url:'/app/?ntf='+encodeURIComponent(`msg|${row.id}|${g.id}|${mv.chatId||''}`),
+      ntf:`msg|${row.id}|${g.id}|${mv.chatId||''}`,
+      tag:`pollrem-${row.id}-${dayKey}`
+     })).catch(()=>{});
+    }
+   }
+   return{remindedUsers,pollsChecked};
+  }finally{
+   pollSweepBusy=false;
+  }
+ }
+ const pollRemindTimer=setInterval(()=>void runPollReminderSweep().catch(()=>{}),60000);
+ if(typeof pollRemindTimer.unref==='function')pollRemindTimer.unref();
  const extKeepAliveUrl=String(process.env.RENDER_EXTERNAL_URL||'').trim().replace(/\/+$/,'');
  if(extKeepAliveUrl.startsWith('https://')){
   const kaTimer=setInterval(()=>{fetch(extKeepAliveUrl+'/api/health',{signal:AbortSignal.timeout(8000)}).catch(()=>{})},9*60*1000);
@@ -2349,6 +2437,231 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{...state,appearance});
     }
+    const groupPollsCreateMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/polls$/);
+    if(groupPollsCreateMatch&&req.method==='POST'){
+     const gid=groupPollsCreateMatch[1],a=groupAccess(user,gid);
+     let rawPol={};try{rawPol=JSON.parse(a.g?.chat_policy||'{}')||{}}catch{}
+     const caps=effectiveChatCaps(normalizeChatPolicy(rawPol),a.role,user.id);
+     if(!caps.chat)fail(403,'forbidden');
+     const lcChatPerms=getLinkedChildPermissions(db,user);
+     if(lcChatPerms&&!lcChatPerms.allowChat)fail(403,'forbidden');
+     const b=await body(req,65536);
+     const chatId=str(b?.chatId,150);
+     let roomVal=null;
+     if(chatId){
+      const roomRow=get("SELECT * FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",chatId,gid);
+      if(!roomRow)fail(404,'not_found');
+      try{roomVal=JSON.parse(roomRow.value||'{}')||{}}catch{roomVal={}}
+      if(!isUserInChatRoom(db,gid,a.g?.owner_id,roomVal,user))fail(403,'forbidden');
+     }
+     const question=str(b?.question,300);
+     if(!question)fail(400,'invalid_question');
+     const rawOptions=Array.isArray(b?.options)?b.options:[];
+     const cleanOpts=rawOptions.map(o=>str(typeof o==='string'?o:o?.text,100)).filter(Boolean).slice(0,200);
+     if(cleanOpts.length<2)fail(400,'invalid_options');
+     const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
+     const dl=parsePollDeadlineInput(b,nowMs,true);
+     const senderLang=normalizeAppLang(b?.lang||req.headers['x-app-lang'],'')||getUserAppLang(user.id);
+     const pollId='poll-'+id();
+     const rawPoll={
+      question,
+      multi:b?.multi===true,
+      hasDeadline:dl.hasDeadline,
+      deadlineDate:dl.deadlineDate,
+      deadlineTime:dl.deadlineTime,
+      deadlineMs:dl.deadlineMs,
+      dailyRemind:b?.dailyRemind===true,
+      closedManual:false,
+      edited:false,
+      createdDay:formatLocalDayKey(nowMs),
+      voterNames:{},
+      options:cleanOpts.map((txt,idx)=>({id:'opt-'+(idx+1)+'-'+id().slice(0,8),text:txt,voterIds:[]}))
+     };
+     const summaryText='📊 '+question;
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      const val={title:'',text:encryptStoredText(db,summaryText),pollEnc:encryptStoredText(db,JSON.stringify(rawPoll)),author:user.name,from:user.name,createdAt:nowIso,date:nowIso};
+      if(senderLang)val.lang=senderLang;
+      if(chatId)val.chatId=chatId;
+      run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',pollId,gid,user.id,JSON.stringify(val));
+      if(chatId&&roomVal?.isDirect&&Array.isArray(roomVal.leftBy)&&roomVal.leftBy.length){
+       roomVal={...roomVal,leftBy:[],updatedAt:nowIso};
+       run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(roomVal),chatId);
+      }
+      const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+      const prefs=rawPrefs?JSON.parse(rawPrefs):{};
+      const readMap=prefs.chatReadAt&&typeof prefs.chatReadAt==='object'&&!Array.isArray(prefs.chatReadAt)?prefs.chatReadAt:{};
+      readMap[gid]=Math.max(Number(readMap[gid]||0),nowMs);
+      if(chatId)readMap[chatId]=Math.max(Number(readMap[chatId]||0),nowMs);
+      prefs.chatReadAt=readMap;
+      run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
+      db.exec('COMMIT');
+     }catch(err){db.exec('ROLLBACK');throw err}
+     const gName=a.g?.name||'';
+     const fullCands=buildGroupChatCandidates(db,gid,a.g?.owner_id,{includeOwner:true});
+     const hydrated=hydratePollObject(db,rawPoll,fullCands,nowMs);
+     const liveMsg={id:pollId,group:gid,chatId:chatId||'',title:'',text:summaryText,poll:hydrated,author:user.name,from:user.name,authorId:user.id,createdAt:nowIso,date:nowIso,lang:senderLang};
+     if(chatId&&roomVal){
+      const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
+      broadcastToUsers(targetUids,{kind:'message',groupId:gid,groupName:gName,chatId,chatTitle:roomVal.title||'',msgId:pollId,actorId:user.id,actorLang:senderLang,ts:nowMs,msg:liveMsg});
+      const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
+      if(pushTargets.length){
+       const roomLabel=roomVal.title?roomVal.title+(gName?' · '+gName:''):(gName||'');
+       push.sendToUsers(pushTargets,lang=>({title:'📊 '+pushText(lang,'newPollTitle')+(roomLabel?' · '+roomLabel:''),body:`${user.name}: ${question}`,url:'/app/?ntf='+encodeURIComponent('msg|'+pollId+'|'+gid+'|'+chatId),ntf:'msg|'+pollId+'|'+gid+'|'+chatId,tag:'msg-'+pollId})).catch(()=>{});
+      }
+     }else{
+      broadcastToGroup(gid,{kind:'message',groupId:gid,groupName:gName,chatId:'',chatTitle:'',msgId:pollId,actorId:user.id,actorLang:senderLang,ts:nowMs,msg:liveMsg});
+      push.notifyGroup(gid,user.id,lang=>({title:'📊 '+pushText(lang,'newPollTitle')+(gName?' · '+gName:''),body:`${user.name}: ${question}`,url:'/app/?ntf='+encodeURIComponent('msg|'+pollId+'|'+gid+'|'),ntf:'msg|'+pollId+'|'+gid+'|',tag:'msg-'+pollId})).catch(()=>{});
+     }
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,201,{...state,appearance,pollId,msg:liveMsg});
+    }
+    const groupPollsItemMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/polls\/([a-zA-Z0-9_-]{1,150})$/);
+    if(groupPollsItemMatch&&req.method==='PUT'){
+     const gid=groupPollsItemMatch[1],pollId=groupPollsItemMatch[2],a=groupAccess(user,gid);
+     const row=get("SELECT * FROM annotations WHERE id=? AND group_id=? AND kind='message'",pollId,gid);
+     if(!row)fail(404,'not_found');
+     if(row.author_id!==user.id)fail(403,'forbidden');
+     let mv={};try{mv=JSON.parse(row.value||'{}')||{}}catch{}
+     if(!mv.pollEnc)fail(400,'not_poll');
+     let rawPoll=null;try{rawPoll=JSON.parse(decryptStoredText(db,mv.pollEnc)||'null')}catch{}
+     if(!rawPoll||!Array.isArray(rawPoll.options))fail(400,'not_poll');
+     const nowMs=Date.now();
+     const alreadyClosed=Boolean(rawPoll.closedManual||(rawPoll.hasDeadline&&Number(rawPoll.deadlineMs)>0&&nowMs>=Number(rawPoll.deadlineMs)));
+     const b=await body(req,65536);
+     if(b?.closeNow===true){
+      rawPoll.closedManual=true;
+     }else{
+      if(alreadyClosed)fail(409,'poll_closed');
+      const question=str(b?.question,300);
+      if(!question)fail(400,'invalid_question');
+      const oldById=new Map(rawPoll.options.map(o=>[String(o.id),o]));
+      const incomingOpts=Array.isArray(b?.options)?b.options:[];
+      const nextOpts=[];
+      const usedIds=new Set();
+      for(const item of incomingOpts.slice(0,200)){
+       const txt=str(typeof item==='string'?item:item?.text,100);
+       if(!txt)continue;
+       const reqId=typeof item==='object'&&item?.id?str(String(item.id),120):'';
+       if(reqId&&oldById.has(reqId)&&!usedIds.has(reqId)){
+        usedIds.add(reqId);
+        const prev=oldById.get(reqId);
+        nextOpts.push({id:reqId,text:txt,voterIds:Array.isArray(prev.voterIds)?[...prev.voterIds]:[]});
+       }else{
+        const freshId='opt-'+(nextOpts.length+1)+'-'+id().slice(0,8);
+        usedIds.add(freshId);
+        nextOpts.push({id:freshId,text:txt,voterIds:[]});
+       }
+      }
+      if(nextOpts.length<2)fail(400,'invalid_options');
+      const nextMulti=b?.multi===true;
+      if(!nextMulti){
+       const seenVoters=new Set();
+       for(const o of nextOpts){
+        o.voterIds=(o.voterIds||[]).filter(uid=>{if(seenVoters.has(uid))return false;seenVoters.add(uid);return true});
+       }
+      }
+      const dl=parsePollDeadlineInput(b,nowMs,false);
+      if(dl.hasDeadline&&dl.deadlineMs<=nowMs)fail(400,'deadline_past');
+      rawPoll.question=question;
+      rawPoll.options=nextOpts;
+      rawPoll.multi=nextMulti;
+      rawPoll.hasDeadline=dl.hasDeadline;
+      rawPoll.deadlineDate=dl.deadlineDate;
+      rawPoll.deadlineTime=dl.deadlineTime;
+      rawPoll.deadlineMs=dl.deadlineMs;
+      rawPoll.dailyRemind=b?.dailyRemind===true;
+      rawPoll.edited=true;
+     }
+     const summaryText='📊 '+rawPoll.question;
+     const nextMv={...mv,text:encryptStoredText(db,summaryText),pollEnc:encryptStoredText(db,JSON.stringify(rawPoll))};
+     run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(nextMv),pollId);
+     const fullCands=buildGroupChatCandidates(db,gid,a.g?.owner_id,{includeOwner:true});
+     const hydrated=hydratePollObject(db,rawPoll,fullCands,nowMs);
+     const {pollEnc:_pe,...publicMv}=nextMv;
+     const liveMsg={...publicMv,title:decryptStoredText(db,nextMv.title),text:summaryText,poll:hydrated,id:pollId,group:gid,authorId:row.author_id};
+     if(mv.chatId){
+      const rRow=get("SELECT value FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",mv.chatId,gid);
+      let rv={};try{rv=JSON.parse(rRow?.value||'{}')||{}}catch{}
+      const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,rv.memberSpecs,rv);
+      broadcastToUsers(targetUids,{kind:'poll-update',groupId:gid,groupName:a.g?.name||'',chatId:mv.chatId,msgId:pollId,actorId:user.id,ts:nowMs,msg:liveMsg});
+     }else{
+      broadcastToGroup(gid,{kind:'poll-update',groupId:gid,groupName:a.g?.name||'',chatId:'',msgId:pollId,actorId:user.id,ts:nowMs,msg:liveMsg});
+     }
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance,pollId,msg:liveMsg});
+    }
+    const groupPollsVoteMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/polls\/([a-zA-Z0-9_-]{1,150})\/vote$/);
+    if(groupPollsVoteMatch&&req.method==='POST'){
+     const gid=groupPollsVoteMatch[1],pollId=groupPollsVoteMatch[2],a=groupAccess(user,gid);
+     let rawPol={};try{rawPol=JSON.parse(a.g?.chat_policy||'{}')||{}}catch{}
+     const caps=effectiveChatCaps(normalizeChatPolicy(rawPol),a.role,user.id);
+     if(!caps.chat)fail(403,'forbidden');
+     const lcChatPerms=getLinkedChildPermissions(db,user);
+     if(lcChatPerms&&!lcChatPerms.allowChat)fail(403,'forbidden');
+     const row=get("SELECT * FROM annotations WHERE id=? AND group_id=? AND kind='message'",pollId,gid);
+     if(!row)fail(404,'not_found');
+     let mv={};try{mv=JSON.parse(row.value||'{}')||{}}catch{}
+     if(!mv.pollEnc)fail(400,'not_poll');
+     let roomVal=null;
+     if(mv.chatId){
+      const rRow=get("SELECT value FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",mv.chatId,gid);
+      if(!rRow)fail(404,'not_found');
+      try{roomVal=JSON.parse(rRow.value||'{}')||{}}catch{roomVal={}}
+      if(!isUserInChatRoom(db,gid,a.g?.owner_id,roomVal,user))fail(403,'forbidden');
+     }
+     const b=await body(req,16384);
+     const optionId=str(String(b?.optionId||''),120);
+     if(!optionId)fail(400,'invalid_option');
+     const nowMs=Date.now();
+     let rawPoll=null;
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      const freshRow=get("SELECT value FROM annotations WHERE id=? AND group_id=? AND kind='message'",pollId,gid);
+      mv=JSON.parse(freshRow?.value||'{}')||{};
+      rawPoll=JSON.parse(decryptStoredText(db,mv.pollEnc)||'null');
+      if(!rawPoll||!Array.isArray(rawPoll.options))fail(400,'not_poll');
+      if(rawPoll.closedManual||(rawPoll.hasDeadline&&Number(rawPoll.deadlineMs)>0&&nowMs>=Number(rawPoll.deadlineMs))){
+       fail(409,'poll_closed');
+      }
+      const targetOpt=rawPoll.options.find(o=>String(o.id)===optionId);
+      if(!targetOpt)fail(400,'invalid_option');
+      const curIds=Array.isArray(targetOpt.voterIds)?targetOpt.voterIds:[];
+      const hadVote=curIds.includes(user.id);
+      if(hadVote){
+       targetOpt.voterIds=curIds.filter(uid=>uid!==user.id);
+      }else{
+       if(!rawPoll.multi){
+        for(const o of rawPoll.options){
+         o.voterIds=(Array.isArray(o.voterIds)?o.voterIds:[]).filter(uid=>uid!==user.id);
+        }
+       }
+       targetOpt.voterIds=[...(Array.isArray(targetOpt.voterIds)?targetOpt.voterIds:[]),user.id];
+       if(!rawPoll.voterNames||typeof rawPoll.voterNames!=='object')rawPoll.voterNames={};
+       rawPoll.voterNames[user.id]=user.name;
+      }
+      const nextMv={...mv,pollEnc:encryptStoredText(db,JSON.stringify(rawPoll))};
+      run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(nextMv),pollId);
+      mv=nextMv;
+      db.exec('COMMIT');
+     }catch(err){db.exec('ROLLBACK');throw err}
+     const fullCands=buildGroupChatCandidates(db,gid,a.g?.owner_id,{includeOwner:true});
+     const hydrated=hydratePollObject(db,rawPoll,fullCands,nowMs);
+     const {pollEnc:_pe,...publicMv}=mv;
+     const summaryText=decryptStoredText(db,mv.text);
+     const liveMsg={...publicMv,title:decryptStoredText(db,mv.title),text:summaryText,poll:hydrated,id:pollId,group:gid,authorId:row.author_id};
+     if(mv.chatId&&roomVal){
+      const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
+      broadcastToUsers(targetUids,{kind:'poll-update',groupId:gid,groupName:a.g?.name||'',chatId:mv.chatId,msgId:pollId,actorId:user.id,ts:nowMs,msg:liveMsg});
+     }else{
+      broadcastToGroup(gid,{kind:'poll-update',groupId:gid,groupName:a.g?.name||'',chatId:'',msgId:pollId,actorId:user.id,ts:nowMs,msg:liveMsg});
+     }
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{ok:true,msg:liveMsg,...state,appearance});
+    }
     const msgsDeleteMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/messages\/delete$/);
     if(msgsDeleteMatch&&req.method==='POST'){
      const gid=msgsDeleteMatch[1],a=groupAccess(user,gid);
@@ -2617,7 +2930,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
   }catch(error){if(!res.headersSent)response(res,error.status||500,{error:error.status?error.message:'server_error',...(error.extra||{})});else res.end()}
  });
  server.requestTimeout=120000;server.headersTimeout=15000;
- return{db,server,push,cloudSync,setPublicOrigin(value){const u=new URL(value);if(u.protocol!=='https:'||u.pathname!=='/'||u.username||u.password||u.search||u.hash)throw Error('Invalid public origin');publicOrigin=u.origin},start:async()=>{await cloudSync.bootstrap();return new Promise(resolve=>server.listen(port,host,()=>{push.startScheduler();resolve(server.address())}))},close:async()=>{clearInterval(syncTimer);clearInterval(ssePingTimer);for(const c of sseClients){try{c.res.end()}catch{}}sseClients.clear();push.stopScheduler();await cloudSync.flush();return new Promise(resolve=>server.close(()=>{db.close();resolve()}))}};
+ return{db,server,push,cloudSync,runPollReminderSweep,setPublicOrigin(value){const u=new URL(value);if(u.protocol!=='https:'||u.pathname!=='/'||u.username||u.password||u.search||u.hash)throw Error('Invalid public origin');publicOrigin=u.origin},start:async()=>{await cloudSync.bootstrap();return new Promise(resolve=>server.listen(port,host,()=>{push.startScheduler();resolve(server.address())}))},close:async()=>{clearInterval(syncTimer);clearInterval(ssePingTimer);clearInterval(pollRemindTimer);for(const c of sseClients){try{c.res.end()}catch{}}sseClients.clear();push.stopScheduler();await cloudSync.flush();return new Promise(resolve=>server.close(()=>{db.close();resolve()}))}};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
  ensureAssetsUnpacked();
