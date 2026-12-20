@@ -111,8 +111,8 @@ export function ensureDefaultSettings(db) {
     ['default_trial_days', '14'],
     ['price_label', '9,99 € / месяц'],
     ['payment_contact', 'Для активации или продления подписки администратора свяжитесь с владельцем платформы StepTogether.'],
-    ['default_max_groups', '4'],
-    ['default_max_coaches', '3'],
+    ['default_max_groups', '2'],
+    ['default_max_coaches', '2'],
     ['media_retention_days', '30'],
     ['extra_group_price', ''],
     ['extra_coach_price', ''],
@@ -709,10 +709,10 @@ export function buildEpcGiroCodePayload({ bic = '', holder, iban, amountCents, r
 }
 
 export function getQuotaConfig(db) {
-  const rawMaxG = Number(getSetting(db, 'default_max_groups', '4'));
-  const baseMaxGroups = Number.isFinite(rawMaxG) && rawMaxG >= 1 ? Math.min(500, Math.trunc(rawMaxG)) : 4;
-  const rawMaxC = Number(getSetting(db, 'default_max_coaches', String(Math.max(0, baseMaxGroups - 1))));
-  const baseMaxCoaches = Number.isFinite(rawMaxC) && rawMaxC >= 0 ? Math.min(200, Math.trunc(rawMaxC)) : Math.max(0, baseMaxGroups - 1);
+  const rawMaxG = Number(getSetting(db, 'default_max_groups', '2'));
+  const baseMaxGroups = Number.isFinite(rawMaxG) && rawMaxG >= 1 ? Math.min(500, Math.trunc(rawMaxG)) : 2;
+  const rawMaxC = Number(getSetting(db, 'default_max_coaches', String(baseMaxGroups)));
+  const baseMaxCoaches = Number.isFinite(rawMaxC) && rawMaxC >= 0 ? Math.min(200, Math.trunc(rawMaxC)) : baseMaxGroups;
   const extraSlotPriceRaw = String(getSetting(db, 'extra_group_price', '') || getSetting(db, 'extra_coach_price', '') || '').trim();
   const extraSlotCents = parseEuroPriceCents(extraSlotPriceRaw);
   const extraGroupPriceRaw = extraSlotPriceRaw;

@@ -86,7 +86,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261220c'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261220d'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -460,63 +460,58 @@ try{
  assert.equal(addOtherGroupKid.status,201,'logged-in parent joined a second new group via invite token in-app without logging out');
  assert.equal(addOtherGroupKid.json.data.coachGroups.length,2,'parent sees both groups seamlessly');
 
- // Базовые лимиты (1 администратор, до 3 коучей и до 10 групп всего) + расширение через Пульт и автооплата по немецкому IBAN (GiroCode QR + вебхук банка):
+ // Единый базовый лимит 2 (2 коуча и 2 группы одновременно) + расширение через Пульт и автооплата по немецкому IBAN (GiroCode QR + вебхук банка):
  const initAdminQ=(await request('state',{cookie:login.cookie})).json.data.adminQuota;
- assert.equal(initAdminQ.baseMaxGroups,4,'default unified base max groups is 4');
- assert.equal(initAdminQ.baseMaxSlots,4,'default unified baseMaxSlots is 4');
- assert.equal(initAdminQ.baseMaxCoaches,3,'default base max coaches is 3 (1 admin + 3 coaches = 4 total)');
+ assert.equal(initAdminQ.baseMaxGroups,2,'default unified base max groups is 2');
+ assert.equal(initAdminQ.baseMaxSlots,2,'default unified baseMaxSlots is 2');
+ assert.equal(initAdminQ.baseMaxCoaches,2,'default unified base max coaches is 2');
  assert.equal(initAdminQ.groupsUsed,1,'coach1 starts with 1 group');
  assert.equal(initAdminQ.coachesUsed,1,'coach1 starts with 1 coach');
 
  const grp2=(await request('groups',{cookie:login.cookie,body:{name:'Группа 2'}})).json.id;
  assert.ok(grp2,'created group 2');
- // Тот же самый коуч #1 вступает во вторую группу этого же администратора — слот нового коуча НЕ тратится (остаётся 1 из 3):
+ // Тот же самый коуч #1 вступает во вторую группу этого же администратора — слот нового коуча НЕ тратится (остаётся 1 из 2):
  const asstUrlGrp2=(await request('invites',{cookie:login.cookie,body:{group:grp2,role:'assistant'}})).json.url;
  assert.equal((await request('join',{cookie:assistant,body:{token:tok(asstUrlGrp2)}})).status,200,'existing coach 1 can join second group of same admin');
  assert.equal((await request('state',{cookie:login.cookie})).json.data.adminQuota.coachesUsed,1,'distinct coach count remains 1 when same coach assists in 2 groups');
 
- // Добавляем коуча #2 и коуча #3 (достигаем лимита 3 из 3):
+ // Добавляем коуча #2 (достигаем лимита 2 из 2):
  const preIssuedAsstTok=tok((await request('invites',{cookie:login.cookie,body:{group,role:'assistant'}})).json.url);
  const coachA2=await signup('coach-a2@example.test',preIssuedAsstTok);
  assert.equal((await request('join',{cookie:coachA2,body:{token:preIssuedAsstTok}})).status,200,'coach 2 joined');
- const asstTok3=tok((await request('invites',{cookie:login.cookie,body:{group,role:'assistant'}})).json.url);
- const coachA3=await signup('coach-a3@example.test',asstTok3);
- assert.equal((await request('join',{cookie:coachA3,body:{token:asstTok3}})).status,200,'coach 3 joined');
- assert.equal((await request('state',{cookie:login.cookie})).json.data.adminQuota.coachesUsed,3,'coachesUsed reached 3/3');
+ assert.equal((await request('state',{cookie:login.cookie})).json.data.adminQuota.coachesUsed,2,'coachesUsed reached 2/2');
 
  // Уже существующий коуч #2 всё ещё может подключиться ко 2-й группе этого же администратора по ранее выданной ссылке:
- assert.equal((await request('join',{cookie:coachA2,body:{token:tok(asstUrlGrp2)}})).status,200,'existing coach 2 can still join another group of same admin at 3/3');
+ assert.equal((await request('join',{cookie:coachA2,body:{token:tok(asstUrlGrp2)}})).status,200,'existing coach 2 can still join another group of same admin at 2/2');
 
- // Попытка создать приглашение для 4-го коуча или войти 4-му новому человеку блокируется с кодом coach_limit_reached:
+ // Попытка создать приглашение для 3-го коуча или войти 3-му новому человеку блокируется с кодом coach_limit_reached:
  const fourthInviteRes=await request('invites',{cookie:login.cookie,body:{group,role:'assistant'}});
- assert.equal(fourthInviteRes.status,403,'4th coach invite blocked at 3/3 limit');
+ assert.equal(fourthInviteRes.status,403,'3rd coach invite blocked at 2/2 limit');
  assert.equal(fourthInviteRes.json.error,'coach_limit_reached');
- const fourthJoinLinkRes=await request('join-link',{body:{token:preIssuedAsstTok,role:'assistant',firstName:'Четвёртый',lastName:'Коуч',email:'coach-a4@example.test',password}});
- assert.equal(fourthJoinLinkRes.status,403,'4th distinct coach blocked on join-link');
+ const fourthJoinLinkRes=await request('join-link',{body:{token:preIssuedAsstTok,role:'assistant',firstName:'Третий',lastName:'Коуч',email:'coach-a4@example.test',password}});
+ assert.equal(fourthJoinLinkRes.status,403,'3rd distinct coach blocked on join-link');
  assert.equal(fourthJoinLinkRes.json.error,'coach_limit_reached');
  assert.equal(Boolean(app.db.prepare('SELECT 1 FROM users WHERE email=?').get('coach-a4@example.test')),false,'no orphan user row created when join-link rejected by coach quota');
 
- // Создаём группы #3..#4 (достигаем единого базового лимита 4 группы):
- for(let gi=3;gi<=4;gi++){
-  const gr=await request('groups',{cookie:login.cookie,body:{name:'Группа '+gi}});
-  assert.equal(gr.status,201,'created group '+gi);
- }
+ // Лимит групп тоже достигнут (2 из 2: group + grp2):
  const stAt10=(await request('state',{cookie:login.cookie})).json;
- assert.equal(stAt10.data.adminQuota.groupsUsed,4,'groupsUsed reached 4/4');
- // Переименование уже существующей группы при 4/4 работает свободно:
+ assert.equal(stAt10.data.adminQuota.groupsUsed,2,'groupsUsed reached 2/2');
+ // Переименование уже существующей группы при 2/2 работает свободно:
  const renameAt10=await request('state',{cookie:login.cookie,method:'PUT',body:{version:stAt10.version,ops:[{entity:'group',value:{id:grp2,name:'Группа 2 Переименована'}}]}});
- assert.equal(renameAt10.status,200,'renaming existing group allowed at 4/4');
- // Попытка создать 5-ю группу блокируется и через POST /api/groups, и через PUT /api/state:
- const g11Post=await request('groups',{cookie:login.cookie,body:{name:'Группа 5'}});
- assert.equal(g11Post.status,403,'5th group blocked via POST /api/groups');
+ assert.equal(renameAt10.status,200,'renaming existing group allowed at 2/2');
+ // Попытка создать 3-ю группу блокируется и через POST /api/groups, и через PUT /api/state:
+ const g11Post=await request('groups',{cookie:login.cookie,body:{name:'Группа 3'}});
+ assert.equal(g11Post.status,403,'3rd group blocked via POST /api/groups');
  assert.equal(g11Post.json.error,'group_limit_reached');
- const g11Put=await request('state',{cookie:login.cookie,method:'PUT',body:{version:renameAt10.json.version,ops:[{entity:'group',value:{id:'group-5-attempt',name:'Группа 5'}}]}});
- assert.equal(g11Put.status,403,'5th group blocked via PUT /api/state');
+ const g11Put=await request('state',{cookie:login.cookie,method:'PUT',body:{version:renameAt10.json.version,ops:[{entity:'group',value:{id:'group-3-attempt',name:'Группа 3'}}]}});
+ assert.equal(g11Put.status,403,'3rd group blocked via PUT /api/state');
  assert.equal(g11Put.json.error,'group_limit_reached');
- // Другой независимый администратор (second) свободно создаёт свои группы:
+ // Другой независимый администратор (second) свободно создаёт свою 2-ю группу + владелец может вручную добавить ему +1 к общему лимиту:
  assert.equal((await request('groups',{cookie:second,body:{name:'Вторая студия'}})).status,201,'independent admin unaffected by first admin quota');
+ const coach2Id=dash.coaches.find(c=>c.email==='coach2@example.test').id;
+ assert.equal((await request('owner/quota',{cookie:ownerLogin.cookie,body:{userId:coach2Id,kind:'slot',delta:1}})).status,200,'owner expanded second admin unified limit by +1');
 
- // Режим 1 (пока цена и IBAN не заполнены): запрос +1 слота -> подтверждение в Пульте Владельца -> мгновенное SSE-уведомление и синхронное открытие +1 коуча И +1 группы:
+ // Режим 1 (пока цена и IBAN не заполнены): запрос +1 слота -> подтверждение в Пульте Владельца -> мгновенное SSE-уведомление и синхронное открытие +1 коуча И +1 группы (до 3):
  const adminQuotaSse=await openSseCollector(login.cookie);
  const reqCoachOrd=await request('quota/orders',{cookie:login.cookie,body:{kind:'coach',qty:1}});
  assert.equal(reqCoachOrd.status,201,'created coach expansion request order');
@@ -527,22 +522,22 @@ try{
  const fulfillCoach=await request('owner/quota',{cookie:ownerLogin.cookie,body:{orderCode:reqCoachOrd.json.order.code,action:'fulfill'}});
  assert.equal(fulfillCoach.status,200,'owner fulfilled +1 unified slot request');
  await new Promise(r=>setTimeout(r,80));
- assert.ok(adminQuotaSse.events.some(e=>e.kind==='quota-unlocked'&&e.limitKind==='coach'&&e.newMax===4),'admin received instant live SSE quota-unlocked notification for coach');
+ assert.ok(adminQuotaSse.events.some(e=>e.kind==='quota-unlocked'&&e.limitKind==='coach'&&e.newMax===3),'admin received instant live SSE quota-unlocked notification for coach');
  const afterCoachUnlock=(await request('state',{cookie:login.cookie})).json.data.adminQuota;
- assert.equal(afterCoachUnlock.maxCoaches,4,'maxCoaches expanded to 4');
- assert.equal(afterCoachUnlock.maxGroups,5,'maxGroups expanded simultaneously to 5 in unified indicator');
- assert.equal((await request('invites',{cookie:login.cookie,body:{group,role:'assistant'}})).status,201,'admin can now invite 4th coach immediately');
+ assert.equal(afterCoachUnlock.maxCoaches,3,'maxCoaches expanded to 3');
+ assert.equal(afterCoachUnlock.maxGroups,3,'maxGroups expanded simultaneously to 3 in unified indicator');
+ assert.equal((await request('invites',{cookie:login.cookie,body:{group,role:'assistant'}})).status,201,'admin can now invite 3rd coach immediately');
 
  // Режим 2 (немецкий IBAN + единая цена -> генерация банковского EPC GiroCode SVG QR + автоматическое включение вебхуком банка):
  const curDashSettings=dashWithOrd.settings;
  assert.equal((await request('owner/settings',{cookie:ownerLogin.cookie,body:{...curDashSettings,ibanHolder:'Sergej Steinhauer',ibanNumber:'DE00123456789012345678',extraSlotPrice:'7,50'}})).status,400,'invalid IBAN checksum rejected cleanly');
- const saveIbanRes=await request('owner/settings',{cookie:ownerLogin.cookie,body:{...curDashSettings,defaultMaxSlots:4,ibanHolder:'Sergej Steinhauer',ibanNumber:'DE89 3704 0044 0532 0130 00',ibanBic:'COBADEFFXXX',extraSlotPrice:'7,50'}});
+ const saveIbanRes=await request('owner/settings',{cookie:ownerLogin.cookie,body:{...curDashSettings,defaultMaxSlots:2,ibanHolder:'Sergej Steinhauer',ibanNumber:'DE89 3704 0044 0532 0130 00',ibanBic:'COBADEFFXXX',extraSlotPrice:'7,50'}});
  assert.equal(saveIbanRes.status,200,'valid German IBAN and unified slot price saved in Owner Panel');
  const dashIban=(await request('owner/dashboard',{cookie:ownerLogin.cookie})).json;
  assert.equal(dashIban.settings.ibanReady,true,'ibanReady active');
- assert.equal(dashIban.settings.defaultMaxSlots,'4','unified defaultMaxSlots is 4');
- assert.equal(dashIban.settings.defaultMaxGroups,'4','defaultMaxGroups synced to 4');
- assert.equal(dashIban.settings.defaultMaxCoaches,'3','defaultMaxCoaches synced to 3 (4 total with admin)');
+ assert.equal(dashIban.settings.defaultMaxSlots,'2','unified defaultMaxSlots is 2');
+ assert.equal(dashIban.settings.defaultMaxGroups,'2','defaultMaxGroups synced to 2');
+ assert.equal(dashIban.settings.defaultMaxCoaches,'2','defaultMaxCoaches synced to 2');
  const wbSecret=dashIban.settings.ibanWebhookSecret;
  assert.ok(wbSecret.length>=16,'webhook secret generated');
 
@@ -565,9 +560,9 @@ try{
  const realBankJson=await realBankWb.json();
  assert.equal(realBankJson.unlockedCount,1,'bank incoming webhook unlocked order automatically');
  await new Promise(r=>setTimeout(r,80));
- assert.ok(adminQuotaSse.events.some(e=>e.kind==='quota-unlocked'&&e.limitKind==='group'&&e.newMax===7),'admin received instant live SSE notification when IBAN transfer arrived (4 base + 1 + 2 = 7)');
+ assert.ok(adminQuotaSse.events.some(e=>e.kind==='quota-unlocked'&&e.limitKind==='group'&&e.newMax===5),'admin received instant live SSE notification when IBAN transfer arrived (2 base + 1 + 2 = 5)');
  adminQuotaSse.close();
- assert.equal((await request('groups',{cookie:login.cookie,body:{name:'Группа 5 Авто'}})).status,201,'admin immediately creates 5th group after automatic IBAN unlock');
+ assert.equal((await request('groups',{cookie:login.cookie,body:{name:'Группа 3 Авто'}})).status,201,'admin immediately creates 3rd group after automatic IBAN unlock');
 
  // Прямое открытие ссылок в приложении (Android App Links assetlinks.json + Apple Universal Links + магазины Google Play / App Store / Mac + умная проверка «уже в группе / новой группы ещё нет»):
  const assetLinksRes=await fetch(`${base}/.well-known/assetlinks.json`);
