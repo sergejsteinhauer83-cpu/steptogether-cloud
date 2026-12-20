@@ -86,7 +86,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261220f'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261220g'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -1605,6 +1605,9 @@ try{
   assert.ok(bridgeJs.includes('netStatusDotBtn')&&bridgeJs.includes('openNetStatusDialog')&&bridgeJs.includes('flushStOfflineOutbox')&&bridgeJs.includes('clearStOfflineVault')&&bridgeJs.includes('exportPersonalCloudBackup')&&bridgeJs.includes('drainFlushedIds'),'bridge.js mounts status dot, centered popup, offline outbox & cloud backup');
   assert.ok(appCss.includes('#netStatusDotBtn')&&appCss.includes('order: 4')&&appCss.includes('dialog#netStatusDialog'),'CSS places green/red dot at order:4 and centers opaque modal');
   assert.ok(appJs.includes('exportPersonalCloudBackup')&&appJs.includes('importPersonalCloudBackup'),'Settings -> Security includes Personal Cloud Backup row');
+  const ownerHtml15=await (await fetch(base+'/owner')).text();
+  const ownerJs15=await (await fetch(base+'/owner.js')).text();
+  assert.ok(ownerHtml15.includes('tiles-grid-2x3')&&ownerJs15.includes('tiles-grid-2x3')&&ownerJs15.includes('saveOwnerSettingsPatch')&&ownerJs15.includes('Память облака (1 ГБ)'),'Owner Panel 2x3 tiles grid and safe partial settings merge present');
 
   // Offline replay test: stale version fails normally (409), succeeds with offlineReplay:true without losing concurrent messages
   const staleCoachVer=(await request('state',{cookie:login.cookie})).json.version;
