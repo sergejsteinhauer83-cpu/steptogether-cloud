@@ -40,6 +40,37 @@ function resolveGroupMediaType(rawMime,filename,prefKind){
  }
  return null;
 }
+function hasMaliciousBinarySignature(buf){
+ if(!Buffer.isBuffer(buf)||!buf.length)return true;
+ if(buf.length>=2&&buf[0]===0x4d&&buf[1]===0x5a)return true;
+ if(buf.length>=4&&buf[0]===0x7f&&buf[1]===0x45&&buf[2]===0x4c&&buf[3]===0x46)return true;
+ if(buf.length>=4){
+  const m32=buf.readUInt32BE(0);
+  if(m32===0xfeedface||m32===0xfeedfacf||m32===0xcefaedfe||m32===0xcffaedfe||m32===0xcafebabe)return true;
+  if(m32===0x504b0304||m32===0x504b0506)return true;
+ }
+ if(buf.length>=2&&buf[0]===0x23&&buf[1]===0x21)return true;
+ const headTxt=buf.subarray(0,Math.min(buf.length,512)).toString('utf8').replace(/^[\ufeff\s]+/,'').toLowerCase();
+ if(/^(<!doctype\s+html|<html[\s>]|<script[\s>]|<svg[\s>]|<\?php|<iframe[\s>]|javascript:)/.test(headTxt))return true;
+ return false;
+}
+export function verifyMediaMagicBytes(buf,mime){
+ if(!Buffer.isBuffer(buf)||buf.length<4||hasMaliciousBinarySignature(buf))return false;
+ const m=String(mime||'').toLowerCase();
+ if(m==='image/jpeg'||m==='image/jpg')return buf[0]===0xff&&buf[1]===0xd8&&buf[2]===0xff;
+ if(m==='image/png')return buf.length>=8&&buf[0]===0x89&&buf[1]===0x50&&buf[2]===0x4e&&buf[3]===0x47&&buf[4]===0x0d&&buf[5]===0x0a&&buf[6]===0x1a&&buf[7]===0x0a;
+ if(m==='image/webp')return buf.length>=12&&buf.subarray(0,4).toString('ascii')==='RIFF'&&buf.subarray(8,12).toString('ascii')==='WEBP';
+ if(m==='image/gif')return buf.length>=6&&(buf.subarray(0,6).toString('ascii')==='GIF87a'||buf.subarray(0,6).toString('ascii')==='GIF89a');
+ if(m==='application/pdf')return buf.length>=5&&buf.subarray(0,5).toString('ascii')==='%PDF-';
+ if(m==='audio/webm'||m==='video/webm')return buf[0]===0x1a&&buf[1]===0x45&&buf[2]===0xdf&&buf[3]===0xa3;
+ if(m==='audio/ogg')return buf.subarray(0,4).toString('ascii')==='OggS';
+ if(m==='audio/wav')return buf.length>=12&&buf.subarray(0,4).toString('ascii')==='RIFF'&&buf.subarray(8,12).toString('ascii')==='WAVE';
+ if(m==='audio/flac')return buf.subarray(0,4).toString('ascii')==='fLaC';
+ if(m==='audio/mpeg')return(buf[0]===0x49&&buf[1]===0x44&&buf[2]===0x33)||(buf[0]===0xff&&(buf[1]&0xe0)===0xe0);
+ if(m==='audio/aac')return(buf[0]===0x49&&buf[1]===0x44&&buf[2]===0x33)||(buf[0]===0xff&&(buf[1]&0xf0)===0xf0)||buf.subarray(0,4).toString('ascii')==='ADIF'||(buf.length>=8&&/^(ftyp|moov|mdat|styp)$/.test(buf.subarray(4,8).toString('ascii')));
+ if(m==='audio/mp4'||m==='video/mp4'||m==='video/quicktime')return buf.length>=8&&/^(ftyp|moov|mdat|wide|free|skip|pnot|styp)$/.test(buf.subarray(4,8).toString('ascii'));
+ return false;
+}
 const themes=new Set(['classic-white','night-mode','nordic-light','aurora-glass','sage-olive','rose-ballet','soft-clay','emerald-lounge','neo-studio','stage-glow','warm-family','original','blue','peach','mint','rose','sand','lemon','sky','lilac','coral','snow']);
 const assets={
  '/':'auth.html','/client.js':'client.js','/style.css':'style.css','/auth.css':'auth.css',
@@ -61,7 +92,8 @@ const contentTypes={'.js':'text/javascript; charset=utf-8','.css':'text/css; cha
  '.html':'text/html; charset=utf-8','.png':'image/png','.webmanifest':'application/manifest+json; charset=utf-8'};
 class Failure extends Error{constructor(status,code,extra=null){super(code);this.status=status;this.extra=extra}}
 const fail=(status,code,extra=null)=>{throw new Failure(status,code,extra)};
-const str=(v,max=200)=>typeof v==='string'?v.trim().slice(0,max):'';
+const cleanCtrl=s=>s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'');
+const str=(v,max=200)=>typeof v==='string'?cleanCtrl(v).trim().slice(0,max):'';
 const validPhone=v=>{const s=String(v||'').trim();return /^\+?[\d\s().-]{6,35}$/.test(s)&&s.replace(/\D/g,'').length>=6};
 const own=(a,b)=>a===b;
 async function hashPassword(password,salt){return (await scrypt(password,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024})).toString('hex')}
@@ -305,8 +337,41 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
   }
   return cu;
  }
+ const isPrivateOrLoopbackIp=ip=>/^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|::ffff:127\.|fc|fd|fe80:)/i.test(ip);
+ function resolveClientIp(req){
+  const trustedProxy=Boolean(req.headers['x-forwarded-proto']==='https'||publicOrigin);
+  const cf=typeof req.headers['cf-connecting-ip']==='string'?cleanCtrl(req.headers['cf-connecting-ip']).trim():'';
+  if(trustedProxy&&cf&&!cf.includes(','))return cf.slice(0,80);
+  const xff=typeof req.headers['x-forwarded-for']==='string'?cleanCtrl(req.headers['x-forwarded-for']):'';
+  if(trustedProxy&&xff){
+   const parts=xff.split(',').map(s=>s.trim()).filter(Boolean);
+   for(let i=parts.length-1;i>=0;i--){
+    if(!isPrivateOrLoopbackIp(parts[i]))return parts[i].slice(0,80);
+   }
+   if(parts.length)return parts[parts.length-1].slice(0,80);
+  }
+  return String(req.socket?.remoteAddress||'local').slice(0,80);
+ }
  const limits=new Map();
- function limited(req,key,max){const now=Date.now(),ip=(req.headers['x-forwarded-for']||'').split(',')[0].trim()||req.socket.remoteAddress||'',k=ip+':'+key;let b=limits.get(k);if(!b||b.until<now)b={until:now+600000,count:0};b.count++;limits.set(k,b);if(limits.size>10000)for(const [lk,v]of limits)if(v.until<now)limits.delete(lk);if(b.count>max)fail(429,'rate_limit')}
+ function limited(req,key,max){const now=Date.now(),ip=resolveClientIp(req),k=ip+':'+key;let b=limits.get(k);if(!b||b.until<now)b={until:now+600000,count:0};b.count++;limits.set(k,b);if(limits.size>10000)for(const [lk,v]of limits)if(v.until<now)limits.delete(lk);if(b.count>max)fail(429,'rate_limit')}
+ const authFailures=new Map();
+ function checkAuthFailureLock(targetKey,maxFailures=10){
+  if(!targetKey)return;
+  const now=Date.now(),entry=authFailures.get(targetKey);
+  if(entry&&entry.until>now&&entry.count>=maxFailures)fail(429,'rate_limit');
+  if(entry&&entry.until<=now)authFailures.delete(targetKey);
+ }
+ function recordAuthFailure(targetKey,maxFailures=10,windowMs=600000){
+  if(!targetKey)return;
+  const now=Date.now();
+  let entry=authFailures.get(targetKey);
+  if(!entry||entry.until<=now)entry={count:0,until:now+windowMs};
+  entry.count++;
+  authFailures.set(targetKey,entry);
+  if(authFailures.size>10000)for(const [k,v]of authFailures)if(v.until<=now)authFailures.delete(k);
+  if(entry.count>=maxFailures)fail(429,'rate_limit');
+ }
+ function clearAuthFailures(targetKey){if(targetKey)authFailures.delete(targetKey)}
  function getOwnerPwVer(){return String(get("SELECT value FROM platform_settings WHERE key='owner_pw_ver'")?.value||'0')}
  function signOwnerToken(expMs){const ver=getOwnerPwVer(),payload=`${ver}:${expMs}`,sig=createHmac('sha256',ownerSecret).update('owner:'+payload).digest('base64url');return`${payload}.${sig}`}
  function verifyOwnerCookie(req){if(!ownerSecret||ownerSecret.length<8)return false;const raw=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('st_owner='))?.slice(9);if(!raw||!raw.includes('.'))return false;const [payload,sig]=raw.split('.',2);const curVer=getOwnerPwVer();let ver='0',expStr=payload;if(payload.includes(':'))[ver,expStr]=payload.split(':',2);if(ver!==curVer)return false;const exp=Number(expStr);if(!Number.isFinite(exp)||exp<=Date.now())return false;const expected=createHmac('sha256',ownerSecret).update('owner:'+payload).digest('base64url');if(sig.length!==expected.length)return false;return timingSafeEqual(Buffer.from(sig),Buffer.from(expected))}
@@ -342,7 +407,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  function groupAccess(user,group){const g=get('SELECT * FROM groups WHERE id=?',group);if(!g)fail(404,'not_found');if(g.owner_id===user.id)return{g,role:'coach',permissions:Object.fromEntries(rights.map(k=>[k,true]))};const members=all('SELECT * FROM memberships WHERE user_id=? AND group_id=?',user.id,group);if(!members.length)fail(403,'forbidden');const helper=members.find(m=>m.role==='assistant');return{g,role:helper?'assistant':members[0].role,permissions:helper?JSON.parse(helper.permissions):{}}}
  const needUser=req=>identity(req)||fail(401,'sign_in');
  function response(res,status,value,extra={}){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra});res.end(JSON.stringify(value))}
- async function body(req,maxBytes=32768){if(!req.headers['content-type']?.startsWith('application/json'))fail(415,'json_required');let text='';for await(const c of req){text+=c;if(Buffer.byteLength(text)>maxBytes)fail(413,'too_large')}try{return JSON.parse(text||'{}')}catch{fail(400,'invalid')}}
+ async function body(req,maxBytes=32768){if(!req.headers['content-type']?.startsWith('application/json'))fail(415,'json_required');let text='';for await(const c of req){text+=c;if(Buffer.byteLength(text)>maxBytes)fail(413,'too_large')}try{return JSON.parse(text||'{}',(k,val)=>(k==='__proto__'||k==='constructor'||k==='prototype')?undefined:(typeof val==='string'?cleanCtrl(val):val))}catch{fail(400,'invalid')}}
  function photoAccess(user,photoKey,write){
   if(!/^(coach|assistant|parent|child|student|grpphoto|chatphoto)-[a-zA-Z0-9_-]{1,155}$/.test(photoKey))return false;
   if(photoKey.startsWith('grpphoto-')){
@@ -876,11 +941,13 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      return response(res,200,{ok:true,emailHint:maskOwnerEmail(getOwnerRecoveryEmail()),hasCustomPassword,passkeySupported:pk.supported,hasPasskey:pk.count>0,mailConfigured:isMailSystemConfigured()});
     }
     if(route==='/api/owner/login'&&req.method==='POST'){
-     limited(req,'owner_auth',12);const b=await body(req),cand=typeof b.secret==='string'?b.secret.trim():'';
+     limited(req,'owner_auth',12);checkAuthFailureLock('owner_pw',8);
+     const b=await body(req),cand=typeof b.secret==='string'?b.secret.trim():'';
      const rawEmail=typeof b.email==='string'?b.email.trim().toLowerCase():'';
      const pwOk=await verifyOwnerSecretCandidate(cand);
      const emailOk=!rawEmail||rawEmail===getOwnerRecoveryEmail();
-     if(!pwOk||!emailOk)fail(401,'wrong_secret');
+     if(!pwOk||!emailOk){recordAuthFailure('owner_pw',8,900000);fail(401,'wrong_secret')}
+     clearAuthFailures('owner_pw');
      return response(res,200,{ok:true},issueOwnerCookieHeader(req));
     }
     if(route==='/api/owner/bio/login'&&req.method==='POST'){
@@ -960,6 +1027,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_pw_hash',?)",hash);
      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_pw_ver',?)",nextVer);
      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_reset_state_enc','')");
+     clearAuthFailures('owner_pw');
      await cloudSync.flush();
      return response(res,200,{ok:true},issueOwnerCookieHeader(req));
     }
@@ -1257,14 +1325,17 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    }
    if(route==='/api/login'&&req.method==='POST'){
     limited(req,'auth',20);const b=await body(req),rawIdent=str(b.email,254),password=typeof b.password==='string'&&b.password.length<=128?b.password:'';
+    const acctKey=rawIdent?('acct:'+(rawIdent.includes('@')?rawIdent.toLowerCase():normChildLoginName(rawIdent))):'';
+    if(acctKey)checkAuthFailureLock(acctKey,10);
     if(rawIdent.includes('@')){
      const email=rawIdent.toLowerCase(),u=get('SELECT * FROM users WHERE email=?',email);
      const candidate=await hashPassword(password,u?.salt||'missing-account-salt');
-     if(!u||!timingSafeEqual(Buffer.from(candidate,'hex'),Buffer.from(u.password_hash,'hex')))fail(401,'wrong_login');
+     if(!u||!timingSafeEqual(Buffer.from(candidate,'hex'),Buffer.from(u.password_hash,'hex'))){if(acctKey)recordAuthFailure(acctKey,10,600000);fail(401,'wrong_login')}
+     clearAuthFailures(acctKey);
      return session(req,res,{id:u.id,email:u.email,name:u.name});
     }
     const target=normChildLoginName(rawIdent);
-    if(!target||!password){await hashPassword(password,'missing-account-salt');fail(401,'wrong_login')}
+    if(!target||!password){await hashPassword(password,'missing-account-salt');if(acctKey)recordAuthFailure(acctKey,10,600000);fail(401,'wrong_login')}
     const childUsers=all("SELECT * FROM users WHERE email LIKE 'child-%@invite.local'");
     const cands=[];
     for(const u of childUsers){
@@ -1274,13 +1345,14 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const rootRow=cm?get("SELECT * FROM memberships WHERE id=? AND role='parent'",cm[1]):null;
      if(childLoginNameVariants(u,rootRow).has(target)){cands.push(u);if(cands.length>=10)break}
     }
-    if(!cands.length){await hashPassword(password,'missing-account-salt');fail(401,'wrong_login')}
+    if(!cands.length){await hashPassword(password,'missing-account-salt');recordAuthFailure(acctKey,10,600000);fail(401,'wrong_login')}
     const matched=[];
     for(const u of cands){
      const candidate=await hashPassword(password,u.salt||'missing-account-salt');
      if(timingSafeEqual(Buffer.from(candidate,'hex'),Buffer.from(u.password_hash,'hex')))matched.push(u);
     }
-    if(matched.length!==1)fail(401,'wrong_login');
+    if(matched.length!==1){recordAuthFailure(acctKey,10,600000);fail(401,'wrong_login')}
+    clearAuthFailures(acctKey);
     const mu=matched[0];
     return session(req,res,{id:mu.id,email:mu.email,name:mu.name});
    }
@@ -1362,8 +1434,10 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(!match)fail(400,'invalid');
      const buf=Buffer.from(match[2],'base64');
      if(!buf.length||buf.length>450000)fail(413,'too_large');
+     if(!verifyMediaMagicBytes(buf,match[1]))fail(400,'invalid_file_signature');
+     const encInvitePhoto=encryptStoredBlob(db,buf);
      const photoKey=linkedChild?'child-'+linkedChild.id:'student-'+user.id;
-     run('INSERT INTO user_photos(photo_key,mime,data,updated_at) VALUES(?,?,?,?) ON CONFLICT(photo_key) DO UPDATE SET mime=excluded.mime,data=excluded.data,updated_at=excluded.updated_at',photoKey,match[1],buf,Date.now());
+     run('INSERT INTO user_photos(photo_key,mime,data,updated_at) VALUES(?,?,?,?) ON CONFLICT(photo_key) DO UPDATE SET mime=excluded.mime,data=excluded.data,updated_at=excluded.updated_at',photoKey,match[1],encInvitePhoto,Date.now());
     }
     return session(req,res,{id:user.id,email:user.email,name:user.name},30);
    }
@@ -1492,6 +1566,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     run('UPDATE users SET salt=?,password_hash=? WHERE id=?',salt,hash,row.id);
     run('UPDATE password_resets SET used=1 WHERE hash=?',row.hash);
     run('DELETE FROM sessions WHERE user_id=?',row.id);
+    clearAuthFailures('acct:'+String(row.email||'').toLowerCase());
     return session(req,res,{id:row.id,email:row.email,name:row.name},30);
    }
    if(route==='/api/logout'&&req.method==='POST'){
@@ -1686,6 +1761,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       if(!match)fail(400,'invalid');
       const plainBuf=Buffer.from(match[2],'base64');
       if(!plainBuf.length||plainBuf.length>450000)fail(413,'too_large');
+      if(!verifyMediaMagicBytes(plainBuf,match[1]))fail(400,'invalid_file_signature');
       const encPhotoBuf=encryptStoredBlob(db,plainBuf);
       const now=Date.now();
       run('INSERT INTO user_photos(photo_key,mime,data,updated_at) VALUES(?,?,?,?) ON CONFLICT(photo_key) DO UPDATE SET mime=excluded.mime,data=excluded.data,updated_at=excluded.updated_at',photoKey,match[1],encPhotoBuf,now);
@@ -3221,6 +3297,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      }
      if(!total)fail(400,'invalid');
      const buf=Buffer.concat(chunks,total);
+     if(!verifyMediaMagicBytes(buf,resolved.mime))fail(400,'invalid_file_signature');
      const encMediaBuf=encryptStoredBlob(db,buf);
      const rawThumbHdr=String(req.headers['x-media-thumb']||'').trim();
      const validThumb=/^data:image\/(?:jpeg|webp|png);base64,[A-Za-z0-9+/=]{16,18000}$/.test(rawThumbHdr)?rawThumbHdr:'';
@@ -3229,7 +3306,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const notifyChat=resolved.kind==='voice'||String(req.headers['x-media-notify']||'')==='1';
      const mid='med-'+id();
      const storageName=mid+resolved.ext;
-     const safeFilename=path.basename(rawFilename).replace(/[\r\n]/g,'')||storageName;
+     const safeFilename=cleanCtrl(path.basename(rawFilename)).replace(/[\r\n]/g,'')||storageName;
      writeFileSync(path.join(mediaDir,storageName),encMediaBuf);
      void cloudSync.uploadMedia(storageName,'application/octet-stream',encMediaBuf);
      const nowMs=Date.now();

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import vm from 'node:vm';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {createHomeServer,readApkVersionMeta} from './server.mjs';
+import {createHomeServer,readApkVersionMeta,verifyMediaMagicBytes} from './server.mjs';
 const directory=mkdtempSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'test-data-'));
 const fakeApk=path.join(directory,'dummy.apk');writeFileSync(fakeApk,'APKDATA');
 const ownerSecret='Test-Owner-Secret-2026!';
@@ -935,7 +935,7 @@ try{
    'X-Media-Title':encodeURIComponent('Голосовое сообщение (0:04)'),
    'X-Media-Notify':'1'
   },
-  body:Buffer.from('WEBM_VOICE_TEST_PAYLOAD')
+  body:Buffer.concat([Buffer.from([0x1a,0x45,0xdf,0xa3]),Buffer.from('WEBM_VOICE_TEST_PAYLOAD')])
  });
  assert.equal(parentMediaUp.status,201,'parent can directly send voice/photo/video/file attachments in group chat');
 
@@ -1765,6 +1765,126 @@ try{
   }finally{
    await secOwnerApp.close();
    rmSync(secDir,{recursive:true,force:true});
+  }
+ }
+
+ // ── 17. Deep Security Hardening: SQLi Immunity, Spoof-Proof Brute-Force Shield, Magic-Byte Anti-Malware & Control-Byte Sanitizer ──
+ {
+  const hardDir=mkdtempSync(path.join(tmpdir(),'steptogether-hardening-'));
+  const hardApp=createHomeServer({directory:hardDir,port:0,ownerSecret:'ArmorOwner-2026!'});
+  hardApp.setPublicOrigin('https://steptogether.onrender.com');
+  const hardAddr=await hardApp.start();
+  const hardBase='http://127.0.0.1:'+hardAddr.port;
+  const hReq=async(route,{method,body,cookie,extraHeaders={}}={})=>{
+   const m=method||(body?'POST':'GET');
+   const headers={...extraHeaders};
+   if(cookie)headers.cookie=cookie;
+   if(m!=='GET'&&m!=='HEAD')headers['X-Our-Stage']='1';
+   if(body!==undefined)headers['Content-Type']='application/json';
+   const r=await fetch(`${hardBase}/api/${route}`,{method:m,headers,body:body!==undefined?JSON.stringify(body):undefined});
+   const setCookie=r.headers.getSetCookie?.()[0]?.split(';')[0]||'';
+   const json=await r.json().catch(()=>({}));
+   return{status:r.status,json,cookie:setCookie};
+  };
+  try{
+   // 17.1 Control characters, null bytes & RLO filename-spoofing characters stripped cleanly across JSON & inputs
+   const regRes=await hReq('register',{body:{
+    firstName:'Анна\x00\x07',
+    lastName:'Шмидт\u202e\x1b',
+    email:'anna.armor\x00@dance.de',
+    password:'SafePassword-2026!'
+   }});
+   assert.equal(regRes.status,200,'registration succeeds after control-byte scrubbing');
+   assert.equal(regRes.json.user.name,'Анна Шмидт','null bytes, terminal escapes & RLO stripped from user name');
+   assert.equal(regRes.json.user.email,'anna.armor@dance.de','null bytes stripped from email');
+   const grpRes=await hReq('groups',{cookie:regRes.cookie,body:{name:'Группа\x00\u202e Защиты'}});
+   assert.equal(grpRes.status,201);
+   const gid17=grpRes.json.id;
+
+   // 17.2 SQL injection payloads in user login, child login & Owner login are completely inert
+   for(const sqli of ["' OR '1'='1", "admin@dance.de' --", "\" OR 1=1; DROP TABLE users; --", "') OR ('1'='1"]){
+    assert.equal((await hReq('login',{body:{email:sqli,password:sqli}})).status,401,'SQLi payload in /api/login rejected as 401');
+    assert.equal((await hReq('owner/login',{body:{email:sqli,secret:sqli}})).status,401,'SQLi payload in /api/owner/login rejected as 401');
+   }
+   assert.ok(hardApp.db.prepare('SELECT COUNT(*) as c FROM users').get().c>=1,'users table completely intact after SQLi attempts');
+
+   // 17.3 Spoofed X-Forwarded-For brute-force protection: rotating leftmost XFF header CANNOT bypass lockout!
+   let lockedAccountStatus=0;
+   for(let i=0;i<12;i++){
+    const attempt=await hReq('login',{
+     body:{email:'anna.armor@dance.de',password:'WrongGuess-'+i},
+     extraHeaders:{'X-Forwarded-Proto':'https','X-Forwarded-For':`198.51.100.${i+1}, 203.0.113.77`}
+    });
+    lockedAccountStatus=attempt.status;
+    if(attempt.status===429)break;
+   }
+   assert.equal(lockedAccountStatus,429,'account brute-force blocked with 429 even when attacker rotates spoofed leftmost X-Forwarded-For');
+
+   // Owner Panel password brute-force locks after 8 wrong attempts across ANY distributed IPs, while Biometrics remains available!
+   const owInit=await hReq('owner/login',{body:{secret:'ArmorOwner-2026!'}});
+   assert.equal(owInit.status,200);
+   const owBio=await hReq('owner/bio/enroll',{cookie:owInit.cookie,body:{label:'Trusted Phone'}});
+   assert.equal(owBio.status,200);
+
+   let ownerLockStatus=0;
+   for(let i=0;i<9;i++){
+    const attempt=await hReq('owner/login',{
+     body:{secret:'BotGuess-'+i},
+     extraHeaders:{'X-Forwarded-Proto':'https','X-Forwarded-For':`45.33.${i}.19`}
+    });
+    ownerLockStatus=attempt.status;
+    if(attempt.status===429)break;
+   }
+   assert.equal(ownerLockStatus,429,'distributed botnet password brute-force on /api/owner/login blocked at 8 failures');
+   const bioStillWorks=await hReq('owner/bio/login',{body:{bioToken:owBio.json.bioToken}});
+   assert.equal(bioStillWorks.status,200,'Owner biometric unlock still works seamlessly even while password brute-force is locked!');
+
+   // 17.4 Magic-byte anti-malware filter blocks disguised EXE, ELF, Mach-O, HTML/JS, SVG & ZIP renamed to .jpg / .png / .pdf / .mp4
+   const exeBytes=Buffer.from('MZ\x90\x00\x03\x00\x00\x00WindowsMalwarePayload');
+   const htmlScriptBytes=Buffer.from('<!DOCTYPE html><html><script>alert(1)</script></html>');
+   const svgScriptBytes=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>');
+   const elfBytes=Buffer.from('\x7fELF\x02\x01\x01\x00LinuxBinaryPayload');
+   const zipApkBytes=Buffer.from('PK\x03\x04\x14\x00\x00\x00DisguisedArchive');
+
+   assert.equal(verifyMediaMagicBytes(exeBytes,'image/jpeg'),false,'MZ executable disguised as JPEG rejected');
+   assert.equal(verifyMediaMagicBytes(htmlScriptBytes,'application/pdf'),false,'HTML script disguised as PDF rejected');
+   assert.equal(verifyMediaMagicBytes(svgScriptBytes,'image/png'),false,'SVG script disguised as PNG rejected');
+   assert.equal(verifyMediaMagicBytes(elfBytes,'video/mp4'),false,'ELF binary disguised as MP4 rejected');
+   assert.equal(verifyMediaMagicBytes(zipApkBytes,'audio/mpeg'),false,'ZIP/APK disguised as MP3 rejected');
+
+   // Valid iPhone QuickTime/M4A ftyp box & MP3 ID3 pass cleanly
+   const validIphoneMov=Buffer.from([0x00,0x00,0x00,0x14,0x66,0x74,0x79,0x70,0x71,0x74,0x20,0x20,0x00,0x00,0x00,0x00]);
+   const validMp3=Buffer.from('ID3\x04\x00\x00\x00\x00\x00\x00ValidAudio');
+   assert.equal(verifyMediaMagicBytes(validIphoneMov,'video/quicktime'),true,'valid iPhone/Mac QuickTime .mov accepted');
+   assert.equal(verifyMediaMagicBytes(validIphoneMov,'audio/mp4'),true,'valid iPhone/Mac Safari .m4a accepted');
+   assert.equal(verifyMediaMagicBytes(validMp3,'audio/mpeg'),true,'valid MP3 accepted');
+
+   // Live endpoint tests: disguised EXE uploaded as photo.jpg or doc.pdf is rejected with 400 invalid_file_signature
+   const fakePngDataUrl='data:image/png;base64,'+exeBytes.toString('base64');
+   const badAvatarRes=await hReq('photo/grpphoto-'+gid17,{method:'PUT',cookie:regRes.cookie,body:{dataUrl:fakePngDataUrl}});
+   assert.equal(badAvatarRes.status,400,'disguised EXE rejected on /api/photo/*');
+   assert.equal(badAvatarRes.json.error,'invalid_file_signature');
+
+   const badChatPdfRes=await fetch(`${hardBase}/api/groups/${gid17}/media`,{
+    method:'POST',
+    headers:{cookie:regRes.cookie,'X-Our-Stage':'1','Content-Type':'application/pdf','X-Media-Mime':'application/pdf','X-Media-Filename':encodeURIComponent('invoice.pdf')},
+    body:exeBytes
+   });
+   assert.equal(badChatPdfRes.status,400,'disguised EXE renamed to invoice.pdf rejected on chat upload');
+   assert.equal((await badChatPdfRes.json()).error,'invalid_file_signature');
+
+   const goodMovRes=await fetch(`${hardBase}/api/groups/${gid17}/media`,{
+    method:'POST',
+    headers:{cookie:regRes.cookie,'X-Our-Stage':'1','Content-Type':'video/quicktime','X-Media-Mime':'video/quicktime','X-Media-Filename':encodeURIComponent('iphone_dance\u202e.mov')},
+    body:validIphoneMov
+   });
+   assert.equal(goodMovRes.status,201,'genuine iPhone .mov video accepted and RLO stripped from filename');
+   const goodMovJson=await goodMovRes.json();
+   const savedMov=goodMovJson.data.groupMedia.find(m=>m.id===goodMovJson.mediaId);
+   assert.equal(savedMov.filename,'iphone_dance.mov','RLO spoofing char stripped from stored filename');
+  }finally{
+   await hardApp.close();
+   rmSync(hardDir,{recursive:true,force:true});
   }
  }
 

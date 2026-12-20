@@ -2,7 +2,8 @@ import {createCipheriv,createDecipheriv,createHash,randomBytes} from 'node:crypt
 import {getAdminQuotaStatus} from './supabase-sync.mjs';
 const json=(v,fallback={})=>{try{return JSON.parse(v||'null')??fallback}catch{return fallback}};
 const deny=(message='forbidden',status=403)=>{const e=new Error(message);e.status=status;throw e};
-const text=(v,max=200)=>typeof v==='string'?v.trim().slice(0,max):'';
+const cleanCtrl=s=>s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'');
+const text=(v,max=200)=>typeof v==='string'?cleanCtrl(v).trim().slice(0,max):'';
 const validPhone=v=>{const s=String(v||'').trim();return /^\+?[\d\s().-]{6,35}$/.test(s)&&s.replace(/\D/g,'').length>=6};
 export function normalizeChildPermissions(raw){
  const p=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
