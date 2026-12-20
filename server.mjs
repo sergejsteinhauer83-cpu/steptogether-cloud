@@ -13,7 +13,7 @@ import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {BREVO_DAILY_LIMIT,RESET_COOLDOWN_MS,buildPasswordResetEmail,computeActiveQueueEta,getCloudMailConfig,isBrevoQuotaError,nextUtcMidnightMs,readMailQuotaState,sendBrevoOrConfiguredMail,sendConfiguredMail,utcDayKey,writeMailQuotaState} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
-import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,initCloudSchema,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordDownload,sanitizeStoreHttpsUrl} from './supabase-sync.mjs';
+import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,initCloudSchema,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordDownload,sanitizeStoreHttpsUrl} from './supabase-sync.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
 const digest=v=>createHash('sha256').update(v).digest('hex'),id=()=>randomUUID(),token=()=>randomBytes(32).toString('base64url');
 const rights=['createEvents','editOwn','editAll','inviteParents','inviteStudents','managePayments','manageAttendance','viewParentPhones','deleteGroups'];
@@ -1264,6 +1264,14 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','default_max_coaches',String(maxCoaches));
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','extra_group_price',extraGroupPrice);
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','extra_coach_price',extraCoachPrice);
+     if(b.storeFeePercent!==undefined){
+      const rawFee=Number(String(b.storeFeePercent).replace(',','.'));
+      const feePct=Number.isFinite(rawFee)?Math.min(100,Math.max(0,Math.round(rawFee*100)/100)):15;
+      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','store_fee_percent',String(feePct));
+     }
+     if(b.extraSlotPeriod!==undefined){
+      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','extra_slot_period',normalizeExtraSlotPeriod(b.extraSlotPeriod));
+     }
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','iban_holder',ibanHolder);
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','iban_number',ibanNumber);
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','iban_bic',ibanBic);

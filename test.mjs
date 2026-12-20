@@ -1716,15 +1716,51 @@ try{
    assert.equal(ownerApkMeta.available,true);
    assert.equal(ownerApkMeta.packageName,'app.nashascena.owner','Standalone Owner APK has separate package app.nashascena.owner');
 
-   // 16.5 Reordering BOTH top summary cards AND all main tiles persists in cloud settings
-   const customStats=['memory','groups','admins','installs'];
+   // 16.5 Reordering BOTH top summary cards AND all main tiles persists in cloud settings (and legacy 'groups' migrates to 'packages')
+   const customStats=['memory','packages','admins','installs'];
    const customTiles=['security','admins','memory','tariff','mail','iban','reset'];
-   const layRes=await sReq('owner/layout',{cookie:ow1.cookie,body:{statOrder:customStats,tileOrder:customTiles}});
+   const layRes=await sReq('owner/layout',{cookie:ow1.cookie,body:{statOrder:['memory','groups','admins','installs'],tileOrder:customTiles}});
    assert.equal(layRes.status,200);
    const dashAfterLay=await sReq('owner/dashboard',{cookie:ow1.cookie});
-   assert.deepEqual(dashAfterLay.json.ownerLayout.statOrder,customStats,'top 4 summary blocks order persisted');
+   assert.deepEqual(dashAfterLay.json.ownerLayout.statOrder,customStats,'top 4 summary blocks order persisted with packages replacing groups');
    assert.deepEqual(dashAfterLay.json.ownerLayout.tileOrder,customTiles,'all 7 main tiles order persisted');
    assert.equal(dashAfterLay.json.ownerSecurity.recoveryEmail,'sergejsteinhauer83@gmail.com');
+
+   // 16.5b Revenue & package math in top summary stats: monthly base sub minus Google Play % + yearly/switchable extra packages
+   const regAdmA=await sReq('register',{body:{firstName:'Admin',lastName:'One',email:'adm-rev1@dance.de',password:'Pass1234!'}});
+   assert.equal(regAdmA.status,200);
+   const admAUid=regAdmA.json.user.id;
+   assert.equal((await sReq('owner/subscription',{cookie:ow1.cookie,body:{userId:admAUid,action:'month'}})).status,200);
+   // Add 2 steps (+4 groups / +4 Coach = 2 packages)
+   assert.equal((await sReq('owner/quota',{cookie:ow1.cookie,body:{userId:admAUid,kind:'slot',delta:4}})).status,200);
+   assert.equal((await sReq('owner/settings',{cookie:ow1.cookie,body:{
+    defaultTrialDays:14,
+    priceLabel:'10,00 € / месяц',
+    storeFeePercent:15,
+    defaultMaxSlots:4,
+    extraSlotPrice:'2,00',
+    extraSlotPeriod:'year',
+    paymentContact:'IBAN'
+   }})).status,200);
+   const revDash=await sReq('owner/dashboard',{cookie:ow1.cookie});
+   assert.equal(revDash.json.stats.paidCoaches,1,'1 paid monthly admin');
+   assert.equal(revDash.json.stats.baseSubGrossCents,1000,'10.00 EUR gross');
+   assert.equal(revDash.json.stats.storeFeePercent,15,'15% Google Play fee');
+   assert.equal(revDash.json.stats.baseSubNetCents,850,'8.50 EUR net after 15% Google Play deduction');
+   assert.equal(revDash.json.stats.totalExtraPackages,2,'2 extra packages (+4/+4)');
+   assert.equal(revDash.json.stats.extraPackagesCents,400,'2 packages * 2.00 EUR = 4.00 EUR');
+   assert.equal(revDash.json.stats.extraSlotPeriod,'year','default extra package period is yearly');
+   // Switchable to monthly anytime
+   assert.equal((await sReq('owner/settings',{cookie:ow1.cookie,body:{
+    defaultTrialDays:14,
+    priceLabel:'10,00 € / месяц',
+    storeFeePercent:15,
+    defaultMaxSlots:4,
+    extraSlotPrice:'2,00',
+    extraSlotPeriod:'month',
+    paymentContact:'IBAN'
+   }})).status,200);
+   assert.equal((await sReq('owner/dashboard',{cookie:ow1.cookie})).json.settings.extraSlotPeriod,'month','extra package period switchable anytime');
 
    // 16.6 Android Owner Biometric enroll, login & revoke
    const bioEnr=await sReq('owner/bio/enroll',{cookie:ow1.cookie,body:{label:'Samsung Galaxy'}});

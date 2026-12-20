@@ -76,7 +76,7 @@ export function initCloudSchema(db) {
 
 const DEFAULT_APK_SHA256 = '0E:21:AB:4A:C5:83:30:14:7C:33:16:F5:EF:69:8B:89:7C:1D:F9:17:DC:BC:8B:80:FE:3E:2B:02:B1:14:38:43';
 export const DEFAULT_OWNER_EMAIL = 'sergejsteinhauer83@gmail.com';
-export const DEFAULT_OWNER_STAT_ORDER = ['installs', 'admins', 'groups', 'memory'];
+export const DEFAULT_OWNER_STAT_ORDER = ['installs', 'admins', 'packages', 'memory'];
 export const DEFAULT_OWNER_TILE_ORDER = ['admins', 'tariff', 'memory', 'mail', 'iban', 'reset', 'security'];
 
 export function normalizeOwnerOrder(rawInput, canonicalIds) {
@@ -88,7 +88,8 @@ export function normalizeOwnerOrder(rawInput, canonicalIds) {
   const out = [];
   if (Array.isArray(parsed)) {
     for (const item of parsed) {
-      const id = String(item || '').trim();
+      let id = String(item || '').trim();
+      if (id === 'groups' && allowed.has('packages')) id = 'packages';
       if (allowed.has(id) && !out.includes(id)) out.push(id);
     }
   }
@@ -136,6 +137,8 @@ export function ensureDefaultSettings(db) {
     ['default_max_groups', '4'],
     ['default_max_coaches', '3'],
     ['media_retention_days', '30'],
+    ['store_fee_percent', '15'],
+    ['extra_slot_period', 'year'],
     ['extra_group_price', ''],
     ['extra_coach_price', ''],
     ['iban_holder', ''],
@@ -409,6 +412,21 @@ export function parseEuroPriceCents(raw) {
   const num = Number(s);
   if (!Number.isFinite(num) || num <= 0 || num > 50000) return 0;
   return Math.round(num * 100);
+}
+
+export function parseFlexiblePriceCents(raw) {
+  const direct = parseEuroPriceCents(raw);
+  if (direct > 0) return direct;
+  const m = String(raw || '').match(/(\d+(?:[.,]\d{1,2})?)/);
+  if (!m) return 0;
+  const num = Number(m[1].replace(',', '.'));
+  if (!Number.isFinite(num) || num <= 0 || num > 50000) return 0;
+  return Math.round(num * 100);
+}
+
+export function normalizeExtraSlotPeriod(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  return (v === 'month' || v === 'once' || v === 'year') ? v : 'year';
 }
 
 export function formatEuroCents(cents) {
@@ -740,7 +758,10 @@ export function getQuotaConfig(db) {
   const rawMaxC = Number(getSetting(db, 'default_max_coaches', String(Math.max(0, baseMaxGroups - 1))));
   const baseMaxCoaches = Number.isFinite(rawMaxC) && rawMaxC >= 0 ? Math.min(200, Math.trunc(rawMaxC)) : Math.max(0, baseMaxGroups - 1);
   const extraSlotPriceRaw = String(getSetting(db, 'extra_group_price', '') || getSetting(db, 'extra_coach_price', '') || '').trim();
-  const extraSlotCents = parseEuroPriceCents(extraSlotPriceRaw);
+  const extraSlotCents = parseFlexiblePriceCents(extraSlotPriceRaw);
+  const extraSlotPeriod = normalizeExtraSlotPeriod(getSetting(db, 'extra_slot_period', 'year'));
+  const rawFee = Number(getSetting(db, 'store_fee_percent', '15'));
+  const storeFeePercent = Number.isFinite(rawFee) ? Math.min(100, Math.max(0, Math.round(rawFee * 100) / 100)) : 15;
   const extraGroupPriceRaw = extraSlotPriceRaw;
   const extraCoachPriceRaw = extraSlotPriceRaw;
   const extraGroupCents = extraSlotCents;
@@ -756,6 +777,8 @@ export function getQuotaConfig(db) {
     baseMaxCoaches,
     extraSlotPriceRaw,
     extraSlotCents,
+    extraSlotPeriod,
+    storeFeePercent,
     extraGroupPriceRaw,
     extraCoachPriceRaw,
     extraGroupCents,
@@ -890,6 +913,7 @@ export function getAdminQuotaStatus(db, adminId) {
     extraCoachCents: cfg.extraCoachCents,
     extraGroupFormatted: formatEuroCents(cfg.extraGroupCents),
     extraCoachFormatted: formatEuroCents(cfg.extraCoachCents),
+    extraSlotPeriod: cfg.extraSlotPeriod,
     ibanReady: cfg.ibanReady,
     ibanHolder: cfg.ibanReady ? cfg.ibanHolder : '',
     ibanFormatted: cfg.ibanReady ? cfg.ibanFormatted : '',
@@ -1259,15 +1283,39 @@ export function getOwnerDashboardData(db) {
   const mediaAgg = db.prepare('SELECT count(*) AS n, COALESCE(sum(size), 0) AS bytes FROM group_media').get();
 
   const distCfg = getAppDistributionConfig(db);
+  const priceLabelVal = getSetting(db, 'price_label', '9,99 € / месяц');
+  const basePriceCents = parseFlexiblePriceCents(priceLabelVal);
+  const paidCoachesCount = coaches.filter(c => c.status === 'active' || c.status === 'lifetime').length;
+  const trialCoachesCount = coaches.filter(c => c.status === 'trial').length;
+  const inactiveCoachesCount = coaches.filter(c => c.status === 'expired' || c.status === 'blocked').length;
+  const baseSubGrossCents = paidCoachesCount * basePriceCents;
+  const baseSubFeeCents = Math.round(baseSubGrossCents * (qCfg.storeFeePercent / 100));
+  const baseSubNetCents = Math.max(0, baseSubGrossCents - baseSubFeeCents);
+  const totalExtraSlots = coaches.reduce((acc, c) => acc + Math.max(0, Number(c.extraSlots || 0)), 0);
+  const totalExtraPackages = Math.ceil(totalExtraSlots / 2);
+  const adminsWithPackages = coaches.filter(c => Number(c.extraSlots || 0) > 0).length;
+  const extraPackagesCents = totalExtraPackages * qCfg.extraSlotCents;
+
   return {
     stats: {
       apkDownloads,
       pwaInstalls,
       totalDownloads: apkDownloads + pwaInstalls,
       totalCoaches: coaches.length,
-      paidCoaches: coaches.filter(c => c.status === 'active' || c.status === 'lifetime').length,
-      trialCoaches: coaches.filter(c => c.status === 'trial').length,
-      inactiveCoaches: coaches.filter(c => c.status === 'expired' || c.status === 'blocked').length,
+      paidCoaches: paidCoachesCount,
+      trialCoaches: trialCoachesCount,
+      inactiveCoaches: inactiveCoachesCount,
+      basePriceCents,
+      storeFeePercent: qCfg.storeFeePercent,
+      baseSubGrossCents,
+      baseSubFeeCents,
+      baseSubNetCents,
+      totalExtraSlots,
+      totalExtraPackages,
+      adminsWithPackages,
+      extraSlotCents: qCfg.extraSlotCents,
+      extraSlotPeriod: qCfg.extraSlotPeriod,
+      extraPackagesCents,
       totalGroups,
       totalMemberships,
       totalEvents,
@@ -1277,7 +1325,9 @@ export function getOwnerDashboardData(db) {
     },
     settings: {
       defaultTrialDays: getSetting(db, 'default_trial_days', '14'),
-      priceLabel: getSetting(db, 'price_label', '9,99 € / месяц'),
+      priceLabel: priceLabelVal,
+      storeFeePercent: String(qCfg.storeFeePercent),
+      extraSlotPeriod: qCfg.extraSlotPeriod,
       paymentContact: getSetting(db, 'payment_contact', ''),
       defaultMaxSlots: String(qCfg.baseMaxGroups),
       defaultMaxGroups: String(qCfg.baseMaxGroups),
