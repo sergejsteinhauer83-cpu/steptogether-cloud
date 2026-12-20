@@ -956,8 +956,11 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     }
     if(route==='/api/owner/settings'&&req.method==='POST'){
      const b=await body(req),days=Math.max(0,Math.min(365,Math.floor(Number(b.defaultTrialDays??14)))),price=str(b.priceLabel,80)||'9,99 € / месяц',contact=str(b.paymentContact,600);
-     const maxGroups=Math.max(1,Math.min(500,Math.floor(Number(b.defaultMaxGroups??10)))),maxCoaches=Math.max(0,Math.min(200,Math.floor(Number(b.defaultMaxCoaches??3))));
-     const extraGroupPrice=str(b.extraGroupPrice,30),extraCoachPrice=str(b.extraCoachPrice,30);
+     const hasUnifiedSlots=b.defaultMaxSlots!==undefined;
+     const maxGroups=Math.max(1,Math.min(500,Math.floor(Number((hasUnifiedSlots?b.defaultMaxSlots:b.defaultMaxGroups)??4))));
+     const maxCoaches=hasUnifiedSlots?Math.max(0,maxGroups-1):Math.max(0,Math.min(200,Math.floor(Number(b.defaultMaxCoaches??Math.max(0,maxGroups-1)))));
+     const unifiedSlotPrice=b.extraSlotPrice!==undefined?str(b.extraSlotPrice,30):(str(b.extraGroupPrice,30)||str(b.extraCoachPrice,30));
+     const extraGroupPrice=unifiedSlotPrice,extraCoachPrice=unifiedSlotPrice;
      const ibanHolder=str(b.ibanHolder,70),ibanNumber=normalizeIban(b.ibanNumber),ibanBic=str(b.ibanBic,11).replace(/\s+/g,'').toUpperCase();
      if(ibanNumber&&!isValidIbanChecksum(ibanNumber))fail(400,'invalid_iban');
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','default_trial_days',String(days));
@@ -994,7 +997,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       }else fail(400,'invalid');
       await cloudSync.flush();return response(res,200,{ok:true});
      }
-     const uid=str(b.userId,100),kind=str(b.kind,20),delta=Math.trunc(Number(b.delta||0));
+     const uid=str(b.userId,100),kind=str(b.kind,20)||'slot',delta=Math.trunc(Number(b.delta||0));
      if(!get("SELECT id FROM users WHERE id=? AND base_role='coach'",uid))fail(404,'not_found');
      const resQ=adjustAdminQuotaManual(db,uid,{kind,delta});
      if(resQ.unlocked)notifyQuotaUnlocked(resQ);

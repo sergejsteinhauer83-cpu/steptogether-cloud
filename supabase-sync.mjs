@@ -111,7 +111,7 @@ export function ensureDefaultSettings(db) {
     ['default_trial_days', '14'],
     ['price_label', '9,99 € / месяц'],
     ['payment_contact', 'Для активации или продления подписки администратора свяжитесь с владельцем платформы StepTogether.'],
-    ['default_max_groups', '10'],
+    ['default_max_groups', '4'],
     ['default_max_coaches', '3'],
     ['media_retention_days', '30'],
     ['extra_group_price', ''],
@@ -709,22 +709,27 @@ export function buildEpcGiroCodePayload({ bic = '', holder, iban, amountCents, r
 }
 
 export function getQuotaConfig(db) {
-  const rawMaxG = Number(getSetting(db, 'default_max_groups', '10'));
-  const rawMaxC = Number(getSetting(db, 'default_max_coaches', '3'));
-  const baseMaxGroups = Number.isFinite(rawMaxG) && rawMaxG >= 1 ? Math.min(500, Math.trunc(rawMaxG)) : 10;
-  const baseMaxCoaches = Number.isFinite(rawMaxC) && rawMaxC >= 0 ? Math.min(200, Math.trunc(rawMaxC)) : 3;
-  const extraGroupPriceRaw = String(getSetting(db, 'extra_group_price', '') || '').trim();
-  const extraCoachPriceRaw = String(getSetting(db, 'extra_coach_price', '') || '').trim();
-  const extraGroupCents = parseEuroPriceCents(extraGroupPriceRaw);
-  const extraCoachCents = parseEuroPriceCents(extraCoachPriceRaw);
+  const rawMaxG = Number(getSetting(db, 'default_max_groups', '4'));
+  const baseMaxGroups = Number.isFinite(rawMaxG) && rawMaxG >= 1 ? Math.min(500, Math.trunc(rawMaxG)) : 4;
+  const rawMaxC = Number(getSetting(db, 'default_max_coaches', String(Math.max(0, baseMaxGroups - 1))));
+  const baseMaxCoaches = Number.isFinite(rawMaxC) && rawMaxC >= 0 ? Math.min(200, Math.trunc(rawMaxC)) : Math.max(0, baseMaxGroups - 1);
+  const extraSlotPriceRaw = String(getSetting(db, 'extra_group_price', '') || getSetting(db, 'extra_coach_price', '') || '').trim();
+  const extraSlotCents = parseEuroPriceCents(extraSlotPriceRaw);
+  const extraGroupPriceRaw = extraSlotPriceRaw;
+  const extraCoachPriceRaw = extraSlotPriceRaw;
+  const extraGroupCents = extraSlotCents;
+  const extraCoachCents = extraSlotCents;
   const ibanHolder = String(getSetting(db, 'iban_holder', '') || '').trim().slice(0, 70);
   const ibanNumber = normalizeIban(getSetting(db, 'iban_number', ''));
   const ibanBic = String(getSetting(db, 'iban_bic', '') || '').replace(/\s+/g, '').toUpperCase().slice(0, 11);
   const ibanWebhookSecret = String(getSetting(db, 'iban_webhook_secret', '') || '').trim();
   const ibanReady = Boolean(ibanHolder && ibanNumber && isValidIbanChecksum(ibanNumber));
   return {
+    baseMaxSlots: baseMaxGroups,
     baseMaxGroups,
     baseMaxCoaches,
+    extraSlotPriceRaw,
+    extraSlotCents,
     extraGroupPriceRaw,
     extraCoachPriceRaw,
     extraGroupCents,
@@ -822,8 +827,9 @@ export function getAdminQuotaStatus(db, adminId) {
   const cfg = getQuotaConfig(db);
   const rec = getAdminQuotaRecord(db, adminId);
   const usage = getAdminUsage(db, adminId);
-  const maxGroups = cfg.baseMaxGroups + rec.extraGroups;
-  const maxCoaches = cfg.baseMaxCoaches + rec.extraCoaches;
+  const extraSlots = Math.max(rec.extraGroups, rec.extraCoaches);
+  const maxGroups = cfg.baseMaxGroups + extraSlots;
+  const maxCoaches = cfg.baseMaxCoaches + extraSlots;
   const paymentContact = getSetting(db, 'payment_contact', '');
   const activeOrders = adminId
     ? listAllAddonOrders(db)
@@ -842,14 +848,17 @@ export function getAdminQuotaStatus(db, adminId) {
         }))
     : [];
   return {
+    extraSlots,
+    maxSlots: maxGroups,
+    baseMaxSlots: cfg.baseMaxGroups,
     groupsUsed: usage.groupsUsed,
     maxGroups,
     baseMaxGroups: cfg.baseMaxGroups,
-    extraGroups: rec.extraGroups,
+    extraGroups: extraSlots,
     coachesUsed: usage.coachesUsed,
     maxCoaches,
     baseMaxCoaches: cfg.baseMaxCoaches,
-    extraCoaches: rec.extraCoaches,
+    extraCoaches: extraSlots,
     extraGroupCents: cfg.extraGroupCents,
     extraCoachCents: cfg.extraCoachCents,
     extraGroupFormatted: formatEuroCents(cfg.extraGroupCents),
@@ -904,18 +913,17 @@ export function decorateOrderWithQr(db, order) {
   return { ...order, reference: `${order.code} StepTogether` };
 }
 
-export function createOrReuseAddonOrder(db, user, { kind, qty = 1 } = {}) {
-  if (!user?.id || !['group', 'coach'].includes(kind)) throw Object.assign(new Error('invalid'), { status: 400 });
+export function createOrReuseAddonOrder(db, user, { kind = 'slot', qty = 1 } = {}) {
+  if (!user?.id || !['slot', 'group', 'coach'].includes(kind)) throw Object.assign(new Error('invalid'), { status: 400 });
   const cleanQty = Math.max(1, Math.min(20, Math.trunc(Number(qty || 1))));
   const cfg = getQuotaConfig(db);
-  const unitCents = kind === 'group' ? cfg.extraGroupCents : cfg.extraCoachCents;
+  const unitCents = cfg.extraSlotCents;
   const amountCents = unitCents * cleanQty;
   const mode = cfg.ibanReady && amountCents > 0 ? 'iban' : 'request';
   const now = Date.now();
   const existing = listAllAddonOrders(db).find(
     (o) =>
       o.userId === user.id &&
-      o.kind === kind &&
       o.qty === cleanQty &&
       o.mode === mode &&
       o.amountCents === amountCents &&
@@ -997,15 +1005,14 @@ export function fulfillAddonOrder(db, code, source = 'webhook') {
   const rec = getAdminQuotaRecord(db, order.userId);
   const cfg = getQuotaConfig(db);
   const qty = Math.max(1, Math.trunc(Number(order.qty || 1)));
-  if (order.kind === 'group') {
-    rec.extraGroups += qty;
-    rec.lastUnlockedMax = cfg.baseMaxGroups + rec.extraGroups;
-  } else {
-    rec.extraCoaches += qty;
-    rec.lastUnlockedMax = cfg.baseMaxCoaches + rec.extraCoaches;
-  }
+  const nextExtra = Math.max(rec.extraGroups, rec.extraCoaches) + qty;
+  rec.extraGroups = nextExtra;
+  rec.extraCoaches = nextExtra;
+  rec.lastUnlockedMax = order.kind === 'coach'
+    ? (cfg.baseMaxCoaches + nextExtra)
+    : (cfg.baseMaxGroups + nextExtra);
   rec.lastUnlockedAt = now;
-  rec.lastUnlockedKind = order.kind;
+  rec.lastUnlockedKind = order.kind === 'coach' ? 'coach' : 'group';
   rec.lastUnlockedOrder = cleanCode;
   saveAdminQuotaRecord(db, order.userId, rec);
 
@@ -1025,24 +1032,21 @@ export function fulfillAddonOrder(db, code, source = 'webhook') {
   };
 }
 
-export function adjustAdminQuotaManual(db, adminId, { kind, delta } = {}) {
-  if (!adminId || !['group', 'coach'].includes(kind)) throw Object.assign(new Error('invalid'), { status: 400 });
+export function adjustAdminQuotaManual(db, adminId, { kind = 'slot', delta } = {}) {
+  if (!adminId || !['slot', 'group', 'coach'].includes(kind)) throw Object.assign(new Error('invalid'), { status: 400 });
   const d = Math.trunc(Number(delta || 0));
   if (!d) throw Object.assign(new Error('invalid'), { status: 400 });
   const rec = getAdminQuotaRecord(db, adminId);
   const cfg = getQuotaConfig(db);
   const now = Date.now();
-  let nextMax = 0;
-  if (kind === 'group') {
-    rec.extraGroups = Math.max(0, rec.extraGroups + d);
-    nextMax = cfg.baseMaxGroups + rec.extraGroups;
-  } else {
-    rec.extraCoaches = Math.max(0, rec.extraCoaches + d);
-    nextMax = cfg.baseMaxCoaches + rec.extraCoaches;
-  }
+  const nextExtra = Math.max(0, Math.max(rec.extraGroups, rec.extraCoaches) + d);
+  rec.extraGroups = nextExtra;
+  rec.extraCoaches = nextExtra;
+  const notifyKind = kind === 'coach' ? 'coach' : 'group';
+  const nextMax = notifyKind === 'coach' ? (cfg.baseMaxCoaches + nextExtra) : (cfg.baseMaxGroups + nextExtra);
   if (d > 0) {
     rec.lastUnlockedAt = now;
-    rec.lastUnlockedKind = kind;
+    rec.lastUnlockedKind = notifyKind;
     rec.lastUnlockedMax = nextMax;
     rec.lastUnlockedOrder = 'OWNER-' + now;
   }
@@ -1051,7 +1055,7 @@ export function adjustAdminQuotaManual(db, adminId, { kind, delta } = {}) {
     ok: true,
     unlocked: d > 0,
     userId: adminId,
-    kind,
+    kind: notifyKind,
     qty: Math.abs(d),
     newMax: nextMax,
     quota: getAdminQuotaStatus(db, adminId)
@@ -1201,6 +1205,7 @@ export function getOwnerDashboardData(db) {
       note: c.note || '',
       groupsCount: groupIds.length,
       maxGroups: qStatus.maxGroups,
+      extraSlots: qStatus.extraSlots,
       extraGroups: qStatus.extraGroups,
       coachesCount: qStatus.coachesUsed,
       maxCoaches: qStatus.maxCoaches,
@@ -1239,9 +1244,11 @@ export function getOwnerDashboardData(db) {
       defaultTrialDays: getSetting(db, 'default_trial_days', '14'),
       priceLabel: getSetting(db, 'price_label', '9,99 € / месяц'),
       paymentContact: getSetting(db, 'payment_contact', ''),
+      defaultMaxSlots: String(qCfg.baseMaxGroups),
       defaultMaxGroups: String(qCfg.baseMaxGroups),
       defaultMaxCoaches: String(qCfg.baseMaxCoaches),
       mediaRetentionDays: getSetting(db, 'media_retention_days', '30'),
+      extraSlotPrice: qCfg.extraSlotPriceRaw,
       extraGroupPrice: qCfg.extraGroupPriceRaw,
       extraCoachPrice: qCfg.extraCoachPriceRaw,
       ibanHolder: qCfg.ibanHolder,
