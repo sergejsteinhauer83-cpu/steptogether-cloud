@@ -68,6 +68,107 @@ export function buildPasswordResetEmail({ lang = 'ru', name = '', resetUrl = '' 
   return { subject, text, html };
 }
 
+export const BREVO_DAILY_LIMIT = 300;
+export const RESET_COOLDOWN_MS = 5 * 60 * 1000;
+
+export function utcDayKey(nowMs = Date.now()) {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+export function nextUtcMidnightMs(nowMs = Date.now()) {
+  const d = new Date(nowMs);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0, 0);
+}
+
+export function isBrevoQuotaError(err) {
+  const st = Number(err?.brevoStatus || err?.status || 0);
+  if (st === 429 || st === 402) return true;
+  const msg = String(err?.brevoDetail || err?.message || '');
+  return /quota|daily|limit|credit|exceeded|too many/i.test(msg);
+}
+
+export function computeActiveQueueEta(queueIndex, state, nowMs = Date.now(), dailyLimit = BREVO_DAILY_LIMIT) {
+  const safeLimit = Math.max(1, Number(dailyLimit) || BREVO_DAILY_LIMIT);
+  const idx = Math.max(0, Number(queueIndex) || 0);
+  const today = utcDayKey(nowMs);
+  const sentToday = state?.day === today ? Math.max(0, Number(state?.sentToday) || 0) : 0;
+  const hitToday = state?.quotaHitDay === today;
+  const availableToday = hitToday ? 0 : Math.max(0, safeLimit - sentToday);
+  if (idx < availableToday) {
+    const estimatedAt = nowMs + (idx + 1) * 3000;
+    const waitSeconds = Math.max(5, Math.ceil((estimatedAt - nowMs) / 1000));
+    return {
+      queuePosition: idx + 1,
+      estimatedAt,
+      waitSeconds,
+      waitMinutes: Math.max(1, Math.ceil(waitSeconds / 60))
+    };
+  }
+  const remIdx = idx - availableToday;
+  const extraDays = Math.floor(remIdx / safeLimit);
+  const slotInDay = remIdx % safeLimit;
+  const estimatedAt = nextUtcMidnightMs(nowMs) + extraDays * 86400000 + (slotInDay + 1) * 3000;
+  const waitSeconds = Math.max(60, Math.ceil((estimatedAt - nowMs) / 1000));
+  return {
+    queuePosition: idx + 1,
+    estimatedAt,
+    waitSeconds,
+    waitMinutes: Math.max(1, Math.ceil(waitSeconds / 60))
+  };
+}
+
+export function readMailQuotaState(db, { decryptText, nowMs = Date.now() } = {}) {
+  const today = utcDayKey(nowMs);
+  let parsed = null;
+  if (db) {
+    try {
+      const rawEnc = String(db.prepare("SELECT value FROM platform_settings WHERE key='mail_daily_quota_state_enc'").get()?.value || '').trim();
+      if (rawEnc) {
+        const jsonStr = typeof decryptText === 'function' ? String(decryptText(rawEnc) || '') : rawEnc;
+        if (jsonStr) parsed = JSON.parse(jsonStr);
+      }
+    } catch {}
+  }
+  const baseQueue = Array.isArray(parsed?.queue)
+    ? parsed.queue.filter((it) => it && typeof it.userId === 'string' && typeof it.email === 'string')
+    : [];
+  const rawRecent = (parsed?.recentByUser && typeof parsed.recentByUser === 'object') ? parsed.recentByUser : {};
+  const recentByUser = {};
+  for (const [uid, ts] of Object.entries(rawRecent)) {
+    const num = Number(ts) || 0;
+    if (num > 0 && nowMs - num < 86400000) recentByUser[uid] = num;
+  }
+  if (!parsed || parsed.day !== today) {
+    return {
+      day: today,
+      sentToday: 0,
+      quotaHitDay: '',
+      recentByUser,
+      queue: baseQueue
+    };
+  }
+  return {
+    day: today,
+    sentToday: Math.max(0, Number(parsed.sentToday) || 0),
+    quotaHitDay: typeof parsed.quotaHitDay === 'string' ? parsed.quotaHitDay : '',
+    recentByUser,
+    queue: baseQueue
+  };
+}
+
+export function writeMailQuotaState(db, state, { encryptText } = {}) {
+  if (!db || !state) return;
+  const serialized = JSON.stringify({
+    day: String(state.day || utcDayKey()),
+    sentToday: Math.max(0, Number(state.sentToday) || 0),
+    quotaHitDay: String(state.quotaHitDay || ''),
+    recentByUser: state.recentByUser && typeof state.recentByUser === 'object' ? state.recentByUser : {},
+    queue: Array.isArray(state.queue) ? state.queue.slice(0, 5000) : []
+  });
+  const stored = typeof encryptText === 'function' ? encryptText(serialized) : serialized;
+  db.prepare("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('mail_daily_quota_state_enc',?)").run(stored);
+}
+
 export function maskApiKey(rawKey) {
   const k = String(rawKey || '').trim();
   if (!k) return '';

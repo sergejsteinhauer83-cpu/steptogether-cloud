@@ -86,7 +86,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261217b'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261220a'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -1437,6 +1437,124 @@ try{
   assert.equal((await request(`groups/${group}/polls/${privPoll.json.pollId}/vote`,{cookie:parent,body:{optionId:privPoll.json.msg.poll.options[0].id}})).status,403,'outsider blocked from voting in private sub-chat poll');
   const parentWsAfter=await request('state',{cookie:parent});
   assert.equal(parentWsAfter.json.data.messages.some(m=>m.id===privPoll.json.pollId),false,'outsider never sees private sub-chat poll in workspace');
+ }
+
+ // 14. Умная очередь ожидания писем Brevo (300/день) + расчёт примерного времени доставки на 31 языке + счётчик в Пульте Владельца (?v=20261220a):
+ {
+  const rootDir=path.dirname(fileURLToPath(import.meta.url));
+  const i18nSrc=readFileSync(path.join(rootDir,'public','app','i18n.js'),'utf8');
+  const authLocSrc=readFileSync(path.join(rootDir,'public','auth-locales.js'),'utf8');
+  const locCtx={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
+  locCtx.globalThis=locCtx;
+  vm.runInNewContext(i18nSrc+'\n'+authLocSrc+'\nwindow.__copy=START_AUTH_COPY;',locCtx);
+  const copy31=locCtx.window.__copy;
+  const all31Codes=['en','ru','de','fr','es','it','pl','uk','cs','sk','pt','nl','da','sv','nb','fi','et','lv','lt','ro','bg','hu','el','hr','sl','sr','bs','sq','mk','tr','is'];
+  const reqMailQueueKeys=['resetQuotaBannerFmt','resetQueuedNoticeFmt','waitHoursMinutesFmt','waitMinutesFmt'];
+  for(const code of all31Codes){
+   for(const mk of reqMailQueueKeys){
+    assert.ok(typeof copy31[code]?.[mk]==='string'&&copy31[code][mk].length>0,`mail queue key ${mk} translated for ${code}`);
+   }
+   assert.ok(copy31[code].resetQuotaBannerFmt.includes('{0}'),`{0} placeholder in resetQuotaBannerFmt (${code})`);
+   assert.ok(copy31[code].resetQueuedNoticeFmt.includes('{0}')&&copy31[code].resetQueuedNoticeFmt.includes('{1}'),`{0},{1} placeholders in resetQueuedNoticeFmt (${code})`);
+  }
+
+  const qBrevoSent=[];
+  const qMockBrevo=http.createServer(async(req,res)=>{
+   let raw='';for await(const c of req)raw+=c;
+   qBrevoSent.push(JSON.parse(raw||'{}'));
+   res.writeHead(201,{'Content-Type':'application/json'});
+   res.end(JSON.stringify({messageId:'<mock-queue@steptogether>'}));
+  });
+  await new Promise(r=>qMockBrevo.listen(0,'127.0.0.1',r));
+  const qBrevoPort=qMockBrevo.address().port;
+  let fakeNow=Date.UTC(2026,11,20,22,0,0,0);
+  const qDir=mkdtempSync(path.join(tmpdir(),'st-mailq-'));
+  const qApp=createHomeServer({
+   directory:qDir,
+   port:0,
+   ownerSecret:'QueueOwnerSecret-2026!',
+   brevoApiUrl:`http://127.0.0.1:${qBrevoPort}/v3/smtp/email`,
+   mailDailyLimit:2,
+   mailCooldownMs:300000,
+   mailClock:()=>fakeNow
+  });
+  const qAddr=await qApp.start();
+  const qBase=`http://127.0.0.1:${qAddr.port}`;
+  try{
+   const qReq=async(route,{method='POST',cookie='',body}={})=>{
+    const r=await fetch(`${qBase}/api/${route}`,{
+     method:body===undefined&&method==='POST'?'GET':method,
+     headers:{...(body!==undefined?{'Content-Type':'application/json','X-Our-Stage':'1'}:{}),...(cookie?{cookie}:{})},
+     body:body!==undefined?JSON.stringify(body):undefined
+    });
+    return{status:r.status,cookie:r.headers.get('set-cookie')?.split(';')[0]||'',json:await r.json()};
+   };
+   const ow=await qReq('owner/login',{body:{secret:'QueueOwnerSecret-2026!'}});
+   assert.equal(ow.status,200,'owner logged in for queue test');
+   await qReq('owner/mail-settings',{cookie:ow.cookie,body:{senderEmail:'steptogether2027@gmail.com',brevoApiKey:'xkeysib-queue-test-1234567890'}});
+
+   await qReq('register',{body:{firstName:'U1',lastName:'One',email:'u1@dance.de',password:'Pass1111'}});
+   await qReq('register',{body:{firstName:'U2',lastName:'Two',email:'u2@dance.de',password:'Pass2222'}});
+   await qReq('register',{body:{firstName:'Anna',lastName:'Queue',email:'anna-queue@dance.de',password:'Pass3333'}});
+
+   const r1=await qReq('password-reset/request',{body:{email:'u1@dance.de',lang:'ru'}});
+   assert.equal(r1.status,200);
+   assert.equal(r1.json.queued,false,'1st email sent immediately');
+   assert.equal(qBrevoSent.length,1,'Brevo sent 1 email');
+
+   fakeNow+=10000;
+   const r1Dup=await qReq('password-reset/request',{body:{email:'u1@dance.de',lang:'ru'}});
+   assert.equal(r1Dup.status,200);
+   assert.equal(r1Dup.json.recentlySent,true,'anti-repeat cooldown protected daily quota');
+   assert.equal(qBrevoSent.length,1,'no extra Brevo email burned');
+
+   const r2=await qReq('password-reset/request',{body:{email:'u2@dance.de',lang:'de'}});
+   assert.equal(r2.status,200);
+   assert.equal(r2.json.queued,false,'2nd email sent immediately');
+   assert.equal(qBrevoSent.length,2,'daily quota 2/2 reached');
+
+   const stFull=await qReq('password-reset/status',{method:'GET'});
+   assert.equal(stFull.status,200);
+   assert.equal(stFull.json.quotaReached,true,'status reports quotaReached=true');
+   assert.equal(stFull.json.remainingToday,0,'0 remaining today');
+   assert.ok(stFull.json.nextSlotWaitMinutes>=119&&stFull.json.nextSlotWaitMinutes<=122,'accurate ~120 min ETA to midnight reset');
+
+   const r3=await qReq('password-reset/request',{body:{email:'anna-queue@dance.de',lang:'ru'}});
+   assert.equal(r3.status,200,'3rd user queued cleanly without 502 error');
+   assert.equal(r3.json.queued,true,'queued=true returned');
+   assert.equal(r3.json.queuePosition,1,'queuePosition=1');
+   assert.ok(r3.json.waitMinutes>=119&&r3.json.waitMinutes<=122,'waitMinutes ~120 returned to client');
+   assert.equal(qBrevoSent.length,2,'still 2 sent today');
+
+   const r3Dup=await qReq('password-reset/request',{body:{email:'anna-queue@dance.de',lang:'de'}});
+   assert.equal(r3Dup.json.alreadyQueued,true,'existing queue slot reused');
+   assert.equal(r3Dup.json.queuePosition,1,'queuePosition remains 1');
+
+   const rawEncQuota=qApp.db.prepare("SELECT value FROM platform_settings WHERE key='mail_daily_quota_state_enc'").get()?.value||'';
+   assert.ok(rawEncQuota.startsWith('stenc1:')&&!rawEncQuota.includes('anna-queue@dance.de'),'queue state encrypted with AES-256-GCM');
+   const owDash=await qReq('owner/dashboard',{method:'GET',cookie:ow.cookie});
+   assert.equal(owDash.json.mail.sentToday,2,'owner dashboard shows sentToday=2');
+   assert.equal(owDash.json.mail.queueLength,1,'owner dashboard shows queueLength=1');
+   assert.equal(owDash.json.mail.queuePreview[0].email,'anna-queue@dance.de','owner sees queued recipient & ETA');
+
+   fakeNow=Date.UTC(2026,11,21,0,2,0,0);
+   const sweepRes=await qApp.runMailQueueSweep();
+   assert.equal(sweepRes.processed,1,'queued email automatically sent after midnight reset');
+   assert.equal(sweepRes.remaining,0,'queue is now empty');
+   assert.equal(qBrevoSent.length,3,'Brevo received queued email on new day');
+   assert.equal(qBrevoSent[2].to[0].email,'anna-queue@dance.de','recipient is Anna');
+   assert.ok(qBrevoSent[2].subject.includes('Passwort zurücksetzen'),'updated German language honored');
+   const qLinkMatch=String(qBrevoSent[2].textContent||'').match(/\?reset=([A-Za-z0-9_-]+)/);
+   assert.ok(qLinkMatch,'fresh reset link generated at actual send time');
+
+   fakeNow=Date.UTC(2026,11,21,8,30,0,0);
+   const annaConfirm=await qReq('password-reset/confirm',{body:{token:qLinkMatch[1],password:'AnnaMorning99!'}});
+   assert.equal(annaConfirm.status,200,'24-hour queued reset token valid next morning');
+   assert.equal((await qReq('login',{body:{email:'anna-queue@dance.de',password:'AnnaMorning99!'}})).status,200,'Anna signed in with new password');
+  }finally{
+   await qApp.close();
+   await new Promise(r=>qMockBrevo.close(r));
+  }
  }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);

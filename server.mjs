@@ -11,7 +11,7 @@ import {initPush,createPushService,pushText} from './web-push.mjs';
 import {initTranslationCache,normalizeAppLang,CHAT_TRANSLATION_ENABLED,translateText,translateBatch,buildStateTranslationsMap,localizeStateDataForLang} from './translate.mjs';
 import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
-import {buildPasswordResetEmail,getCloudMailConfig,sendBrevoOrConfiguredMail,sendConfiguredMail} from './registration-mail.mjs';
+import {BREVO_DAILY_LIMIT,RESET_COOLDOWN_MS,buildPasswordResetEmail,computeActiveQueueEta,getCloudMailConfig,isBrevoQuotaError,nextUtcMidnightMs,readMailQuotaState,sendBrevoOrConfiguredMail,sendConfiguredMail,utcDayKey,writeMailQuotaState} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
 import {adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,initCloudSchema,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeIban,processIncomingBankTransactions,recordDownload,sanitizeStoreHttpsUrl} from './supabase-sync.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
@@ -157,7 +157,7 @@ export function readApkVersionMeta(apkPath){
  apkMetaCache.set(cacheKey,out);
  return out;
 }
-export function createHomeServer({directory=path.join(base,'data'),port=8790,host='127.0.0.1',downloadAPK,mailSender,brevoApiUrl,pushSender,ownerSecret=process.env.OWNER_SECRET||'',supabaseUrl=process.env.SUPABASE_URL||'',supabaseKey=process.env.SUPABASE_SERVICE_KEY||''}={}){
+export function createHomeServer({directory=path.join(base,'data'),port=8790,host='127.0.0.1',downloadAPK,mailSender,brevoApiUrl,mailDailyLimit=BREVO_DAILY_LIMIT,mailCooldownMs=RESET_COOLDOWN_MS,mailClock=()=>Date.now(),pushSender,ownerSecret=process.env.OWNER_SECRET||'',supabaseUrl=process.env.SUPABASE_URL||'',supabaseKey=process.env.SUPABASE_SERVICE_KEY||''}={}){
  let publicOrigin='';
  ensureAssetsUnpacked();
  mkdirSync(directory,{recursive:true});
@@ -486,6 +486,81 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  }
  const pollRemindTimer=setInterval(()=>void runPollReminderSweep().catch(()=>{}),60000);
  if(typeof pollRemindTimer.unref==='function')pollRemindTimer.unref();
+ const safeMailDailyLimit=Math.max(1,Number(mailDailyLimit)||BREVO_DAILY_LIMIT);
+ const safeMailCooldownMs=Math.max(0,Number(mailCooldownMs??RESET_COOLDOWN_MS));
+ const getMailDeliver=()=>mailSender||(payload=>sendBrevoOrConfiguredMail({db,decryptText:raw=>decryptStoredText(db,raw),directory,brevoApiUrl,...payload}));
+ const isMailSystemConfigured=()=>{
+  if(mailSender)return true;
+  const cloudCfg=getCloudMailConfig(db,{decryptText:raw=>decryptStoredText(db,raw)});
+  if(cloudCfg.configured)return true;
+  return Boolean(statSync(path.join(directory,'registration-mail.local.json'),{throwIfNoEntry:false})?.isFile());
+ };
+ let mailQueueBusy=false;
+ async function runMailQueueSweep(){
+  if(mailQueueBusy)return{processed:0,remaining:0};
+  mailQueueBusy=true;
+  try{
+   if(!isMailSystemConfigured())return{processed:0,remaining:0};
+   const nowMs=mailClock();
+   const today=utcDayKey(nowMs);
+   const qState=readMailQuotaState(db,{decryptText:raw=>decryptStoredText(db,raw),nowMs});
+   if(!qState.queue.length||qState.quotaHitDay===today||qState.sentToday>=safeMailDailyLimit){
+    return{processed:0,remaining:qState.queue.length};
+   }
+   const deliver=getMailDeliver();
+   let processed=0,changed=false;
+   const maxBatch=Math.min(10,safeMailDailyLimit-qState.sentToday);
+   for(let step=0;step<maxBatch&&qState.queue.length>0;step++){
+    if(qState.sentToday>=safeMailDailyLimit||qState.quotaHitDay===today)break;
+    const item=qState.queue[0];
+    const u=get('SELECT id,email,name FROM users WHERE id=?',item.userId);
+    if(!u||String(u.email||'').toLowerCase().endsWith('@invite.local')){
+     qState.queue.shift();
+     changed=true;
+     continue;
+    }
+    const rawToken=token();
+    const tokenHash=digest(rawToken);
+    const sendNowMs=mailClock();
+    run('DELETE FROM password_resets WHERE user_id=? OR expires<?',u.id,sendNowMs);
+    run('INSERT INTO password_resets(hash,user_id,expires,used) VALUES(?,?,?,0)',tokenHash,u.id,sendNowMs+86400000);
+    const addr=server.address();
+    const fallbackOrigin=`http://${host==='0.0.0.0'?'127.0.0.1':host}:${(addr&&typeof addr==='object'?addr.port:port)||8790}`;
+    const baseOrig=publicOrigin||item.baseOrigin||fallbackOrigin;
+    const resetUrl=baseOrig.replace(/\/+$/,'')+'/?reset='+rawToken;
+    const reqLang=normalizeAppLang(item.lang,'')||getUserAppLang(u.id)||'ru';
+    const mailCopy=buildPasswordResetEmail({lang:reqLang,name:u.name,resetUrl});
+    try{
+     const delivery=await deliver({to:u.email,toName:u.name,subject:mailCopy.subject,text:mailCopy.text,html:mailCopy.html});
+     if(delivery&&delivery.configured===false){
+      run('DELETE FROM password_resets WHERE hash=?',tokenHash);
+      break;
+     }
+     qState.queue.shift();
+     qState.sentToday+=1;
+     qState.recentByUser[u.id]=sendNowMs;
+     processed+=1;
+     changed=true;
+    }catch(err){
+     run('DELETE FROM password_resets WHERE hash=?',tokenHash);
+     if(isBrevoQuotaError(err)){
+      qState.quotaHitDay=today;
+      changed=true;
+     }
+     break;
+    }
+   }
+   if(changed){
+    writeMailQuotaState(db,qState,{encryptText:raw=>encryptStoredText(db,raw)});
+    await cloudSync.flush();
+   }
+   return{processed,remaining:qState.queue.length};
+  }finally{
+   mailQueueBusy=false;
+  }
+ }
+ const mailQueueTimer=setInterval(()=>void runMailQueueSweep().catch(()=>{}),15000);
+ if(typeof mailQueueTimer.unref==='function')mailQueueTimer.unref();
  const extKeepAliveUrl=String(process.env.RENDER_EXTERNAL_URL||'').trim().replace(/\/+$/,'');
  if(extKeepAliveUrl.startsWith('https://')){
   const kaTimer=setInterval(()=>{fetch(extKeepAliveUrl+'/api/health',{signal:AbortSignal.timeout(8000)}).catch(()=>{})},9*60*1000);
@@ -736,7 +811,26 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     if(!verifyOwnerCookie(req))fail(401,'owner_sign_in');
     const getOwnerMailSummary=()=>{
      const cfg=getCloudMailConfig(db,{decryptText:raw=>decryptStoredText(db,raw)});
-     return{configured:cfg.configured,senderEmail:cfg.senderEmail||'',maskedKey:cfg.maskedKey||''};
+     const nowMs=mailClock(),today=utcDayKey(nowMs);
+     const qState=readMailQuotaState(db,{decryptText:raw=>decryptStoredText(db,raw),nowMs});
+     const quotaReached=qState.quotaHitDay===today||qState.sentToday>=safeMailDailyLimit;
+     const nextResetAt=nextUtcMidnightMs(nowMs);
+     return{
+      configured:cfg.configured,
+      senderEmail:cfg.senderEmail||'',
+      maskedKey:cfg.maskedKey||'',
+      dailyLimit:safeMailDailyLimit,
+      sentToday:qState.sentToday,
+      remainingToday:quotaReached?0:Math.max(0,safeMailDailyLimit-qState.sentToday),
+      quotaReached,
+      queueLength:qState.queue.length,
+      nextResetAt,
+      resetInMinutes:Math.max(1,Math.ceil((nextResetAt-nowMs)/60000)),
+      queuePreview:qState.queue.slice(0,20).map((it,idx)=>{
+       const eta=computeActiveQueueEta(idx,qState,nowMs,safeMailDailyLimit);
+       return{position:eta.queuePosition,email:it.email,name:it.name||'',lang:it.lang||'ru',queuedAt:it.queuedAt||nowMs,waitMinutes:eta.waitMinutes,waitSeconds:eta.waitSeconds,estimatedAt:eta.estimatedAt};
+      })
+     };
     };
     const describeUserRole=(uRow)=>{
      if(uRow.base_role==='coach')return 'Администратор';
@@ -776,13 +870,25 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const sampleUrl=(publicOrigin||origin)+'/';
      const subject='StepTogether — Проверка автоматической почты ✓';
      const text=`Поздравляем! Автоматическая отправка писем StepTogether успешно настроена и работает.\n\nАдрес приложения: ${sampleUrl}\nОтправитель: StepTogether <${cfg.senderEmail||toEmail}>\n\nТеперь все пользователи могут самостоятельно восстанавливать забытый пароль по кнопке «Забыли пароль?» на экране входа.`;
-     const deliver=mailSender||(payload=>sendBrevoOrConfiguredMail({db,decryptText:raw=>decryptStoredText(db,raw),directory,brevoApiUrl,...payload}));
+     const deliver=getMailDeliver();
      try{
       await deliver({to:toEmail,subject,text});
      }catch(err){
+      if(isBrevoQuotaError(err)){
+       const nowMs=mailClock();
+       const qState=readMailQuotaState(db,{decryptText:raw=>decryptStoredText(db,raw),nowMs});
+       qState.quotaHitDay=utcDayKey(nowMs);
+       writeMailQuotaState(db,qState,{encryptText:raw=>encryptStoredText(db,raw)});
+       await cloudSync.flush();
+      }
       fail(502,'mail_delivery_failed',{detail:String(err?.brevoDetail||err?.message||'').slice(0,240)});
      }
-     return response(res,200,{ok:true,sentTo:toEmail});
+     const nowMs=mailClock();
+     const qState=readMailQuotaState(db,{decryptText:raw=>decryptStoredText(db,raw),nowMs});
+     qState.sentToday+=1;
+     writeMailQuotaState(db,qState,{encryptText:raw=>encryptStoredText(db,raw)});
+     await cloudSync.flush();
+     return response(res,200,{ok:true,sentTo:toEmail,mail:getOwnerMailSummary()});
     }
     if(route==='/api/owner/users'&&req.method==='GET'){
      const q=str(url.searchParams.get('q'),120).toLowerCase();
@@ -997,23 +1103,82 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     if(!u)fail(401,'biometrics_not_enrolled');
     return session(req,res,{id:u.id,email:u.email,name:u.name},30);
    }
+   if(route==='/api/password-reset/status'&&req.method==='GET'){
+    limited(req,'auth_status',40);
+    const configured=isMailSystemConfigured();
+    const nowMs=mailClock(),today=utcDayKey(nowMs);
+    let qState=readMailQuotaState(db,{decryptText:raw=>decryptStoredText(db,raw),nowMs});
+    if(configured&&qState.queue.length>0&&qState.sentToday<safeMailDailyLimit&&qState.quotaHitDay!==today){
+     await runMailQueueSweep();
+     qState=readMailQuotaState(db,{decryptText:raw=>decryptStoredText(db,raw),nowMs});
+    }
+    const quotaReached=qState.quotaHitDay===today||(qState.sentToday+qState.queue.length)>=safeMailDailyLimit;
+    const nextResetAt=nextUtcMidnightMs(nowMs);
+    const nextEta=quotaReached?computeActiveQueueEta(qState.queue.length,qState,nowMs,safeMailDailyLimit):null;
+    return response(res,200,{
+     configured,
+     dailyLimit:safeMailDailyLimit,
+     sentToday:qState.sentToday,
+     remainingToday:quotaReached?0:Math.max(0,safeMailDailyLimit-qState.sentToday-qState.queue.length),
+     queueLength:qState.queue.length,
+     quotaReached,
+     nextResetAt,
+     nextSlotWaitSeconds:nextEta?nextEta.waitSeconds:0,
+     nextSlotWaitMinutes:nextEta?nextEta.waitMinutes:0,
+     nextSlotEstimatedAt:nextEta?nextEta.estimatedAt:0
+    });
+   }
    if(route==='/api/password-reset/request'&&req.method==='POST'){
     limited(req,'auth',10);const b=await body(req),email=str(b.email,254).toLowerCase();
     if(!/^\S+@\S+\.\S+$/.test(email))fail(400,'invalid_email');
+    if(!isMailSystemConfigured())fail(503,'mail_not_configured');
     const u=get('SELECT id,email,name FROM users WHERE email=?',email);
-    const cloudMail=getCloudMailConfig(db,{decryptText:raw=>decryptStoredText(db,raw)});
-    const hasLocalMailFile=Boolean(statSync(path.join(directory,'registration-mail.local.json'),{throwIfNoEntry:false})?.isFile());
-    const deliver=mailSender||(payload=>sendBrevoOrConfiguredMail({db,decryptText:raw=>decryptStoredText(db,raw),directory,brevoApiUrl,...payload}));
+    let nowMs=mailClock(),today=utcDayKey(nowMs);
+    let qState=readMailQuotaState(db,{decryptText:raw=>decryptStoredText(db,raw),nowMs});
+    if(qState.queue.length>0&&qState.sentToday<safeMailDailyLimit&&qState.quotaHitDay!==today){
+     await runMailQueueSweep();
+     nowMs=mailClock();today=utcDayKey(nowMs);
+     qState=readMailQuotaState(db,{decryptText:raw=>decryptStoredText(db,raw),nowMs});
+    }
+    const quotaReachedNow=qState.quotaHitDay===today||(qState.sentToday+qState.queue.length)>=safeMailDailyLimit;
     if(!u||u.email.endsWith('@invite.local')){
-     if(!mailSender&&!cloudMail.configured&&!hasLocalMailFile)fail(503,'mail_not_configured');
-     return response(res,200,{ok:true});
+     if(quotaReachedNow){
+      const anonEta=computeActiveQueueEta(qState.queue.length,qState,nowMs,safeMailDailyLimit);
+      return response(res,200,{ok:true,queued:true,queuePosition:anonEta.queuePosition,waitSeconds:anonEta.waitSeconds,waitMinutes:anonEta.waitMinutes,estimatedAt:anonEta.estimatedAt,dailyLimit:safeMailDailyLimit});
+     }
+     return response(res,200,{ok:true,queued:false});
+    }
+    const reqLang=normalizeAppLang(b?.lang||req.headers['x-app-lang'],'')||getUserAppLang(u.id)||'ru';
+    const existingIdx=qState.queue.findIndex(it=>it.userId===u.id);
+    if(existingIdx>=0){
+     qState.queue[existingIdx].lang=reqLang;
+     qState.queue[existingIdx].baseOrigin=publicOrigin||origin;
+     writeMailQuotaState(db,qState,{encryptText:raw=>encryptStoredText(db,raw)});
+     void cloudSync.flush();
+     const eta=computeActiveQueueEta(existingIdx,qState,nowMs,safeMailDailyLimit);
+     return response(res,200,{ok:true,queued:true,alreadyQueued:true,queuePosition:eta.queuePosition,waitSeconds:eta.waitSeconds,waitMinutes:eta.waitMinutes,estimatedAt:eta.estimatedAt,dailyLimit:safeMailDailyLimit});
+    }
+    const lastSentMs=Number(qState.recentByUser[u.id]||0);
+    if(safeMailCooldownMs>0&&lastSentMs>0&&(nowMs-lastSentMs)<safeMailCooldownMs){
+     const activeTok=get('SELECT 1 FROM password_resets WHERE user_id=? AND used=0 AND expires>?',u.id,nowMs);
+     if(activeTok){
+      return response(res,200,{ok:true,queued:false,recentlySent:true,cooldownRemainingSeconds:Math.max(1,Math.ceil((safeMailCooldownMs-(nowMs-lastSentMs))/1000))});
+     }
+    }
+    if(quotaReachedNow){
+     qState.queue.push({userId:u.id,email:u.email,name:u.name,lang:reqLang,queuedAt:nowMs,baseOrigin:publicOrigin||origin});
+     writeMailQuotaState(db,qState,{encryptText:raw=>encryptStoredText(db,raw)});
+     await cloudSync.flush();
+     const eta=computeActiveQueueEta(qState.queue.length-1,qState,nowMs,safeMailDailyLimit);
+     return response(res,200,{ok:true,queued:true,queuePosition:eta.queuePosition,waitSeconds:eta.waitSeconds,waitMinutes:eta.waitMinutes,estimatedAt:eta.estimatedAt,dailyLimit:safeMailDailyLimit});
     }
     const rawToken=token();
-    run('DELETE FROM password_resets WHERE user_id=? OR expires<?',u.id,Date.now());
-    run('INSERT INTO password_resets(hash,user_id,expires,used) VALUES(?,?,?,0)',digest(rawToken),u.id,Date.now()+1800000);
+    const tokenHash=digest(rawToken);
+    run('DELETE FROM password_resets WHERE user_id=? OR expires<?',u.id,nowMs);
+    run('INSERT INTO password_resets(hash,user_id,expires,used) VALUES(?,?,?,0)',tokenHash,u.id,nowMs+1800000);
     const resetUrl=(publicOrigin||origin)+'/?reset='+rawToken;
-    const reqLang=normalizeAppLang(b?.lang||req.headers['x-app-lang'],'')||getUserAppLang(u.id)||'ru';
     const mailCopy=buildPasswordResetEmail({lang:reqLang,name:u.name,resetUrl});
+    const deliver=getMailDeliver();
     let delivery;
     try{
      delivery=await deliver({
@@ -1023,14 +1188,32 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       text:mailCopy.text,
       html:mailCopy.html
      });
-    }catch{fail(502,'mail_delivery_failed')}
-    if(delivery&&delivery.configured===false)fail(503,'mail_not_configured');
-    return response(res,200,{ok:true});
+    }catch(err){
+     run('DELETE FROM password_resets WHERE hash=?',tokenHash);
+     if(isBrevoQuotaError(err)){
+      qState.quotaHitDay=today;
+      qState.queue.push({userId:u.id,email:u.email,name:u.name,lang:reqLang,queuedAt:nowMs,baseOrigin:publicOrigin||origin});
+      writeMailQuotaState(db,qState,{encryptText:raw=>encryptStoredText(db,raw)});
+      await cloudSync.flush();
+      const eta=computeActiveQueueEta(qState.queue.length-1,qState,nowMs,safeMailDailyLimit);
+      return response(res,200,{ok:true,queued:true,queuePosition:eta.queuePosition,waitSeconds:eta.waitSeconds,waitMinutes:eta.waitMinutes,estimatedAt:eta.estimatedAt,dailyLimit:safeMailDailyLimit});
+     }
+     fail(502,'mail_delivery_failed');
+    }
+    if(delivery&&delivery.configured===false){
+     run('DELETE FROM password_resets WHERE hash=?',tokenHash);
+     fail(503,'mail_not_configured');
+    }
+    qState.sentToday+=1;
+    qState.recentByUser[u.id]=nowMs;
+    writeMailQuotaState(db,qState,{encryptText:raw=>encryptStoredText(db,raw)});
+    void cloudSync.flush();
+    return response(res,200,{ok:true,queued:false});
    }
    if(route==='/api/password-reset/confirm'&&req.method==='POST'){
     limited(req,'auth',20);const b=await body(req),rawToken=str(b.token,200),password=b.password;
     if(!rawToken||typeof password!=='string'||password.length<4||password.length>128)fail(400,'invalid_registration');
-    const row=get('SELECT pr.hash,u.id,u.email,u.name FROM password_resets pr JOIN users u ON u.id=pr.user_id WHERE pr.hash=? AND pr.used=0 AND pr.expires>?',digest(rawToken),Date.now());
+    const row=get('SELECT pr.hash,u.id,u.email,u.name FROM password_resets pr JOIN users u ON u.id=pr.user_id WHERE pr.hash=? AND pr.used=0 AND pr.expires>?',digest(rawToken),mailClock());
     if(!row)fail(400,'reset_invalid');
     const salt=randomBytes(16).toString('hex'),hash=await hashPassword(password,salt);
     run('UPDATE users SET salt=?,password_hash=? WHERE id=?',salt,hash,row.id);
@@ -2930,7 +3113,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
   }catch(error){if(!res.headersSent)response(res,error.status||500,{error:error.status?error.message:'server_error',...(error.extra||{})});else res.end()}
  });
  server.requestTimeout=120000;server.headersTimeout=15000;
- return{db,server,push,cloudSync,runPollReminderSweep,setPublicOrigin(value){const u=new URL(value);if(u.protocol!=='https:'||u.pathname!=='/'||u.username||u.password||u.search||u.hash)throw Error('Invalid public origin');publicOrigin=u.origin},start:async()=>{await cloudSync.bootstrap();return new Promise(resolve=>server.listen(port,host,()=>{push.startScheduler();resolve(server.address())}))},close:async()=>{clearInterval(syncTimer);clearInterval(ssePingTimer);clearInterval(pollRemindTimer);for(const c of sseClients){try{c.res.end()}catch{}}sseClients.clear();push.stopScheduler();await cloudSync.flush();return new Promise(resolve=>server.close(()=>{db.close();resolve()}))}};
+ return{db,server,push,cloudSync,runPollReminderSweep,runMailQueueSweep,setPublicOrigin(value){const u=new URL(value);if(u.protocol!=='https:'||u.pathname!=='/'||u.username||u.password||u.search||u.hash)throw Error('Invalid public origin');publicOrigin=u.origin},start:async()=>{await cloudSync.bootstrap();void runMailQueueSweep().catch(()=>{});return new Promise(resolve=>server.listen(port,host,()=>{push.startScheduler();resolve(server.address())}))},close:async()=>{clearInterval(syncTimer);clearInterval(ssePingTimer);clearInterval(pollRemindTimer);clearInterval(mailQueueTimer);for(const c of sseClients){try{c.res.end()}catch{}}sseClients.clear();push.stopScheduler();await cloudSync.flush();return new Promise(resolve=>server.close(()=>{db.close();resolve()}))}};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
  ensureAssetsUnpacked();
