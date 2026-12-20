@@ -561,6 +561,42 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  }
  const mailQueueTimer=setInterval(()=>void runMailQueueSweep().catch(()=>{}),15000);
  if(typeof mailQueueTimer.unref==='function')mailQueueTimer.unref();
+ let mediaSweepBusy=false;
+ async function runMediaRetentionSweep(nowOverride){
+  if(mediaSweepBusy)return{deletedCount:0,retentionDays:30};
+  mediaSweepBusy=true;
+  try{
+   const rawDays=Number(get("SELECT value FROM platform_settings WHERE key='media_retention_days'")?.value??'30');
+   const retentionDays=Number.isFinite(rawDays)&&rawDays>=0?Math.min(3650,Math.trunc(rawDays)):30;
+   if(retentionDays<=0)return{deletedCount:0,retentionDays:0};
+   const nowMs=Number(nowOverride)>0?Number(nowOverride):Date.now();
+   const cutoffMs=nowMs-retentionDays*86400*1000;
+   const expiredRows=all('SELECT id,group_id,storage_name,created_at FROM group_media WHERE created_at>0 AND (CASE WHEN created_at<100000000000 THEN created_at*1000 ELSE created_at END)<=?',cutoffMs);
+   if(!expiredRows.length)return{deletedCount:0,retentionDays};
+   const touchedGroups=new Set();
+   for(const row of expiredRows){
+    run('DELETE FROM group_media WHERE id=?',row.id);
+    for(const mRow of all("SELECT id,value FROM annotations WHERE group_id=? AND kind='message'",row.group_id)){
+     let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{}
+     if(mv.mediaId===row.id)run("DELETE FROM annotations WHERE id=? AND group_id=? AND kind='message'",mRow.id,row.group_id);
+    }
+    if(row.storage_name){
+     try{unlinkSync(path.join(mediaDir,path.basename(row.storage_name)))}catch{}
+     await cloudSync.deleteMedia(row.storage_name).catch(()=>{});
+    }
+    if(row.group_id)touchedGroups.add(row.group_id);
+   }
+   await cloudSync.flush();
+   for(const gid of touchedGroups){
+    broadcastToGroup(gid,{kind:'media-retention',groupId:gid,ts:nowMs});
+   }
+   return{deletedCount:expiredRows.length,retentionDays};
+  }finally{
+   mediaSweepBusy=false;
+  }
+ }
+ const mediaRetentionTimer=setInterval(()=>void runMediaRetentionSweep().catch(()=>{}),30*60*1000);
+ if(typeof mediaRetentionTimer.unref==='function')mediaRetentionTimer.unref();
  const extKeepAliveUrl=String(process.env.RENDER_EXTERNAL_URL||'').trim().replace(/\/+$/,'');
  if(extKeepAliveUrl.startsWith('https://')){
   const kaTimer=setInterval(()=>{fetch(extKeepAliveUrl+'/api/health',{signal:AbortSignal.timeout(8000)}).catch(()=>{})},9*60*1000);
@@ -939,7 +975,12 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(b.macStoreUrl!==undefined)run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','mac_store_url',sanitizeStoreHttpsUrl(b.macStoreUrl));
      if(b.appleAppId!==undefined)run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','apple_app_id',str(b.appleAppId,120));
      if(b.androidSha256Fingerprints!==undefined)run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','android_sha256_fingerprints',str(b.androidSha256Fingerprints,600));
+     if(b.mediaRetentionDays!==undefined){
+      const mDays=Math.max(0,Math.min(3650,Math.floor(Number(b.mediaRetentionDays??30))));
+      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','media_retention_days',String(mDays));
+     }
      if(b.rotateWebhookSecret===true)run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','iban_webhook_secret',randomBytes(20).toString('base64url'));
+     await runMediaRetentionSweep().catch(()=>{});
      await cloudSync.flush();return response(res,200,{ok:true});
     }
     if(route==='/api/owner/quota'&&req.method==='POST'){
@@ -3113,7 +3154,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
   }catch(error){if(!res.headersSent)response(res,error.status||500,{error:error.status?error.message:'server_error',...(error.extra||{})});else res.end()}
  });
  server.requestTimeout=120000;server.headersTimeout=15000;
- return{db,server,push,cloudSync,runPollReminderSweep,runMailQueueSweep,setPublicOrigin(value){const u=new URL(value);if(u.protocol!=='https:'||u.pathname!=='/'||u.username||u.password||u.search||u.hash)throw Error('Invalid public origin');publicOrigin=u.origin},start:async()=>{await cloudSync.bootstrap();void runMailQueueSweep().catch(()=>{});return new Promise(resolve=>server.listen(port,host,()=>{push.startScheduler();resolve(server.address())}))},close:async()=>{clearInterval(syncTimer);clearInterval(ssePingTimer);clearInterval(pollRemindTimer);clearInterval(mailQueueTimer);for(const c of sseClients){try{c.res.end()}catch{}}sseClients.clear();push.stopScheduler();await cloudSync.flush();return new Promise(resolve=>server.close(()=>{db.close();resolve()}))}};
+ return{db,server,push,cloudSync,runPollReminderSweep,runMailQueueSweep,runMediaRetentionSweep,setPublicOrigin(value){const u=new URL(value);if(u.protocol!=='https:'||u.pathname!=='/'||u.username||u.password||u.search||u.hash)throw Error('Invalid public origin');publicOrigin=u.origin},start:async()=>{await cloudSync.bootstrap();void runMailQueueSweep().catch(()=>{});void runMediaRetentionSweep().catch(()=>{});return new Promise(resolve=>server.listen(port,host,()=>{push.startScheduler();resolve(server.address())}))},close:async()=>{clearInterval(syncTimer);clearInterval(ssePingTimer);clearInterval(pollRemindTimer);clearInterval(mailQueueTimer);clearInterval(mediaRetentionTimer);for(const c of sseClients){try{c.res.end()}catch{}}sseClients.clear();push.stopScheduler();await cloudSync.flush();return new Promise(resolve=>server.close(()=>{db.close();resolve()}))}};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
  ensureAssetsUnpacked();

@@ -868,11 +868,11 @@ export function getWorkspaceState(db,user){
  const state={role,data,user:{id:user.id,name:user.name,email:user.email},needsInvitation:user.base_role==='member'&&!groups.length};
  const version=createHash('sha256').update(JSON.stringify(state)).digest('hex');return{...state,version};
 }
-export function saveWorkspaceState(db,user,{version,ops},groupAccess){
+export function saveWorkspaceState(db,user,{version,ops,offlineReplay},groupAccess){
  if(!Array.isArray(ops)||ops.length>120)deny('invalid',400);
  db.exec('BEGIN IMMEDIATE');
  try{
-  if(getWorkspaceState(db,user).version!==version)deny('state_changed',409);
+  if(!offlineReplay&&getWorkspaceState(db,user).version!==version)deny('state_changed',409);
   const run=(sql,...args)=>db.prepare(sql).run(...args),get=(sql,...args)=>db.prepare(sql).get(...args);
   for(const op of ops){
    const v=op.value||{},entity=op.entity,id=text(v.id,150);if(!/^[a-zA-Z0-9_-]{1,150}$/.test(id)&&!['profile','colors','selection'].includes(entity))deny('invalid',400);

@@ -113,6 +113,7 @@ export function ensureDefaultSettings(db) {
     ['payment_contact', 'Для активации или продления подписки администратора свяжитесь с владельцем платформы StepTogether.'],
     ['default_max_groups', '10'],
     ['default_max_coaches', '3'],
+    ['media_retention_days', '30'],
     ['extra_group_price', ''],
     ['extra_coach_price', ''],
     ['iban_holder', ''],
@@ -1215,6 +1216,7 @@ export function getOwnerDashboardData(db) {
   const totalMemberships = db.prepare('SELECT count(*) AS n FROM memberships').get().n;
   const totalEvents = db.prepare('SELECT count(*) AS n FROM events').get().n;
   const totalAnnotations = db.prepare('SELECT count(*) AS n FROM annotations').get().n;
+  const mediaAgg = db.prepare('SELECT count(*) AS n, COALESCE(sum(size), 0) AS bytes FROM group_media').get();
 
   const distCfg = getAppDistributionConfig(db);
   return {
@@ -1229,7 +1231,9 @@ export function getOwnerDashboardData(db) {
       totalGroups,
       totalMemberships,
       totalEvents,
-      totalAnnotations
+      totalAnnotations,
+      totalMediaFiles: Number(mediaAgg?.n || 0),
+      totalMediaBytes: Number(mediaAgg?.bytes || 0)
     },
     settings: {
       defaultTrialDays: getSetting(db, 'default_trial_days', '14'),
@@ -1237,6 +1241,7 @@ export function getOwnerDashboardData(db) {
       paymentContact: getSetting(db, 'payment_contact', ''),
       defaultMaxGroups: String(qCfg.baseMaxGroups),
       defaultMaxCoaches: String(qCfg.baseMaxCoaches),
+      mediaRetentionDays: getSetting(db, 'media_retention_days', '30'),
       extraGroupPrice: qCfg.extraGroupPriceRaw,
       extraCoachPrice: qCfg.extraCoachPriceRaw,
       ibanHolder: qCfg.ibanHolder,

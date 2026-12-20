@@ -86,7 +86,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261220a'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261220b'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -632,8 +632,8 @@ try{
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,37,'real StepTogether.apk is versionCode 37');
- assert.equal(realApkMeta.versionName,'1.1.6','real StepTogether.apk is versionName 1.1.6');
+ assert.equal(realApkMeta.versionCode,38,'real StepTogether.apk is versionCode 38');
+ assert.equal(realApkMeta.versionName,'1.1.7','real StepTogether.apk is versionName 1.1.7');
  assert.equal(realApkMeta.packageName,'app.nashascena.demo');
 
  const authSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','auth.js'),'utf8');
@@ -1555,6 +1555,89 @@ try{
    await qApp.close();
    await new Promise(r=>qMockBrevo.close(r));
   }
+ }
+
+ // 15. Офлайн-режим, зелёная/красная точка в шапке с окном посередине, 30-дневная автоочистка каждого медиафайла отдельно, резервная копия и APK v38 (1.1.7)
+ {
+  const apkMetaV38=readApkVersionMeta(path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk'));
+  assert.equal(apkMetaV38.available,true,'embedded StepTogether.apk present');
+  assert.equal(apkMetaV38.versionCode,38,'APK versionCode bumped to 38');
+  assert.equal(apkMetaV38.versionName,'1.1.7','APK versionName bumped to 1.1.7');
+
+  const locCtx15={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
+  locCtx15.globalThis=locCtx15;
+  vm.runInNewContext(readFileSync('public/app/i18n.js','utf8')+'\n'+readFileSync('public/auth-locales.js','utf8')+'\nwindow.__start=START_AUTH_COPY;',locCtx15);
+  const offlineKeys15=[
+   'netOnlineTitle','netOnlineDesc','netOfflineTitle','netOfflineDesc',
+   'netPendingCountFmt','netOkBtn','offlineSavedToast',
+   'backupCardTitle','backupCardDesc','backupSaveBtn','backupRestoreBtn','backupRestoredToast'
+  ];
+  const allLangCodes15=Object.keys(locCtx15.window.__start);
+  assert.equal(allLangCodes15.length,31,'31 languages loaded for offline & backup audit');
+  for(const lc of allLangCodes15){
+   for(const okKey of offlineKeys15){
+    const val=locCtx15.window.__start[lc]?.[okKey];
+    assert.ok(typeof val==='string'&&val.trim().length>0,`missing ${okKey} in ${lc}`);
+   }
+  }
+
+  const bootJs15=await (await fetch(base+'/app/boot.js')).text();
+  const swClient15=await (await fetch(base+'/client.js')).text();
+  assert.ok(bootJs15.includes('__stSaveOfflineSnapshot')&&bootJs15.includes('__stLoadOfflineSnapshot')&&bootJs15.includes('StepTogetherOffline'),'boot.js offline snapshot fallback present');
+  assert.ok(swClient15.includes('st-outbox-sync')&&swClient15.includes('/api/photo/'),'Service Worker caches photos & handles Background Sync outbox');
+  assert.ok(bridgeJs.includes('netStatusDotBtn')&&bridgeJs.includes('openNetStatusDialog')&&bridgeJs.includes('flushStOfflineOutbox')&&bridgeJs.includes('clearStOfflineVault')&&bridgeJs.includes('exportPersonalCloudBackup')&&bridgeJs.includes('drainFlushedIds'),'bridge.js mounts status dot, centered popup, offline outbox & cloud backup');
+  assert.ok(appCss.includes('#netStatusDotBtn')&&appCss.includes('order: 4')&&appCss.includes('dialog#netStatusDialog'),'CSS places green/red dot at order:4 and centers opaque modal');
+  assert.ok(appJs.includes('exportPersonalCloudBackup')&&appJs.includes('importPersonalCloudBackup'),'Settings -> Security includes Personal Cloud Backup row');
+
+  // Offline replay test: stale version fails normally (409), succeeds with offlineReplay:true without losing concurrent messages
+  const staleCoachVer=(await request('state',{cookie:login.cookie})).json.version;
+  const concMsg=await request('messages',{cookie:login.cookie,body:{groupId:group,text:'Сообщение пока тренер был в метро'}});
+  assert.equal(concMsg.status,201);
+  const offlineEvtItem={id:'ev-offline-metro-1',group,title:'Офлайн-тренировка из самолёта',type:'lesson',date:'2026-12-28',time:'16:00',endTime:'17:30'};
+  assert.equal((await request('state',{cookie:login.cookie,method:'PUT',body:{version:staleCoachVer,ops:[{entity:'event',value:offlineEvtItem}]}})).status,409,'normal PUT rejects stale version');
+  const replayRes=await request('state',{cookie:login.cookie,method:'PUT',body:{version:staleCoachVer,offlineReplay:true,ops:[{entity:'event',value:offlineEvtItem}]}});
+  assert.equal(replayRes.status,200,'offlineReplay:true merges offline schedule item cleanly');
+  assert.ok(replayRes.json.data.events.some(e=>e.id==='ev-offline-metro-1'),'offline-created event saved');
+  assert.ok(replayRes.json.data.messages.some(m=>m.text==='Сообщение пока тренер был в метро'),'concurrent chat message preserved');
+
+  // 30-day per-file rolling heavy chat media auto-cleanup test
+  const tinyPngDataUrl='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const coachPhotoKey15='coach-'+coach1Id;
+  assert.equal((await request('photo/'+coachPhotoKey15,{cookie:login.cookie,method:'PUT',body:{dataUrl:tinyPngDataUrl}})).status,200,'coach profile avatar saved');
+  assert.equal((await request('photo/grpphoto-'+group,{cookie:login.cookie,method:'PUT',body:{dataUrl:tinyPngDataUrl}})).status,200,'group avatar saved');
+  app.db.prepare('UPDATE user_photos SET updated_at=? WHERE photo_key IN (?,?)').run(Date.now()-95*86400*1000,coachPhotoKey15,'grpphoto-'+group);
+
+  const pdfBytes=Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n');
+  const upOld=await fetch(`${base}/api/groups/${group}/media`,{
+   method:'POST',
+   headers:{cookie:login.cookie,'X-Our-Stage':'1','Content-Type':'application/pdf','X-Media-Mime':'application/pdf','X-Media-Kind':'doc','X-Media-Filename':encodeURIComponent('old-31d.pdf')},
+   body:pdfBytes
+  });
+  assert.equal(upOld.status,201);
+  const oldMediaId=(await upOld.json()).mediaId;
+
+  const upFresh=await fetch(`${base}/api/groups/${group}/media`,{
+   method:'POST',
+   headers:{cookie:login.cookie,'X-Our-Stage':'1','Content-Type':'application/pdf','X-Media-Mime':'application/pdf','X-Media-Kind':'doc','X-Media-Filename':encodeURIComponent('fresh-28d.pdf')},
+   body:pdfBytes
+  });
+  assert.equal(upFresh.status,201);
+  const freshMediaId=(await upFresh.json()).mediaId;
+
+  const nowTestMs=Date.now();
+  app.db.prepare('UPDATE group_media SET created_at=? WHERE id=?').run(nowTestMs-31*86400*1000,oldMediaId);
+  app.db.prepare('UPDATE group_media SET created_at=? WHERE id=?').run(nowTestMs-28*86400*1000,freshMediaId);
+
+  const owDashBefore=(await request('owner/dashboard',{cookie:ownerLogin.cookie})).json;
+  assert.equal(Number(owDashBefore.settings.mediaRetentionDays),30,'default mediaRetentionDays is 30 (1 month)');
+  assert.ok(owDashBefore.stats.totalMediaFiles>=2,'owner dashboard reports totalMediaFiles');
+
+  const sweepOut=await app.runMediaRetentionSweep(nowTestMs);
+  assert.equal(sweepOut.deletedCount,1,'sweep deleted strictly the 1 file older than 30 days');
+  assert.equal((await fetch(`${base}/api/media/${oldMediaId}`,{headers:{cookie:login.cookie}})).status,404,'31-day-old chat attachment cleaned from server');
+  assert.equal((await fetch(`${base}/api/media/${freshMediaId}`,{headers:{cookie:login.cookie}})).status,200,'28-day-old chat attachment untouched until its own 30 days expire');
+  assert.equal((await fetch(`${base}/api/photo/${coachPhotoKey15}`,{headers:{cookie:login.cookie}})).status,200,'95-day-old coach profile photo never deleted by media sweep');
+  assert.equal((await fetch(`${base}/api/photo/grpphoto-${group}`,{headers:{cookie:login.cookie}})).status,200,'95-day-old group avatar never deleted by media sweep');
  }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
