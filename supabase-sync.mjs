@@ -111,8 +111,8 @@ export function ensureDefaultSettings(db) {
     ['default_trial_days', '14'],
     ['price_label', '9,99 € / месяц'],
     ['payment_contact', 'Для активации или продления подписки администратора свяжитесь с владельцем платформы StepTogether.'],
-    ['default_max_groups', '2'],
-    ['default_max_coaches', '2'],
+    ['default_max_groups', '4'],
+    ['default_max_coaches', '3'],
     ['media_retention_days', '30'],
     ['extra_group_price', ''],
     ['extra_coach_price', ''],
@@ -709,10 +709,10 @@ export function buildEpcGiroCodePayload({ bic = '', holder, iban, amountCents, r
 }
 
 export function getQuotaConfig(db) {
-  const rawMaxG = Number(getSetting(db, 'default_max_groups', '2'));
-  const baseMaxGroups = Number.isFinite(rawMaxG) && rawMaxG >= 1 ? Math.min(500, Math.trunc(rawMaxG)) : 2;
-  const rawMaxC = Number(getSetting(db, 'default_max_coaches', String(baseMaxGroups)));
-  const baseMaxCoaches = Number.isFinite(rawMaxC) && rawMaxC >= 0 ? Math.min(200, Math.trunc(rawMaxC)) : baseMaxGroups;
+  const rawMaxG = Number(getSetting(db, 'default_max_groups', '4'));
+  const baseMaxGroups = Number.isFinite(rawMaxG) && rawMaxG >= 1 ? Math.min(500, Math.trunc(rawMaxG)) : 4;
+  const rawMaxC = Number(getSetting(db, 'default_max_coaches', String(Math.max(0, baseMaxGroups - 1))));
+  const baseMaxCoaches = Number.isFinite(rawMaxC) && rawMaxC >= 0 ? Math.min(200, Math.trunc(rawMaxC)) : Math.max(0, baseMaxGroups - 1);
   const extraSlotPriceRaw = String(getSetting(db, 'extra_group_price', '') || getSetting(db, 'extra_coach_price', '') || '').trim();
   const extraSlotCents = parseEuroPriceCents(extraSlotPriceRaw);
   const extraGroupPriceRaw = extraSlotPriceRaw;
@@ -839,6 +839,7 @@ export function getAdminQuotaStatus(db, adminId) {
           code: o.code,
           kind: o.kind,
           qty: o.qty,
+          addedSlots: Number(o.addedSlots) > 0 ? Math.trunc(Number(o.addedSlots)) : (Math.max(1, Math.trunc(Number(o.qty || 1))) * QUOTA_EXPANSION_STEP),
           mode: o.mode,
           status: o.status,
           amountCents: o.amountCents,
@@ -913,9 +914,12 @@ export function decorateOrderWithQr(db, order) {
   return { ...order, reference: `${order.code} StepTogether` };
 }
 
+export const QUOTA_EXPANSION_STEP = 2;
+
 export function createOrReuseAddonOrder(db, user, { kind = 'slot', qty = 1 } = {}) {
   if (!user?.id || !['slot', 'group', 'coach'].includes(kind)) throw Object.assign(new Error('invalid'), { status: 400 });
   const cleanQty = Math.max(1, Math.min(20, Math.trunc(Number(qty || 1))));
+  const addedSlots = cleanQty * QUOTA_EXPANSION_STEP;
   const cfg = getQuotaConfig(db);
   const unitCents = cfg.extraSlotCents;
   const amountCents = unitCents * cleanQty;
@@ -925,6 +929,7 @@ export function createOrReuseAddonOrder(db, user, { kind = 'slot', qty = 1 } = {
     (o) =>
       o.userId === user.id &&
       o.qty === cleanQty &&
+      Number(o.addedSlots || o.qty * QUOTA_EXPANSION_STEP) === addedSlots &&
       o.mode === mode &&
       o.amountCents === amountCents &&
       (o.status === 'pending' || o.status === 'requested') &&
@@ -939,6 +944,7 @@ export function createOrReuseAddonOrder(db, user, { kind = 'slot', qty = 1 } = {
     userEmail: user.email || '',
     kind,
     qty: cleanQty,
+    addedSlots,
     unitCents,
     amountCents,
     amountFormatted: formatEuroCents(amountCents),
@@ -1005,7 +1011,8 @@ export function fulfillAddonOrder(db, code, source = 'webhook') {
   const rec = getAdminQuotaRecord(db, order.userId);
   const cfg = getQuotaConfig(db);
   const qty = Math.max(1, Math.trunc(Number(order.qty || 1)));
-  const nextExtra = Math.max(rec.extraGroups, rec.extraCoaches) + qty;
+  const addedSlots = Number(order.addedSlots) > 0 ? Math.trunc(Number(order.addedSlots)) : (qty * QUOTA_EXPANSION_STEP);
+  const nextExtra = Math.max(rec.extraGroups, rec.extraCoaches) + addedSlots;
   rec.extraGroups = nextExtra;
   rec.extraCoaches = nextExtra;
   rec.lastUnlockedMax = order.kind === 'coach'
@@ -1019,6 +1026,7 @@ export function fulfillAddonOrder(db, code, source = 'webhook') {
   order.status = 'paid';
   order.paidAt = now;
   order.paidSource = source;
+  order.addedSlots = addedSlots;
   setSetting(db, 'addon_order:' + cleanCode, JSON.stringify(order));
   return {
     ok: true,
@@ -1026,6 +1034,7 @@ export function fulfillAddonOrder(db, code, source = 'webhook') {
     userId: order.userId,
     kind: order.kind,
     qty,
+    addedSlots,
     newMax: rec.lastUnlockedMax,
     order,
     quota: getAdminQuotaStatus(db, order.userId)

@@ -673,9 +673,12 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  }
  function notifyQuotaUnlocked(info){
   if(!info?.userId||info.alreadyPaid||info.unlocked===false)return;
-  const isGroup=info.kind==='group';
+  const isGroup=info.kind!=='coach';
   const maxStr=String(info.newMax||'');
   broadcastToUsers([info.userId],{kind:'quota-unlocked',limitKind:info.kind,newMax:info.newMax,ts:Date.now()});
+  for(const g of all('SELECT id FROM groups WHERE owner_id=?',info.userId)){
+   broadcastToGroup(g.id,{kind:'state',groupId:g.id,ts:Date.now()},info.userId);
+  }
   push.sendToUsers([info.userId],lang=>({
    title:'✓ '+pushText(lang,isGroup?'quotaGroupUnlockedTitle':'quotaCoachUnlockedTitle'),
    body:pushText(lang,isGroup?'quotaGroupUnlockedBody':'quotaCoachUnlockedBody').replace('{0}',maxStr),
@@ -957,8 +960,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     if(route==='/api/owner/settings'&&req.method==='POST'){
      const b=await body(req),days=Math.max(0,Math.min(365,Math.floor(Number(b.defaultTrialDays??14)))),price=str(b.priceLabel,80)||'9,99 € / месяц',contact=str(b.paymentContact,600);
      const hasUnifiedSlots=b.defaultMaxSlots!==undefined;
-     const maxGroups=Math.max(1,Math.min(500,Math.floor(Number((hasUnifiedSlots?b.defaultMaxSlots:b.defaultMaxGroups)??2))));
-     const maxCoaches=hasUnifiedSlots?maxGroups:Math.max(0,Math.min(200,Math.floor(Number(b.defaultMaxCoaches??maxGroups))));
+     const maxGroups=Math.max(1,Math.min(500,Math.floor(Number((hasUnifiedSlots?b.defaultMaxSlots:b.defaultMaxGroups)??4))));
+     const maxCoaches=hasUnifiedSlots?Math.max(0,maxGroups-1):Math.max(0,Math.min(200,Math.floor(Number(b.defaultMaxCoaches??Math.max(0,maxGroups-1)))));
      const unifiedSlotPrice=b.extraSlotPrice!==undefined?str(b.extraSlotPrice,30):(str(b.extraGroupPrice,30)||str(b.extraCoachPrice,30));
      const extraGroupPrice=unifiedSlotPrice,extraCoachPrice=unifiedSlotPrice;
      const ibanHolder=str(b.ibanHolder,70),ibanNumber=normalizeIban(b.ibanNumber),ibanBic=str(b.ibanBic,11).replace(/\s+/g,'').toUpperCase();
@@ -984,7 +987,10 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      }
      if(b.rotateWebhookSecret===true)run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','iban_webhook_secret',randomBytes(20).toString('base64url'));
      await runMediaRetentionSweep().catch(()=>{});
-     await cloudSync.flush();return response(res,200,{ok:true});
+     await cloudSync.flush();
+     const connectedUids=[...new Set([...sseClients].map(c=>c.userId).filter(Boolean))];
+     if(connectedUids.length)broadcastToUsers(connectedUids,{kind:'state',ts:Date.now()});
+     return response(res,200,{ok:true});
     }
     if(route==='/api/owner/quota'&&req.method==='POST'){
      const b=await body(req),orderCode=str(b.orderCode,30),action=str(b.action,30);
