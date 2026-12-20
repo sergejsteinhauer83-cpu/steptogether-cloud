@@ -13,7 +13,7 @@ import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {BREVO_DAILY_LIMIT,RESET_COOLDOWN_MS,buildPasswordResetEmail,computeActiveQueueEta,getCloudMailConfig,isBrevoQuotaError,nextUtcMidnightMs,readMailQuotaState,sendBrevoOrConfiguredMail,sendConfiguredMail,utcDayKey,writeMailQuotaState} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
-import {adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,initCloudSchema,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeIban,processIncomingBankTransactions,recordDownload,sanitizeStoreHttpsUrl} from './supabase-sync.mjs';
+import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,initCloudSchema,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordDownload,sanitizeStoreHttpsUrl} from './supabase-sync.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
 const digest=v=>createHash('sha256').update(v).digest('hex'),id=()=>randomUUID(),token=()=>randomBytes(32).toString('base64url');
 const rights=['createEvents','editOwn','editAll','inviteParents','inviteStudents','managePayments','manageAttendance','viewParentPhones','deleteGroups'];
@@ -46,6 +46,7 @@ const assets={
  '/splash.css':'splash.css','/splash.js':'splash.js',
  '/auth.js':'auth.js','/auth-locales.js':'auth-locales.js',
  '/owner':'owner.html','/owner/':'owner.html','/owner.js':'owner.js','/owner-manifest.webmanifest':'owner-manifest.webmanifest',
+ '/owner-favicon.png':'owner-favicon.png','/owner-icon-192.png':'owner-icon-192.png','/owner-icon-512.png':'owner-icon-512.png',
  '/manifest.webmanifest':'manifest.webmanifest','/favicon.ico':'app/steptogether-favicon.png',
  '/app/':'app/index.html','/app/i18n.js':'app/i18n.js','/app/style.css':'app/style.css',
  '/app/app.js':'app/app.js','/app/bridge.js':'app/bridge.js','/app/boot.js':'app/boot.js',
@@ -157,7 +158,7 @@ export function readApkVersionMeta(apkPath){
  apkMetaCache.set(cacheKey,out);
  return out;
 }
-export function createHomeServer({directory=path.join(base,'data'),port=8790,host='127.0.0.1',downloadAPK,mailSender,brevoApiUrl,mailDailyLimit=BREVO_DAILY_LIMIT,mailCooldownMs=RESET_COOLDOWN_MS,mailClock=()=>Date.now(),pushSender,ownerSecret=process.env.OWNER_SECRET||'',supabaseUrl=process.env.SUPABASE_URL||'',supabaseKey=process.env.SUPABASE_SERVICE_KEY||''}={}){
+export function createHomeServer({directory=path.join(base,'data'),port=8790,host='127.0.0.1',downloadAPK,ownerDownloadAPK,ownerMacZip,mailSender,brevoApiUrl,mailDailyLimit=BREVO_DAILY_LIMIT,mailCooldownMs=RESET_COOLDOWN_MS,mailClock=()=>Date.now(),pushSender,ownerSecret=process.env.OWNER_SECRET||'',supabaseUrl=process.env.SUPABASE_URL||'',supabaseKey=process.env.SUPABASE_SERVICE_KEY||''}={}){
  let publicOrigin='';
  ensureAssetsUnpacked();
  mkdirSync(directory,{recursive:true});
@@ -306,8 +307,36 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  }
  const limits=new Map();
  function limited(req,key,max){const now=Date.now(),ip=(req.headers['x-forwarded-for']||'').split(',')[0].trim()||req.socket.remoteAddress||'',k=ip+':'+key;let b=limits.get(k);if(!b||b.until<now)b={until:now+600000,count:0};b.count++;limits.set(k,b);if(limits.size>10000)for(const [lk,v]of limits)if(v.until<now)limits.delete(lk);if(b.count>max)fail(429,'rate_limit')}
- function signOwnerToken(expMs){const payload=String(expMs),sig=createHmac('sha256',ownerSecret).update('owner:'+payload).digest('base64url');return`${payload}.${sig}`}
- function verifyOwnerCookie(req){if(!ownerSecret||ownerSecret.length<8)return false;const raw=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('st_owner='))?.slice(9);if(!raw||!raw.includes('.'))return false;const [expStr,sig]=raw.split('.',2),exp=Number(expStr);if(!Number.isFinite(exp)||exp<=Date.now())return false;const expected=createHmac('sha256',ownerSecret).update('owner:'+expStr).digest('base64url');if(sig.length!==expected.length)return false;return timingSafeEqual(Buffer.from(sig),Buffer.from(expected))}
+ function getOwnerPwVer(){return String(get("SELECT value FROM platform_settings WHERE key='owner_pw_ver'")?.value||'0')}
+ function signOwnerToken(expMs){const ver=getOwnerPwVer(),payload=`${ver}:${expMs}`,sig=createHmac('sha256',ownerSecret).update('owner:'+payload).digest('base64url');return`${payload}.${sig}`}
+ function verifyOwnerCookie(req){if(!ownerSecret||ownerSecret.length<8)return false;const raw=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('st_owner='))?.slice(9);if(!raw||!raw.includes('.'))return false;const [payload,sig]=raw.split('.',2);const curVer=getOwnerPwVer();let ver='0',expStr=payload;if(payload.includes(':'))[ver,expStr]=payload.split(':',2);if(ver!==curVer)return false;const exp=Number(expStr);if(!Number.isFinite(exp)||exp<=Date.now())return false;const expected=createHmac('sha256',ownerSecret).update('owner:'+payload).digest('base64url');if(sig.length!==expected.length)return false;return timingSafeEqual(Buffer.from(sig),Buffer.from(expected))}
+ function getOwnerRecoveryEmail(){const v=String(get("SELECT value FROM platform_settings WHERE key='owner_recovery_email'")?.value||DEFAULT_OWNER_EMAIL).trim().toLowerCase();return v||DEFAULT_OWNER_EMAIL}
+ function maskOwnerEmail(em){const s=String(em||'').trim();const at=s.indexOf('@');if(at<=0)return'';const loc=s.slice(0,at),dom=s.slice(at);if(loc.length<=3)return loc[0]+'***'+dom;return loc.slice(0,2)+'***'+loc.slice(-2)+dom}
+ async function verifyOwnerSecretCandidate(cand){
+  const pwHash=String(get("SELECT value FROM platform_settings WHERE key='owner_pw_hash'")?.value||'');
+  const pwSalt=String(get("SELECT value FROM platform_settings WHERE key='owner_pw_salt'")?.value||'');
+  if(pwHash&&pwSalt){
+   const derived=await hashPassword(String(cand||''),pwSalt);
+   if(derived.length!==pwHash.length)return false;
+   return timingSafeEqual(Buffer.from(derived,'hex'),Buffer.from(pwHash,'hex'));
+  }
+  return timingSafeEqual(createHash('sha256').update(String(cand||'')).digest(),createHash('sha256').update(ownerSecret).digest());
+ }
+ function readOwnerBioTokens(){
+  try{
+   const enc=get("SELECT value FROM platform_settings WHERE key='owner_bio_tokens_enc'")?.value||'';
+   if(!enc)return[];
+   const arr=JSON.parse(decryptStoredText(db,enc)||'[]');
+   return Array.isArray(arr)?arr.filter(x=>x&&typeof x.hash==='string'):[];
+  }catch{return[]}
+ }
+ function writeOwnerBioTokens(list){
+  run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_bio_tokens_enc',?)",list.length?encryptStoredText(db,JSON.stringify(list)):'');
+ }
+ function issueOwnerCookieHeader(req,seconds=86400*14){
+  const tok=signOwnerToken(Date.now()+seconds*1000),secure=isSecureReq(req);
+  return{'Set-Cookie':`st_owner=${tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure?'; Secure':''}`};
+ }
  function requireCoachPaid(user){const sub=evaluateCoachSubscription(db,user);if(!sub.allowed)fail(402,'subscription_required',{status:sub.status,priceLabel:sub.priceLabel,paymentContact:sub.paymentContact,email:user.email});return sub}
  function identity(req){const raw=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('ourstage='))?.slice(9);if(!raw)return null;const row=get('SELECT u.id,u.name,u.email,u.base_role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.hash=? AND s.expires>?',digest(raw),Date.now());return row||null}
  function groupAccess(user,group){const g=get('SELECT * FROM groups WHERE id=?',group);if(!g)fail(404,'not_found');if(g.owner_id===user.id)return{g,role:'coach',permissions:Object.fromEntries(rights.map(k=>[k,true]))};const members=all('SELECT * FROM memberships WHERE user_id=? AND group_id=?',user.id,group);if(!members.length)fail(403,'forbidden');const helper=members.find(m=>m.role==='assistant');return{g,role:helper?'assistant':members[0].role,permissions:helper?JSON.parse(helper.permissions):{}}}
@@ -840,14 +869,121 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    if(route==='/api/install-event'&&req.method==='POST'){limited(req,'install',15);recordDownload(db,'pwa',req.headers['user-agent']||'');return response(res,200,{ok:true})}
    if(route.startsWith('/api/owner/')){
     if(!ownerSecret||ownerSecret.length<8)fail(503,'owner_not_configured');
+    if(route==='/api/owner/auth-info'&&req.method==='GET'){
+     limited(req,'owner_status',30);
+     const pk=webauthn.ownerStatus(req,publicOrigin);
+     const hasCustomPassword=Boolean(get("SELECT value FROM platform_settings WHERE key='owner_pw_hash'")?.value);
+     return response(res,200,{ok:true,emailHint:maskOwnerEmail(getOwnerRecoveryEmail()),hasCustomPassword,passkeySupported:pk.supported,hasPasskey:pk.count>0,mailConfigured:isMailSystemConfigured()});
+    }
     if(route==='/api/owner/login'&&req.method==='POST'){
      limited(req,'owner_auth',12);const b=await body(req),cand=typeof b.secret==='string'?b.secret.trim():'';
-     if(!timingSafeEqual(createHash('sha256').update(cand).digest(),createHash('sha256').update(ownerSecret).digest()))fail(401,'wrong_secret');
-     const seconds=86400*14,tok=signOwnerToken(Date.now()+seconds*1000),secure=isSecureReq(req);
-     return response(res,200,{ok:true},{'Set-Cookie':`st_owner=${tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure?'; Secure':''}`});
+     const rawEmail=typeof b.email==='string'?b.email.trim().toLowerCase():'';
+     const pwOk=await verifyOwnerSecretCandidate(cand);
+     const emailOk=!rawEmail||rawEmail===getOwnerRecoveryEmail();
+     if(!pwOk||!emailOk)fail(401,'wrong_secret');
+     return response(res,200,{ok:true},issueOwnerCookieHeader(req));
+    }
+    if(route==='/api/owner/bio/login'&&req.method==='POST'){
+     limited(req,'owner_auth',15);const b=await body(req),raw=str(b.bioToken,220);
+     if(raw.length<20)fail(401,'biometrics_not_enrolled');
+     const candBuf=Buffer.from(digest(raw),'hex');
+     const list=readOwnerBioTokens();
+     let matched=false;
+     for(const it of list){
+      const hBuf=Buffer.from(String(it.hash||''),'hex');
+      if(hBuf.length===candBuf.length&&timingSafeEqual(hBuf,candBuf))matched=true;
+     }
+     if(!matched)fail(401,'biometrics_not_enrolled');
+     return response(res,200,{ok:true},issueOwnerCookieHeader(req));
+    }
+    if(route==='/api/owner/webauthn/login/options'&&req.method==='POST'){
+     limited(req,'owner_auth',20);
+     return response(res,200,webauthn.ownerLoginOptions(req,publicOrigin));
+    }
+    if(route==='/api/owner/webauthn/login/verify'&&req.method==='POST'){
+     limited(req,'owner_auth',20);
+     webauthn.ownerLoginVerify(req,publicOrigin,await body(req));
+     await cloudSync.flush();
+     return response(res,200,{ok:true},issueOwnerCookieHeader(req));
+    }
+    if(route==='/api/owner/password-reset/request'&&req.method==='POST'){
+     limited(req,'owner_pw_reset',6);const b=await body(req);
+     const typedEmail=str(b.email,254).toLowerCase();
+     const targetEmail=getOwnerRecoveryEmail();
+     if(typedEmail&&typedEmail!==targetEmail)fail(400,'wrong_owner_email');
+     if(!isMailSystemConfigured())fail(503,'mail_not_configured');
+     const nowMs=mailClock();
+     let prevState=null;
+     try{
+      const encPrev=get("SELECT value FROM platform_settings WHERE key='owner_reset_state_enc'")?.value||'';
+      if(encPrev)prevState=JSON.parse(decryptStoredText(db,encPrev)||'null');
+     }catch{}
+     if(prevState&&prevState.expires>nowMs&&prevState.sentAt&&(nowMs-prevState.sentAt)<Math.min(60000,Math.max(0,safeMailCooldownMs))){
+      return response(res,200,{ok:true,recentlySent:true,emailHint:maskOwnerEmail(targetEmail),expiresMinutes:30});
+     }
+     const rawToken=token();
+     const nextState={hash:digest(rawToken),expires:nowMs+1800000,sentAt:nowMs};
+     run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_reset_state_enc',?)",encryptStoredText(db,JSON.stringify(nextState)));
+     const resetUrl=(publicOrigin||origin)+'/owner?reset='+rawToken;
+     const subject='Пульт Владельца StepTogether — Восстановление пароля';
+     const text=`Здравствуйте, Сергей!\n\nВы запросили смену пароля от защищённого Пульта Владельца StepTogether.\n\nОдноразовая ссылка для установки нового пароля (действует 30 минут):\n${resetUrl}\n\nЕсли это были не вы, просто проигнорируйте это письмо — доступ останется полностью защищён.`;
+     const deliver=getMailDeliver();
+     try{
+      await deliver({to:targetEmail,subject,text});
+     }catch(err){
+      fail(502,'mail_delivery_failed',{detail:String(err?.brevoDetail||err?.message||'').slice(0,240)});
+     }
+     const qState=readMailQuotaState(db,{decryptText:raw=>decryptStoredText(db,raw),nowMs});
+     qState.sentToday+=1;
+     writeMailQuotaState(db,qState,{encryptText:raw=>encryptStoredText(db,raw)});
+     await cloudSync.flush();
+     return response(res,200,{ok:true,emailHint:maskOwnerEmail(targetEmail),expiresMinutes:30});
+    }
+    if(route==='/api/owner/password-reset/confirm'&&req.method==='POST'){
+     limited(req,'owner_pw_confirm',8);const b=await body(req);
+     const rawToken=str(b.token,200);
+     const newPw=typeof b.newPassword==='string'?b.newPassword.trim():'';
+     if(!rawToken)fail(400,'invalid_token');
+     if(newPw.length<6||newPw.length>128)fail(400,'invalid_password');
+     const nowMs=mailClock();
+     let stReset=null;
+     try{
+      const enc=get("SELECT value FROM platform_settings WHERE key='owner_reset_state_enc'")?.value||'';
+      if(enc)stReset=JSON.parse(decryptStoredText(db,enc)||'null');
+     }catch{}
+     if(!stReset||!stReset.hash||!(Number(stReset.expires)>nowMs))fail(400,'reset_expired');
+     const candBuf=Buffer.from(digest(rawToken),'hex'),expBuf=Buffer.from(String(stReset.hash),'hex');
+     if(candBuf.length!==expBuf.length||!timingSafeEqual(candBuf,expBuf))fail(400,'invalid_token');
+     const salt=randomBytes(16).toString('hex'),hash=await hashPassword(newPw,salt);
+     const nextVer=String((Number(getOwnerPwVer())||0)+1);
+     run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_pw_salt',?)",salt);
+     run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_pw_hash',?)",hash);
+     run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_pw_ver',?)",nextVer);
+     run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_reset_state_enc','')");
+     await cloudSync.flush();
+     return response(res,200,{ok:true},issueOwnerCookieHeader(req));
     }
     if(route==='/api/owner/logout'&&req.method==='POST')return response(res,200,{ok:true},{'Set-Cookie':'st_owner=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'});
     if(!verifyOwnerCookie(req))fail(401,'owner_sign_in');
+    const ownerApkCandidate=ownerDownloadAPK||path.join(base,'StepTogether_Owner.apk');
+    const ownerMacCandidate=ownerMacZip||path.join(base,'StepTogether_Owner_Mac.zip');
+    const getOwnerSecuritySummary=()=>{
+     const pk=webauthn.ownerStatus(req,publicOrigin);
+     const bioList=readOwnerBioTokens();
+     const autoLockRaw=Number(get("SELECT value FROM platform_settings WHERE key='owner_auto_lock_min'")?.value??15);
+     const autoLockMinutes=Number.isFinite(autoLockRaw)&&autoLockRaw>=0?Math.min(240,Math.floor(autoLockRaw)):15;
+     const ownerApkMeta=readApkVersionMeta(ownerApkCandidate);
+     const macSt=statSync(ownerMacCandidate,{throwIfNoEntry:false});
+     return{
+      recoveryEmail:getOwnerRecoveryEmail(),
+      hasCustomPassword:Boolean(get("SELECT value FROM platform_settings WHERE key='owner_pw_hash'")?.value),
+      autoLockMinutes,
+      bioCount:bioList.length,
+      passkey:pk,
+      ownerApk:{available:ownerApkMeta.available,versionName:ownerApkMeta.versionName||'1.0.0',size:ownerApkMeta.size||0},
+      ownerMac:{available:Boolean(macSt?.isFile()),size:macSt?.size||0}
+     };
+    };
     const getOwnerMailSummary=()=>{
      const cfg=getCloudMailConfig(db,{decryptText:raw=>decryptStoredText(db,raw)});
      const nowMs=mailClock(),today=utcDayKey(nowMs);
@@ -879,7 +1015,94 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(roles.has('student'))return 'Участник';
      return 'Пользователь';
     };
-    if(route==='/api/owner/dashboard'&&req.method==='GET')return response(res,200,{...getOwnerDashboardData(db),mail:getOwnerMailSummary()});
+    if(route==='/api/owner/dashboard'&&req.method==='GET')return response(res,200,{...getOwnerDashboardData(db),mail:getOwnerMailSummary(),ownerSecurity:getOwnerSecuritySummary()});
+    if(route==='/api/owner/layout'&&req.method==='POST'){
+     const b=await body(req);
+     const statOrder=normalizeOwnerOrder(b.statOrder,DEFAULT_OWNER_STAT_ORDER);
+     const tileOrder=normalizeOwnerOrder(b.tileOrder,DEFAULT_OWNER_TILE_ORDER);
+     run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_stat_order',?)",JSON.stringify(statOrder));
+     run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_tile_order',?)",JSON.stringify(tileOrder));
+     await cloudSync.flush();
+     return response(res,200,{ok:true,ownerLayout:{statOrder,tileOrder}});
+    }
+    if(route==='/api/owner/security'&&req.method==='POST'){
+     const b=await body(req);
+     let extraHeaders={};
+     if(b.recoveryEmail!==undefined){
+      const nextEmail=str(b.recoveryEmail,254).toLowerCase();
+      if(!nextEmail||!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(nextEmail))fail(400,'invalid_email');
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_recovery_email',?)",nextEmail);
+     }
+     if(b.autoLockMinutes!==undefined){
+      const mins=Math.max(0,Math.min(240,Math.floor(Number(b.autoLockMinutes)||0)));
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_auto_lock_min',?)",String(mins));
+     }
+     if(typeof b.newPassword==='string'&&b.newPassword.trim()!==''){
+      const curCand=typeof b.currentPassword==='string'?b.currentPassword.trim():'';
+      if(!(await verifyOwnerSecretCandidate(curCand)))fail(401,'wrong_current_password');
+      const newPw=b.newPassword.trim();
+      if(newPw.length<6||newPw.length>128)fail(400,'invalid_password');
+      const salt=randomBytes(16).toString('hex'),hash=await hashPassword(newPw,salt);
+      const nextVer=String((Number(getOwnerPwVer())||0)+1);
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_pw_salt',?)",salt);
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_pw_hash',?)",hash);
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_pw_ver',?)",nextVer);
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_reset_state_enc','')");
+      extraHeaders=issueOwnerCookieHeader(req);
+     }
+     await cloudSync.flush();
+     return response(res,200,{ok:true,ownerSecurity:getOwnerSecuritySummary()},extraHeaders);
+    }
+    if(route==='/api/owner/bio/enroll'&&req.method==='POST'){
+     const b=await body(req);
+     const rawBioToken=randomBytes(36).toString('base64url');
+     const label=str(b.label,80)||'Android Пульт Владельца';
+     const next=[{hash:digest(rawBioToken),label,createdAt:Date.now()},...readOwnerBioTokens()].slice(0,5);
+     writeOwnerBioTokens(next);
+     await cloudSync.flush();
+     return response(res,200,{ok:true,bioToken:rawBioToken,bioCount:next.length});
+    }
+    if(route==='/api/owner/bio/tokens'&&req.method==='DELETE'){
+     writeOwnerBioTokens([]);
+     await cloudSync.flush();
+     return response(res,200,{ok:true,bioCount:0});
+    }
+    if(route==='/api/owner/webauthn/register/options'&&req.method==='POST'){
+     return response(res,200,webauthn.ownerRegisterOptions(req,publicOrigin,getOwnerRecoveryEmail()));
+    }
+    if(route==='/api/owner/webauthn/register/verify'&&req.method==='POST'){
+     const resW=webauthn.ownerRegisterVerify(req,publicOrigin,await body(req));
+     await cloudSync.flush();
+     return response(res,200,{...resW,ownerSecurity:getOwnerSecuritySummary()});
+    }
+    if(route==='/api/owner/webauthn/credentials'&&req.method==='DELETE'){
+     const credId=str(url.searchParams.get('id'),512);
+     const resW=webauthn.ownerRemoveCredentials(req,publicOrigin,credId);
+     await cloudSync.flush();
+     return response(res,200,{...resW,ownerSecurity:getOwnerSecuritySummary()});
+    }
+    if(route==='/api/owner/download-apk'&&(req.method==='GET'||req.method==='HEAD')){
+     const stApk=statSync(ownerApkCandidate,{throwIfNoEntry:false});
+     if(!stApk?.isFile())fail(404,'owner_apk_not_built');
+     res.writeHead(200,{'Content-Type':'application/vnd.android.package-archive','Content-Disposition':'attachment; filename="StepTogether_Owner.apk"','Content-Length':stApk.size,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});
+     if(req.method==='HEAD'){res.end();return}
+     const dl=createReadStream(ownerApkCandidate);
+     dl.on('error',()=>res.destroy());
+     res.on('close',()=>dl.destroy());
+     dl.pipe(res);
+     return;
+    }
+    if(route==='/api/owner/download-mac'&&(req.method==='GET'||req.method==='HEAD')){
+     const stMac=statSync(ownerMacCandidate,{throwIfNoEntry:false});
+     if(!stMac?.isFile())fail(404,'owner_mac_not_built');
+     res.writeHead(200,{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="StepTogether_Owner_Mac.zip"','Content-Length':stMac.size,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});
+     if(req.method==='HEAD'){res.end();return}
+     const dl=createReadStream(ownerMacCandidate);
+     dl.on('error',()=>res.destroy());
+     res.on('close',()=>dl.destroy());
+     dl.pipe(res);
+     return;
+    }
     if(route==='/api/owner/mail-settings'&&req.method==='POST'){
      const b=await body(req);
      if(b.clear===true){

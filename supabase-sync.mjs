@@ -75,6 +75,28 @@ export function initCloudSchema(db) {
 }
 
 const DEFAULT_APK_SHA256 = '0E:21:AB:4A:C5:83:30:14:7C:33:16:F5:EF:69:8B:89:7C:1D:F9:17:DC:BC:8B:80:FE:3E:2B:02:B1:14:38:43';
+export const DEFAULT_OWNER_EMAIL = 'sergejsteinhauer83@gmail.com';
+export const DEFAULT_OWNER_STAT_ORDER = ['installs', 'admins', 'groups', 'memory'];
+export const DEFAULT_OWNER_TILE_ORDER = ['admins', 'tariff', 'memory', 'mail', 'iban', 'reset', 'security'];
+
+export function normalizeOwnerOrder(rawInput, canonicalIds) {
+  let parsed = rawInput;
+  if (typeof rawInput === 'string') {
+    try { parsed = JSON.parse(rawInput); } catch { parsed = []; }
+  }
+  const allowed = new Set(canonicalIds);
+  const out = [];
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      const id = String(item || '').trim();
+      if (allowed.has(id) && !out.includes(id)) out.push(id);
+    }
+  }
+  for (const id of canonicalIds) {
+    if (!out.includes(id)) out.push(id);
+  }
+  return out;
+}
 
 export function sanitizeStoreHttpsUrl(raw) {
   const s = String(raw || '').trim().slice(0, 400);
@@ -127,7 +149,11 @@ export function ensureDefaultSettings(db) {
     ['android_sha256_fingerprints', DEFAULT_APK_SHA256],
     ['apple_app_id', ''],
     ['mail_sender_email', ''],
-    ['mail_brevo_api_key_enc', '']
+    ['mail_brevo_api_key_enc', ''],
+    ['owner_recovery_email', DEFAULT_OWNER_EMAIL],
+    ['owner_auto_lock_min', '15'],
+    ['owner_stat_order', JSON.stringify(DEFAULT_OWNER_STAT_ORDER)],
+    ['owner_tile_order', JSON.stringify(DEFAULT_OWNER_TILE_ORDER)]
   ];
   const stmt = db.prepare('INSERT OR IGNORE INTO platform_settings(key, value) VALUES (?, ?)');
   for (const [k, v] of defaults) stmt.run(k, v);
@@ -1270,6 +1296,10 @@ export function getOwnerDashboardData(db) {
       macStoreUrl: distCfg.macStoreUrl,
       appleAppId: distCfg.appleAppId,
       androidSha256Fingerprints: distCfg.sha256Fingerprints.join(', ')
+    },
+    ownerLayout: {
+      statOrder: normalizeOwnerOrder(getSetting(db, 'owner_stat_order', ''), DEFAULT_OWNER_STAT_ORDER),
+      tileOrder: normalizeOwnerOrder(getSetting(db, 'owner_tile_order', ''), DEFAULT_OWNER_TILE_ORDER)
     },
     addonOrders: listAllAddonOrders(db).slice(0, 50),
     coaches

@@ -177,5 +177,142 @@ export function createWebAuthnService(db,fail){
   return{id:row.user_id,email:row.email,name:row.name,base_role:row.base_role};
  }
 
- return{status,registerOptions,registerVerify,removeCredentials,loginOptions,loginVerify};
+ function readOwnerPasskeys(){
+  try{
+   const raw=get("SELECT value FROM platform_settings WHERE key='owner_passkeys_json'")?.value||'[]';
+   const arr=JSON.parse(raw);
+   return Array.isArray(arr)?arr.filter(x=>x&&typeof x.id==='string'&&typeof x.rpId==='string'&&typeof x.publicKey==='string'):[];
+  }catch{return[]}
+ }
+
+ function writeOwnerPasskeys(list){
+  run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_passkeys_json',?)",JSON.stringify(list));
+ }
+
+ function ownerStatus(req,publicOrigin){
+  const ctx=resolveOrigin(req,publicOrigin);
+  const allList=readOwnerPasskeys();
+  const rows=allList.filter(p=>p.rpId===ctx.rpId).map(p=>({id:p.id,label:p.label||'Touch ID / Passkey',createdAt:p.createdAt||''}));
+  return{supported:ctx.supported,rpId:ctx.rpId,count:rows.length,totalCount:allList.length,credentials:rows};
+ }
+
+ function ownerRegisterOptions(req,publicOrigin,ownerEmail='sergejsteinhauer83@gmail.com'){
+  prune();
+  const ctx=resolveOrigin(req,publicOrigin);
+  if(!ctx.supported)fail(400,'biometrics_domain_required');
+  const challenge=b64u(randomBytes(32));
+  const challengeId=b64u(randomBytes(18));
+  challenges.set(challengeId,{challenge,userId:'__owner__',rpId:ctx.rpId,origin:ctx.origin,type:'owner_register',expires:Date.now()+TTL_MS});
+  const excludeCredentials=readOwnerPasskeys().filter(p=>p.rpId===ctx.rpId).map(p=>({type:'public-key',id:p.id}));
+  return{
+   challengeId,
+   publicKey:{
+    challenge,
+    rp:{name:'Пульт Владельца · StepTogether',id:ctx.rpId},
+    user:{id:b64u(Buffer.from('steptogether-owner-v1','utf8')),name:ownerEmail||'owner@steptogether',displayName:'Владелец StepTogether'},
+    pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],
+    timeout:60000,
+    attestation:'none',
+    authenticatorSelection:{authenticatorAttachment:'platform',userVerification:'required',residentKey:'preferred'},
+    excludeCredentials
+   }
+  };
+ }
+
+ function ownerRegisterVerify(req,publicOrigin,body){
+  prune();
+  const entry=challenges.get(String(body?.challengeId||''));
+  if(!entry||entry.type!=='owner_register'||entry.userId!=='__owner__'||entry.expires<Date.now())fail(400,'biometrics_expired');
+  challenges.delete(String(body.challengeId));
+
+  const credId=typeof body?.id==='string'?body.id.trim():'';
+  const alg=Number(body?.alg);
+  if(!credId||credId.length>512||![-7,-257].includes(alg))fail(400,'biometrics_failed');
+
+  let clientData;
+  try{clientData=JSON.parse(fromB64u(body.clientDataJSON).toString('utf8'))}catch{fail(400,'biometrics_failed')}
+  if(clientData.type!=='webauthn.create'||clientData.challenge!==entry.challenge||clientData.origin!==entry.origin)fail(400,'biometrics_failed');
+
+  const authBuf=fromB64u(body.authenticatorData);
+  const authData=parseAuthData(authBuf);
+  if(!timingSafeEqual(authData.rpIdHash,sha256(Buffer.from(entry.rpId,'utf8')))||!authData.userPresent)fail(400,'biometrics_failed');
+
+  const spkiBuf=fromB64u(body.publicKey);
+  if(spkiBuf.length<32||spkiBuf.length>2048)fail(400,'biometrics_failed');
+  try{createPublicKey({key:spkiBuf,format:'der',type:'spki'})}catch{fail(400,'biometrics_failed')}
+
+  const label=typeof body?.label==='string'&&body.label.trim()?body.label.trim().slice(0,80):'Mac Touch ID / Passkey';
+  const next=readOwnerPasskeys().filter(p=>p.id!==credId);
+  next.unshift({id:credId,rpId:entry.rpId,publicKey:b64u(spkiBuf),alg,counter:authData.counter,label,createdAt:new Date().toISOString()});
+  writeOwnerPasskeys(next.slice(0,10));
+  const count=next.slice(0,10).filter(p=>p.rpId===entry.rpId).length;
+  return{ok:true,id:credId,count};
+ }
+
+ function ownerRemoveCredentials(req,publicOrigin,credId=''){
+  const ctx=resolveOrigin(req,publicOrigin);
+  const cur=readOwnerPasskeys();
+  const next=credId?cur.filter(p=>p.id!==String(credId)):cur.filter(p=>p.rpId!==ctx.rpId);
+  writeOwnerPasskeys(next);
+  const count=next.filter(p=>p.rpId===ctx.rpId).length;
+  return{ok:true,count};
+ }
+
+ function ownerLoginOptions(req,publicOrigin){
+  prune();
+  const ctx=resolveOrigin(req,publicOrigin);
+  if(!ctx.supported)fail(400,'biometrics_domain_required');
+  const forRp=readOwnerPasskeys().filter(p=>p.rpId===ctx.rpId);
+  if(!forRp.length)fail(404,'biometrics_not_enrolled');
+  const challenge=b64u(randomBytes(32));
+  const challengeId=b64u(randomBytes(18));
+  challenges.set(challengeId,{challenge,rpId:ctx.rpId,origin:ctx.origin,type:'owner_login',expires:Date.now()+TTL_MS});
+  return{
+   challengeId,
+   publicKey:{
+    challenge,
+    rpId:ctx.rpId,
+    timeout:60000,
+    userVerification:'required',
+    allowCredentials:forRp.map(p=>({type:'public-key',id:p.id}))
+   }
+  };
+ }
+
+ function ownerLoginVerify(req,publicOrigin,body){
+  prune();
+  const entry=challenges.get(String(body?.challengeId||''));
+  if(!entry||entry.type!=='owner_login'||entry.expires<Date.now())fail(400,'biometrics_expired');
+  challenges.delete(String(body.challengeId));
+
+  const credId=typeof body?.id==='string'?body.id.trim():'';
+  const allList=readOwnerPasskeys();
+  const idx=allList.findIndex(p=>p.id===credId&&p.rpId===entry.rpId);
+  if(idx<0)fail(401,'biometrics_not_enrolled');
+  const row=allList[idx];
+
+  const clientDataRaw=fromB64u(body.clientDataJSON);
+  let clientData;
+  try{clientData=JSON.parse(clientDataRaw.toString('utf8'))}catch{fail(400,'biometrics_failed')}
+  if(clientData.type!=='webauthn.get'||clientData.challenge!==entry.challenge||clientData.origin!==entry.origin)fail(401,'biometrics_failed');
+
+  const authRaw=fromB64u(body.authenticatorData);
+  const authData=parseAuthData(authRaw);
+  if(!timingSafeEqual(authData.rpIdHash,sha256(Buffer.from(entry.rpId,'utf8')))||!authData.userPresent)fail(401,'biometrics_failed');
+  if(row.counter>0&&authData.counter>0&&authData.counter<=row.counter)fail(401,'biometrics_failed');
+
+  const sigRaw=fromB64u(body.signature);
+  const signedData=Buffer.concat([authRaw,sha256(clientDataRaw)]);
+  let pubKey;
+  try{pubKey=createPublicKey({key:fromB64u(row.publicKey),format:'der',type:'spki'})}catch{fail(401,'biometrics_failed')}
+  if(!verify('sha256',signedData,pubKey,sigRaw))fail(401,'biometrics_failed');
+
+  if(authData.counter>row.counter){
+   allList[idx]={...row,counter:authData.counter};
+   writeOwnerPasskeys(allList);
+  }
+  return{ok:true,id:row.id};
+ }
+
+ return{status,registerOptions,registerVerify,removeCredentials,loginOptions,loginVerify,ownerStatus,ownerRegisterOptions,ownerRegisterVerify,ownerRemoveCredentials,ownerLoginOptions,ownerLoginVerify};
 }

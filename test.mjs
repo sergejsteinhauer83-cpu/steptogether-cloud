@@ -1660,6 +1660,114 @@ try{
   assert.equal((await fetch(`${base}/api/photo/grpphoto-${group}`,{headers:{cookie:login.cookie}})).status,200,'95-day-old group avatar never deleted by media sweep');
  }
 
+ // ── 16. Secured Owner Panel: Full Block Reordering, Bound Email Recovery, Password Versioning, Bio & Android/Mac Downloads ──
+ {
+  const secDir=mkdtempSync(path.join(tmpdir(),'steptogether-owner-sec-'));
+  const secMails=[];
+  const secOwnerApp=createHomeServer({
+   directory:secDir,
+   port:0,
+   ownerSecret:'InitOwnerKey-2026!',
+   mailSender:async(msg)=>{secMails.push(msg)},
+   mailCooldownMs:0
+  });
+  const secAddr=await secOwnerApp.start();
+  const secBase='http://127.0.0.1:'+secAddr.port;
+  const sReq=async(route,{method,body,cookie}={})=>{
+   const m=method||(body?'POST':'GET');
+   const headers={};
+   if(cookie)headers.cookie=cookie;
+   if(m!=='GET'&&m!=='HEAD')headers['X-Our-Stage']='1';
+   if(body!==undefined)headers['Content-Type']='application/json';
+   const r=await fetch(`${secBase}/api/${route}`,{method:m,headers,body:body!==undefined?JSON.stringify(body):undefined});
+   const setCookie=r.headers.getSetCookie?.()[0]?.split(';')[0]||'';
+   const json=await r.json().catch(()=>({}));
+   return{status:r.status,json,cookie:setCookie};
+  };
+  try{
+   // 16.1 Public auth-info returns masked Sergej email without leaking full address
+   const info0=await sReq('owner/auth-info');
+   assert.equal(info0.status,200);
+   assert.equal(info0.json.emailHint,'se***83@gmail.com','masked recovery email hint');
+   assert.equal(info0.json.hasCustomPassword,false);
+   assert.equal(info0.json.mailConfigured,true);
+
+   // 16.2 Unauthenticated downloads of Owner APK and Mac ZIP are strictly blocked (401)
+   assert.equal((await fetch(`${secBase}/api/owner/download-apk`)).status,401,'Owner APK blocked without st_owner cookie');
+   assert.equal((await fetch(`${secBase}/api/owner/download-mac`)).status,401,'Owner Mac ZIP blocked without st_owner cookie');
+   assert.equal((await fetch(`${secBase}/owner-icon-192.png`)).status,200,'Gold shield owner icon served');
+
+   // 16.3 Login checks optional email against sergejsteinhauer83@gmail.com
+   assert.equal((await sReq('owner/login',{body:{email:'stranger@evil.test',secret:'InitOwnerKey-2026!'}})).status,401,'wrong owner email rejected even with secret');
+   const ow1=await sReq('owner/login',{body:{email:'sergejsteinhauer83@gmail.com',secret:'InitOwnerKey-2026!'}});
+   assert.equal(ow1.status,200,'owner logged in with bound email + initial secret');
+
+   // 16.4 Authenticated Owner downloads Mac bundle & Android APK
+   const macDl=await fetch(`${secBase}/api/owner/download-mac`,{headers:{cookie:ow1.cookie}});
+   assert.equal(macDl.status,200,'authenticated Owner downloads Mac app zip');
+   const macBytes=Buffer.from(await macDl.arrayBuffer());
+   assert.equal(macBytes.readUInt32LE(0),0x04034b50,'Mac download is valid ZIP archive');
+
+   const apkDl=await fetch(`${secBase}/api/owner/download-apk`,{headers:{cookie:ow1.cookie}});
+   assert.equal(apkDl.status,200,'authenticated Owner downloads StepTogether_Owner.apk');
+   const apkBytes=Buffer.from(await apkDl.arrayBuffer());
+   assert.equal(apkBytes.readUInt32LE(0),0x04034b50,'Owner APK download is valid signed APK');
+   const ownerApkMeta=readApkVersionMeta(path.resolve('StepTogether_Owner.apk'));
+   assert.equal(ownerApkMeta.available,true);
+   assert.equal(ownerApkMeta.packageName,'app.nashascena.owner','Standalone Owner APK has separate package app.nashascena.owner');
+
+   // 16.5 Reordering BOTH top summary cards AND all main tiles persists in cloud settings
+   const customStats=['memory','groups','admins','installs'];
+   const customTiles=['security','admins','memory','tariff','mail','iban','reset'];
+   const layRes=await sReq('owner/layout',{cookie:ow1.cookie,body:{statOrder:customStats,tileOrder:customTiles}});
+   assert.equal(layRes.status,200);
+   const dashAfterLay=await sReq('owner/dashboard',{cookie:ow1.cookie});
+   assert.deepEqual(dashAfterLay.json.ownerLayout.statOrder,customStats,'top 4 summary blocks order persisted');
+   assert.deepEqual(dashAfterLay.json.ownerLayout.tileOrder,customTiles,'all 7 main tiles order persisted');
+   assert.equal(dashAfterLay.json.ownerSecurity.recoveryEmail,'sergejsteinhauer83@gmail.com');
+
+   // 16.6 Android Owner Biometric enroll, login & revoke
+   const bioEnr=await sReq('owner/bio/enroll',{cookie:ow1.cookie,body:{label:'Samsung Galaxy'}});
+   assert.equal(bioEnr.status,200);
+   assert.ok(bioEnr.json.bioToken.length>=32,'high-entropy bioToken issued');
+   const bioLog=await sReq('owner/bio/login',{body:{bioToken:bioEnr.json.bioToken}});
+   assert.equal(bioLog.status,200,'biometric owner login succeeds');
+   assert.ok(bioLog.cookie.startsWith('st_owner='),'st_owner cookie issued on bio login');
+   assert.equal((await sReq('owner/bio/tokens',{method:'DELETE',cookie:ow1.cookie})).status,200);
+   assert.equal((await sReq('owner/bio/login',{body:{bioToken:bioEnr.json.bioToken}})).status,401,'revoked bioToken rejected');
+
+   // 16.7 Owner password change immediately invalidates old st_owner cookie & old secret
+   assert.equal((await sReq('owner/security',{cookie:ow1.cookie,body:{currentPassword:'WrongCur',newPassword:'MyPersonalVault77!'}})).status,401);
+   const pwChg=await sReq('owner/security',{cookie:ow1.cookie,body:{recoveryEmail:'sergejsteinhauer83@gmail.com',autoLockMinutes:15,currentPassword:'InitOwnerKey-2026!',newPassword:'MyPersonalVault77!'}});
+   assert.equal(pwChg.status,200,'owner changed personal password');
+   assert.ok(pwChg.cookie.startsWith('st_owner='),'fresh versioned st_owner cookie issued');
+   assert.equal((await sReq('owner/dashboard',{cookie:ow1.cookie})).status,401,'old st_owner cookie invalidated immediately after password change');
+   assert.equal((await sReq('owner/dashboard',{cookie:pwChg.cookie})).status,200,'new versioned cookie works');
+   assert.equal((await sReq('owner/login',{body:{secret:'InitOwnerKey-2026!'}})).status,401,'initial secret no longer accepted once personal password set');
+   assert.equal((await sReq('owner/login',{body:{email:'sergejsteinhauer83@gmail.com',secret:'MyPersonalVault77!'}})).status,200,'new personal password logs in');
+
+   // 16.8 Forgot-password email recovery flow for Owner Panel -> sergejsteinhauer83@gmail.com
+   assert.equal((await sReq('owner/password-reset/request',{body:{email:'other@gmail.com'}})).status,400,'mismatched recovery email blocked');
+   const reqMail=await sReq('owner/password-reset/request',{body:{}});
+   assert.equal(reqMail.status,200,'owner reset email dispatched');
+   assert.equal(secMails.length,1);
+   assert.equal(secMails[0].to,'sergejsteinhauer83@gmail.com','reset email sent strictly to Sergej');
+   const tokMatch=secMails[0].text.match(/\/owner\?reset=([A-Za-z0-9_-]+)/);
+   assert.ok(tokMatch,'reset link points to /owner?reset=<token>');
+   const resetTok=tokMatch[1];
+
+   const confRes=await sReq('owner/password-reset/confirm',{body:{token:resetTok,newPassword:'RecoveredVault88!'}});
+   assert.equal(confRes.status,200,'owner reset confirmed and logged in');
+   assert.ok(confRes.cookie.startsWith('st_owner='));
+   assert.equal((await sReq('owner/dashboard',{cookie:pwChg.cookie})).status,401,'previous password session invalidated after email reset');
+   assert.equal((await sReq('owner/password-reset/confirm',{body:{token:resetTok,newPassword:'ReuseAttempt99!'}})).status,400,'one-time reset token cannot be reused');
+   assert.equal((await sReq('owner/login',{body:{email:'sergejsteinhauer83@gmail.com',secret:'RecoveredVault88!'}})).status,200,'recovered password works');
+  }finally{
+   await secOwnerApp.close();
+   rmSync(secDir,{recursive:true,force:true});
+  }
+ }
+
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
 }finally{await app.close()}
