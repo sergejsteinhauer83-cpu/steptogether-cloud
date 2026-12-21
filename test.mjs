@@ -86,7 +86,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261220g'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261221a'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -1718,12 +1718,12 @@ try{
 
    // 16.5 Reordering BOTH top summary cards AND all main tiles persists in cloud settings (and legacy 'groups' migrates to 'packages')
    const customStats=['memory','packages','admins','installs'];
-   const customTiles=['security','admins','memory','tariff','mail','iban','reset'];
+   const customTiles=['security','admins','legal_ads','memory','tariff','mail','iban','reset'];
    const layRes=await sReq('owner/layout',{cookie:ow1.cookie,body:{statOrder:['memory','groups','admins','installs'],tileOrder:customTiles}});
    assert.equal(layRes.status,200);
    const dashAfterLay=await sReq('owner/dashboard',{cookie:ow1.cookie});
    assert.deepEqual(dashAfterLay.json.ownerLayout.statOrder,customStats,'top 4 summary blocks order persisted with packages replacing groups');
-   assert.deepEqual(dashAfterLay.json.ownerLayout.tileOrder,customTiles,'all 7 main tiles order persisted');
+   assert.deepEqual(dashAfterLay.json.ownerLayout.tileOrder,customTiles,'all 8 main tiles order persisted');
    assert.equal(dashAfterLay.json.ownerSecurity.recoveryEmail,'sergejsteinhauer83@gmail.com');
 
    // 16.5b Revenue & package math in top summary stats: monthly base sub minus Google Play % + yearly/switchable extra packages
@@ -1921,6 +1921,252 @@ try{
   }finally{
    await hardApp.close();
    rmSync(hardDir,{recursive:true,force:true});
+  }
+ }
+
+ // ── 18. German Legal (Impressum § 5 DDG & Datenschutz DSGVO), Age Verification (<16 / 16-17 / 18+ Auto-Graduation), Adult-Only Ads, Per-Admin VIP Ad-Free & 1-Year GiroCode Ad-Free ──
+ {
+  const legDir=mkdtempSync(path.join(tmpdir(),'steptogether-legal-ads-'));
+  const legApp=createHomeServer({directory:legDir,port:0,ownerSecret:'LegalOwner-2026!'});
+  legApp.setPublicOrigin('https://steptogether.onrender.com');
+  const legAddr=await legApp.start();
+  const legBase='http://127.0.0.1:'+legAddr.port;
+  const lReq=async(route,{method,body,cookie}={})=>{
+   const m=method||(body?'POST':'GET');
+   const headers={};
+   if(cookie)headers.cookie=cookie;
+   if(m!=='GET'&&m!=='HEAD')headers['X-Our-Stage']='1';
+   if(body!==undefined)headers['Content-Type']='application/json';
+   const r=await fetch(`${legBase}/api/${route}`,{method:m,headers,body:body!==undefined?JSON.stringify(body):undefined});
+   const setCookie=r.headers.getSetCookie?.()[0]?.split(';')[0]||'';
+   const json=await r.json().catch(()=>({}));
+   return{status:r.status,json,cookie:setCookie};
+  };
+  const isoYearsAgo=yrs=>{
+   const d=new Date();
+   const y=d.getUTCFullYear()-yrs;
+   const m=String(d.getUTCMonth()+1).padStart(2,'0');
+   const day=String(Math.min(28,d.getUTCDate())).padStart(2,'0');
+   return `${y}-${m}-${day}`;
+  };
+  try{
+   // 18.1 Public German Impressum & Datenschutz accessible without login
+   for(const p of ['/impressum','/privacy','/datenschutz','/legal']){
+    const htmlRes=await fetch(legBase+p);
+    assert.equal(htmlRes.status,200,p+' serves 200 without auth');
+    const htmlTxt=await htmlRes.text();
+    assert.ok(htmlTxt.includes('Impressum')&&htmlTxt.includes('DSGVO'),p+' contains Impressum & DSGVO');
+   }
+   const legInfo0=await lReq('legal-info');
+   assert.equal(legInfo0.status,200);
+   assert.equal(legInfo0.json.ownerName,'Sergej Steinhauer');
+   assert.equal(legInfo0.json.email,'steptogether2027@gmail.com');
+
+   // Owner configures IBAN, Impressum address & Polite Adult Ads (20s delay, 5s countdown, 3/day, 180m cooldown, 2,99 EUR/year)
+   const ow=await lReq('owner/login',{body:{secret:'LegalOwner-2026!'}});
+   assert.equal(ow.status,200);
+   assert.equal((await lReq('owner/settings',{cookie:ow.cookie,body:{
+    defaultTrialDays:14,
+    priceLabel:'9,99 € / месяц',
+    defaultMaxSlots:4,
+    extraSlotPrice:'2,00',
+    ibanHolder:'Sergej Steinhauer',
+    ibanNumber:'DE89370400440532013000',
+    ibanBic:'COBADEFFXXX'
+   }})).status,200);
+   const webhookSecret=(await lReq('owner/dashboard',{cookie:ow.cookie})).json.settings.ibanWebhookSecret;
+   assert.ok(webhookSecret&&webhookSecret.length>=12);
+   const updLegal=await lReq('owner/legal-ads',{cookie:ow.cookie,body:{
+    ownerName:'Sergej Steinhauer',
+    email:'steptogether2027@gmail.com',
+    address:'Musterstraße 12, 10115 Berlin, Deutschland',
+    phone:'+49 170 1234567',
+    vatNote:'Kleinunternehmer gemäß § 19 UStG',
+    adsEnabled:true,
+    adsMode:'custom',
+    maxPerDay:3,
+    delaySeconds:20,
+    skipSeconds:5,
+    cooldownMinutes:180,
+    adFreeYearPrice:'2,99',
+    bannerTitle:'Tanzschuhe Berlin',
+    bannerText:'15% Rabatt für Tanzfamilien',
+    bannerUrl:'https://example.de/angebot'
+   }});
+   assert.equal(updLegal.status,200);
+   const legInfo1=await lReq('legal-info');
+   assert.equal(legInfo1.json.address,'Musterstraße 12, 10115 Berlin, Deutschland');
+   assert.equal(legInfo1.json.adsEnabled,true);
+   assert.equal(legInfo1.json.adFreeYearFormatted,'2,99 €');
+
+   // 18.2 Mandatory Age Gates on Adult Registration (18+), Student Self-Join (16+), and Parent Child Registration
+   assert.equal((await lReq('register',{body:{firstName:'Young',lastName:'Coach',email:'young@dance.de',password:'Pass1234!',enforceAgeGate:true}})).status,400,'missing birthDate rejected when enforceAgeGate=true');
+   const under18Adm=await lReq('register',{body:{firstName:'Young',lastName:'Coach',email:'young@dance.de',password:'Pass1234!',birthDate:isoYearsAgo(17),enforceAgeGate:true}});
+   assert.equal(under18Adm.status,400,'17yo rejected for adult admin account');
+   assert.equal(under18Adm.json.error,'adult_18_required');
+
+   const adm=await lReq('register',{body:{firstName:'Elena',lastName:'Trainer',email:'elena.trainer@dance.de',password:'Pass1234!',birthDate:isoYearsAgo(34),enforceAgeGate:true}});
+   assert.equal(adm.status,200,'34yo adult admin accepted');
+   const admId=adm.json.user.id;
+   const grp=await lReq('groups',{cookie:adm.cookie,body:{name:'Jugend Tanzgruppe'}});
+   assert.equal(grp.status,201);
+   const gid18=grp.json.id;
+
+   // Paying Administrator sees ZERO ads
+   const admState=await lReq('state',{cookie:adm.cookie});
+   assert.equal(admState.json.data.adsState.eligible,false,'Admin is never ad-eligible');
+   assert.equal(admState.json.data.adsState.showAds,false,'0% ads for Admin');
+
+   // Create Student, Parent & Assistant invites
+   const stuInv=(await lReq('invites',{cookie:adm.cookie,body:{group:gid18,role:'student'}})).json;
+   const parInv=(await lReq('invites',{cookie:adm.cookie,body:{group:gid18,role:'parent'}})).json;
+   const astInv=(await lReq('invites',{cookie:adm.cookie,body:{group:gid18,role:'assistant'}})).json;
+   const tokOf=inv=>new URL(inv.url).searchParams.get('invite');
+
+   // Coach / Assistant < 18 rejected, 18+ accepted and sees ZERO ads
+   assert.equal((await lReq('join-link',{body:{token:tokOf(astInv),role:'assistant',firstName:'Teen',lastName:'Helper',email:'teen.ast@dance.de',password:'Pass1234!',phone:'+49 171 1112223',birthDate:isoYearsAgo(17),enforceAgeGate:true}})).json.error,'adult_18_required');
+   const astOk=await lReq('join-link',{body:{token:tokOf(astInv),role:'assistant',firstName:'Max',lastName:'Coach',email:'max.ast@dance.de',password:'Pass1234!',phone:'+49 171 1112223',birthDate:isoYearsAgo(25),enforceAgeGate:true}});
+   assert.equal(astOk.status,200);
+   assert.equal((await lReq('state',{cookie:astOk.cookie})).json.data.adsState.showAds,false,'0% ads for Coach');
+
+   // Standalone Student < 16 rejected -> must connect via Parent
+   const stu14=await lReq('join-link',{body:{token:tokOf(stuInv),role:'student',firstName:'Lukas',lastName:'Klein',email:'lukas14@dance.de',password:'Pass1234!',phone:'+49 171 2223334',birthDate:isoYearsAgo(14),enforceAgeGate:true}});
+   assert.equal(stu14.status,400,'14yo standalone student rejected');
+   assert.equal(stu14.json.error,'underage_require_parent');
+
+   // Standalone Student 16yo accepted -> age visible to Trainer, ZERO ads (< 18 minor protection!)
+   const stu16=await lReq('join-link',{body:{token:tokOf(stuInv),role:'student',firstName:'Mia',lastName:'Jung',email:'mia16@dance.de',password:'Pass1234!',phone:'+49 171 3334445',birthDate:isoYearsAgo(16),enforceAgeGate:true}});
+   assert.equal(stu16.status,200,'16yo standalone student accepted');
+   const stu16State=await lReq('state',{cookie:stu16.cookie});
+   assert.equal(stu16State.json.data.studentProfile.ageYears,16);
+   assert.equal(stu16State.json.data.adsState.eligible,false,'16yo minor is NOT ad-eligible');
+   assert.equal(stu16State.json.data.adsState.showAds,false,'0% ads for 16-17yo student');
+
+   // Standalone Student 19yo accepted -> age visible to Trainer, 18+ adult ads enabled!
+   const stu19=await lReq('join-link',{body:{token:tokOf(stuInv),role:'student',firstName:'Leon',lastName:'Gross',email:'leon19@dance.de',password:'Pass1234!',phone:'+49 171 4445556',birthDate:isoYearsAgo(19),enforceAgeGate:true}});
+   assert.equal(stu19.status,200,'19yo adult student accepted');
+   const stu19State=await lReq('state',{cookie:stu19.cookie});
+   assert.equal(stu19State.json.data.studentProfile.ageYears,19);
+   assert.equal(stu19State.json.data.adsState.eligible,true,'19yo adult student is ad-eligible');
+   assert.equal(stu19State.json.data.adsState.showAds,true,'ads shown to 19yo adult free participant');
+   assert.equal(stu19State.json.data.adsState.delaySeconds,20);
+   assert.equal(stu19State.json.data.adsState.skipSeconds,5);
+   assert.equal(stu19State.json.data.adsState.maxPerDay,3);
+
+   // Trainer sees calculated ageYears on group roster so adults cannot fake being 16 undetected
+   const admRoster=(await lReq('state',{cookie:adm.cookie})).json.data.parentChildren;
+   assert.equal(admRoster.find(c=>c.firstName==='Mia')?.ageYears,16,'Trainer sees Mia is 16');
+   assert.equal(admRoster.find(c=>c.firstName==='Leon')?.ageYears,19,'Trainer sees Leon is 19');
+
+   // Parent registration requires parent 18+ AND childBirthDate
+   assert.equal((await lReq('join-link',{body:{token:tokOf(parInv),role:'parent',firstName:'Olga',lastName:'Mutter',email:'olga.parent@dance.de',password:'Pass1234!',phone:'+49 172 5556667',birthDate:isoYearsAgo(38),childFirstName:'Tim',childLastName:'Mutter',enforceAgeGate:true}})).json.error,'child_birthdate_required');
+   const parOk=await lReq('join-link',{body:{token:tokOf(parInv),role:'parent',firstName:'Olga',lastName:'Mutter',email:'olga.parent@dance.de',password:'Pass1234!',phone:'+49 172 5556667',birthDate:isoYearsAgo(38),childFirstName:'Tim',childLastName:'Mutter',childBirthDate:isoYearsAgo(17),enforceAgeGate:true}});
+   assert.equal(parOk.status,200,'Parent 38yo with 17yo child Tim registered');
+   const parState0=(await lReq('state',{cookie:parOk.cookie})).json;
+   assert.equal(parState0.data.adsState.showAds,true,'18+ Parent sees polite ads by default');
+   const timId=parState0.data.parentChildren[0].id;
+   assert.equal(parState0.data.parentChildren[0].ageYears,17,'Tim calculated age is 17');
+
+   // Adding 2nd child without birthDate rejected when enforceAgeGate=true
+   assert.equal((await lReq('parent/children',{cookie:parOk.cookie,body:{groupId:gid18,firstName:'Nina',lastName:'Mutter',enforceAgeGate:true}})).json.error,'child_birthdate_required');
+
+   // 18.3 Automatic 18th-Birthday Switch: 17yo linked child with strict parental locks -> turns 18 -> automatically unlocks full adult rights!
+   const admVer0=(await lReq('state',{cookie:adm.cookie})).json.version;
+   assert.equal((await lReq('state',{method:'PUT',cookie:adm.cookie,body:{version:admVer0,ops:[{entity:'payment',value:{id:'pay-18-check',group:gid18,title:'Взнос за зал',amount:'25',currency:'EUR',dueDate:'2027-01-15'}}]}})).status,200);
+
+   // Parent locks chat & absence for 17yo Tim and issues child phone link
+   const parVerBeforeLock=(await lReq('state',{cookie:parOk.cookie})).json.version;
+   const lockSave=await lReq('state',{method:'PUT',cookie:parOk.cookie,body:{version:parVerBeforeLock,ops:[{entity:'child',value:{id:timId,firstName:'Tim',lastName:'Mutter',birthDate:isoYearsAgo(17),childPermissions:{showPhoto:false,allowPhotoChange:false,allowAbsence:false,allowChat:false,notifyEvents:true}}}]}});
+   assert.equal(lockSave.status,200);
+   const childLink=await lReq('child-invite',{cookie:parOk.cookie,body:{childId:timId}});
+   assert.equal(childLink.status,201);
+   const childTok=new URL(childLink.json.url).searchParams.get('invite');
+   const timJoin=await lReq('join-link',{body:{token:childTok,role:'student',name:'Tim'}});
+   assert.equal(timJoin.status,200);
+
+   // At age 17: linkedChild === true, 0% ads, 0 paymentReminders, and chat sending is blocked by parental lock (403)
+   const tim17=(await lReq('state',{cookie:timJoin.cookie})).json;
+   assert.equal(tim17.data.studentProfile.linkedChild,true,'17yo Tim is under parental control');
+   assert.equal(tim17.data.studentProfile.graduatedAdult,false);
+   assert.equal(tim17.data.adsState.showAds,false,'0% ads for 17yo child');
+   assert.equal(tim17.data.paymentReminders.length,0,'17yo child sees zero payment reminders');
+   const blockedMsg=await lReq('state',{method:'PUT',cookie:timJoin.cookie,body:{version:tim17.version,ops:[{entity:'message',value:{id:'msg-tim-17',group:gid18,text:'Привет!'}}]}});
+   assert.equal(blockedMsg.status,403,'17yo child blocked from chat while parental allowChat=false');
+
+   // Simulate Tim's 18th birthday arriving today!
+   const parStateBefore18=(await lReq('state',{cookie:parOk.cookie})).json;
+   const turn18Save=await lReq('state',{method:'PUT',cookie:parOk.cookie,body:{version:parStateBefore18.version,ops:[{entity:'child',value:{id:timId,firstName:'Tim',lastName:'Mutter',birthDate:isoYearsAgo(18),childPermissions:{showPhoto:false,allowPhotoChange:false,allowAbsence:false,allowChat:false,notifyEvents:true}}}]}});
+   assert.equal(turn18Save.status,200);
+
+   // Check Tim's workspace state at age 18: automatic adult graduation!
+   const tim18=(await lReq('state',{cookie:timJoin.cookie})).json;
+   assert.equal(tim18.data.studentProfile.ageYears,18,'Tim is now 18');
+   assert.equal(tim18.data.studentProfile.linkedChild,false,'Parental restrictions automatically lifted on 18th birthday');
+   assert.equal(tim18.data.studentProfile.graduatedAdult,true,'graduatedAdult badge automatically activated');
+   assert.equal(tim18.data.paymentReminders.length,1,'18yo graduated participant automatically unlocks own payments view');
+   assert.equal(tim18.data.adsState.eligible,true,'18yo graduated participant transitions to adult 18+ status');
+   assert.equal(tim18.data.adsState.showAds,true,'18yo graduated participant now has adult ad rules');
+   const unlockedMsg=await lReq('state',{method:'PUT',cookie:timJoin.cookie,body:{version:tim18.version,ops:[{entity:'message',value:{id:'msg-tim-18',group:gid18,text:'Мне исполнилось 18!'}}]}});
+   assert.equal(unlockedMsg.status,200,'18yo graduated participant can write in chat automatically without re-registering!');
+
+   // 18.4 Per-Administrator VIP Ad-Free Toggle in Owner Panel disables ads across ALL groups of that Administrator!
+   const vipOff=await lReq('owner/admin-ads',{cookie:ow.cookie,body:{userId:admId,adsDisabled:true}});
+   assert.equal(vipOff.status,200);
+   assert.equal(vipOff.json.adsDisabled,true);
+
+   const parDuringVip=(await lReq('state',{cookie:parOk.cookie})).json.data.adsState;
+   const stu19DuringVip=(await lReq('state',{cookie:stu19.cookie})).json.data.adsState;
+   assert.equal(parDuringVip.exemptByAdmin,true,'Parent sees exemptByAdmin=true');
+   assert.equal(parDuringVip.showAds,false,'0% ads for Parent when Owner disabled ads for this Admin');
+   assert.equal(stu19DuringVip.exemptByAdmin,true,'19yo participant sees exemptByAdmin=true');
+   assert.equal(stu19DuringVip.showAds,false,'0% ads for all participants in VIP Admin groups');
+
+   // Re-enable ads for that Admin -> ads resume for 18+ Parent & 19yo Student (and remain 0% for 16yo Mia & Admin & Coach)
+   assert.equal((await lReq('owner/admin-ads',{cookie:ow.cookie,body:{userId:admId,adsDisabled:false}})).status,200);
+   assert.equal((await lReq('state',{cookie:parOk.cookie})).json.data.adsState.showAds,true,'Ads active again for Parent');
+   assert.equal((await lReq('state',{cookie:stu16.cookie})).json.data.adsState.showAds,false,'Still 0% ads for 16yo Mia');
+
+   // Track impression & click counters in Owner Dashboard
+   assert.equal((await lReq('ads/event',{cookie:parOk.cookie,body:{kind:'impression'}})).status,200);
+   assert.equal((await lReq('ads/event',{cookie:parOk.cookie,body:{kind:'click'}})).status,200);
+
+   // 18.5 Paid 1-Year Ad-Free Pass (365 Days) via German IBAN GiroCode QR + Automatic Bank Webhook Unlock
+   assert.equal((await lReq('adfree/orders',{cookie:stu16.cookie,body:{}})).status,403,'16yo minor cannot buy ad-free because they already have 0% ads');
+   const ordRes=await lReq('adfree/orders',{cookie:parOk.cookie,body:{}});
+   assert.equal(ordRes.status,201,'Parent creates 1-year Ad-Free GiroCode order');
+   const adOrd=ordRes.json.order;
+   assert.equal(adOrd.kind,'adfree');
+   assert.equal(adOrd.mode,'iban');
+   assert.equal(adOrd.amountCents,299);
+   assert.ok(adOrd.code.startsWith('ST-')&&adOrd.qrSvgDataUrl.startsWith('data:image/svg+xml;base64,'),'GiroCode SVG QR generated');
+
+   const claimRes=await lReq(`adfree/orders/${adOrd.code}/claim`,{cookie:parOk.cookie,body:{}});
+   assert.equal(claimRes.status,200);
+   assert.ok(claimRes.json.order.claimedAt>0);
+
+   // Bank incoming webhook automatically matches ST-XXXXXX and unlocks 365 days Ad-Free!
+   const bankRes=await fetch(`${legBase}/api/webhooks/bank-incoming`,{
+    method:'POST',
+    headers:{'Content-Type':'application/json','Authorization':'Bearer '+webhookSecret},
+    body:JSON.stringify({transactions:[{amount:'2.99',currency:'EUR',reference:`StepTogether ${adOrd.code} Werbefrei`,senderName:'Olga Mutter'}]})
+   });
+   assert.equal(bankRes.status,200);
+   const bankJson=await bankRes.json();
+   assert.equal(bankJson.unlockedCount,1,'Bank webhook matched Ad-Free GiroCode transfer');
+
+   const parAfterPaid=(await lReq('state',{cookie:parOk.cookie})).json.data.adsState;
+   assert.equal(parAfterPaid.adFreeActive,true,'Parent 1-year Ad-Free pass is now active');
+   assert.equal(parAfterPaid.showAds,false,'Ads completely disabled for paid Parent');
+   assert.ok(parAfterPaid.adFreeUntilMs>=Date.now()+364*86400000,'Ad-Free valid for full 365 days');
+
+   const finalOwDash=(await lReq('owner/dashboard',{cookie:ow.cookie})).json;
+   assert.equal(finalOwDash.stats.adFreeActiveUsers,1,'Owner dashboard counts 1 active Ad-Free subscriber');
+   assert.equal(finalOwDash.stats.adFreeRevenueCents,299,'Owner dashboard tracks 2,99 EUR Ad-Free revenue');
+   assert.equal(finalOwDash.stats.adsImpressions,1,'Owner dashboard tracks ad impressions');
+   assert.equal(finalOwDash.stats.adsClicks,1,'Owner dashboard tracks ad clicks');
+  }finally{
+   await legApp.close();
+   rmSync(legDir,{recursive:true,force:true});
   }
  }
 

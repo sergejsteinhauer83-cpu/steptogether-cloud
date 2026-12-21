@@ -6,14 +6,14 @@ import {createReadStream,existsSync,mkdirSync,readFileSync,statSync,unlinkSync,w
 import {gzipSync,inflateRawSync} from 'node:zlib';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {initWorkspace,getWorkspaceState,saveWorkspaceState,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,buildGroupChatCandidates,hydratePollObject,normalizeNoticeAudiences,resolveNoticeTargetUserIds,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword,encryptStoredBlob,decryptStoredBlob,encryptStoredText,decryptStoredText} from './workspace-state.mjs';
+import {initWorkspace,getWorkspaceState,saveWorkspaceState,computeAgeYears,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,buildGroupChatCandidates,hydratePollObject,normalizeNoticeAudiences,resolveNoticeTargetUserIds,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword,encryptStoredBlob,decryptStoredBlob,encryptStoredText,decryptStoredText} from './workspace-state.mjs';
 import {initPush,createPushService,pushText} from './web-push.mjs';
 import {initTranslationCache,normalizeAppLang,CHAT_TRANSLATION_ENABLED,translateText,translateBatch,buildStateTranslationsMap,localizeStateDataForLang} from './translate.mjs';
 import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {BREVO_DAILY_LIMIT,RESET_COOLDOWN_MS,buildPasswordResetEmail,computeActiveQueueEta,getCloudMailConfig,isBrevoQuotaError,nextUtcMidnightMs,readMailQuotaState,sendBrevoOrConfiguredMail,sendConfiguredMail,utcDayKey,writeMailQuotaState} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
-import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,initCloudSchema,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordDownload,sanitizeStoreHttpsUrl} from './supabase-sync.mjs';
+import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,sanitizeStoreHttpsUrl,setAdminAdsDisabled} from './supabase-sync.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
 const digest=v=>createHash('sha256').update(v).digest('hex'),id=()=>randomUUID(),token=()=>randomBytes(32).toString('base64url');
 const rights=['createEvents','editOwn','editAll','inviteParents','inviteStudents','managePayments','manageAttendance','viewParentPhones','deleteGroups'];
@@ -78,6 +78,9 @@ const assets={
  '/auth.js':'auth.js','/auth-locales.js':'auth-locales.js',
  '/owner':'owner.html','/owner/':'owner.html','/owner.js':'owner.js','/owner-manifest.webmanifest':'owner-manifest.webmanifest',
  '/owner-favicon.png':'owner-favicon.png','/owner-icon-192.png':'owner-icon-192.png','/owner-icon-512.png':'owner-icon-512.png',
+ '/impressum':'legal.html','/impressum/':'legal.html','/privacy':'legal.html','/privacy/':'legal.html',
+ '/datenschutz':'legal.html','/datenschutz/':'legal.html','/legal':'legal.html','/legal/':'legal.html',
+ '/legal.js':'legal.js','/legal.css':'legal.css',
  '/manifest.webmanifest':'manifest.webmanifest','/favicon.ico':'app/steptogether-favicon.png',
  '/app/':'app/index.html','/app/i18n.js':'app/i18n.js','/app/style.css':'app/style.css',
  '/app/app.js':'app/app.js','/app/bridge.js':'app/bridge.js','/app/boot.js':'app/boot.js',
@@ -465,16 +468,18 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    }
    let mDet={};try{mDet=JSON.parse(m.details||'{}')||{}}catch{}
    const sameChildOf=mDet.sameChildOf||'';
-   const cPerms=normalizeChildPermissions(mDet.childPermissions);
+   const cAge=computeAgeYears(mDet.birthDate);
+   const cGraduated=cAge!==null&&cAge>=18;
+   const cPerms=cGraduated?normalizeChildPermissions({}):normalizeChildPermissions(mDet.childPermissions);
    const isChildUser=user.email==='child-'+mid+'@invite.local'||(Boolean(sameChildOf)&&user.email==='child-'+sameChildOf+'@invite.local');
    const isPartnerParent=m.user_id!==user.id&&all('SELECT details FROM memberships WHERE user_id=? AND group_id=? AND role=?',user.id,m.group_id,'parent').some(r=>{try{return JSON.parse(r.details||'{}').linkedFrom===mid}catch{return false}});
    const isOwnParent=m.user_id===user.id||isPartnerParent;
    if(write){
-    if(isChildUser&&!cPerms.allowPhotoChange)return false;
+    if(isChildUser&&!cGraduated&&!cPerms.allowPhotoChange)return false;
     return isOwnParent||isChildUser;
    }
    if(isOwnParent)return true;
-   if(!cPerms.showPhoto)return false;
+   if(!cGraduated&&!cPerms.showPhoto)return false;
    if(isChildUser||m.owner_id===user.id)return true;
    return Boolean(get('SELECT 1 FROM memberships WHERE user_id=? AND group_id=?',user.id,m.group_id));
   }
@@ -767,6 +772,10 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  }
  function notifyQuotaUnlocked(info){
   if(!info?.userId||info.alreadyPaid||info.unlocked===false)return;
+  if(info.kind==='adfree'){
+   broadcastToUsers([info.userId],{kind:'adfree-unlocked',untilMs:info.untilMs||0,ts:Date.now()});
+   return;
+  }
   const isGroup=info.kind!=='coach';
   const maxStr=String(info.newMax||'');
   broadcastToUsers([info.userId],{kind:'quota-unlocked',limitKind:info.kind,newMax:info.newMax,ts:Date.now()});
@@ -825,6 +834,21 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     return response(res,200,{ok:true,available:meta.available,versionCode:meta.versionCode,versionName:meta.versionName,packageName:meta.packageName||dist.androidPackage,size:meta.size,updatedAt:meta.updatedAt,apkUrl:meta.available?'/download/StepTogether.apk':'',googlePlayUrl:dist.googlePlayUrl||'',appleStoreUrl:dist.appleStoreUrl||'',macStoreUrl:dist.macStoreUrl||''});
    }
    if(route==='/api/subscription-plan'&&req.method==='GET')return response(res,200,getPublicSubscriptionPlan(db));
+   if(route==='/api/legal-info'&&req.method==='GET'){
+    const la=getLegalAndAdsConfig(db);
+    return response(res,200,{
+     ok:true,
+     ownerName:la.ownerName,
+     email:la.email,
+     address:la.address,
+     phone:la.phone,
+     vatNote:la.vatNote,
+     mediaRetentionDays:la.mediaRetentionDays,
+     adsEnabled:la.adsEnabled,
+     adsMode:la.adsMode,
+     adFreeYearFormatted:la.adFreeYearFormatted
+    });
+   }
    if(route==='/api/app-link'&&req.method==='GET'){const invite=str(url.searchParams.get('invite'),100);if(invite&&!get('SELECT hash FROM invites WHERE hash=? AND revoked=0',digest(invite)))fail(400,'invalid_invite');const dist=getAppDistributionConfig(db);const hasApk=Boolean(downloadAPK&&statSync(downloadAPK,{throwIfNoEntry:false})?.isFile());return response(res,200,{url:homeIdentity.appLink(publicOrigin||origin,invite),schemeUrl:'steptogether://open'+(invite?'?invite='+encodeURIComponent(invite):''),androidPackage:dist.androidPackage,googlePlayUrl:dist.googlePlayUrl,appleStoreUrl:dist.appleStoreUrl,macStoreUrl:dist.macStoreUrl,directApkUrl:hasApk?'/download/StepTogether.apk':''})}
    if(route==='/api/invite-info'&&req.method==='GET'){
     const rawTok=str(url.searchParams.get('token'),100);
@@ -893,7 +917,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        if(!fn&&r.child){const pts=String(r.child).trim().split(/\s+/);fn=pts[0]||'';ln=pts.slice(1).join(' ')}
        const full=[fn,ln].filter(Boolean).join(' ').trim();
        const key=full.toLowerCase();
-       if(fn&&ln&&!seenFam.has(key)){seenFam.add(key);familyChildren.push({firstName:fn,lastName:ln,fullName:full})}
+       if(fn&&ln&&!seenFam.has(key)){seenFam.add(key);familyChildren.push({firstName:fn,lastName:ln,fullName:full,birthDate:String(d.birthDate||'').trim()})}
       }
      }
      authMeta={
@@ -1308,6 +1332,57 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(resQ.unlocked)notifyQuotaUnlocked(resQ);
      await cloudSync.flush();return response(res,200,{ok:true,quota:resQ.quota});
     }
+    if(route==='/api/owner/legal-ads'&&req.method==='POST'){
+     const b=await body(req);
+     if(b.ownerName!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('legal_owner_name',?)",str(b.ownerName,140)||'Sergej Steinhauer');
+     if(b.email!==undefined){
+      const le=str(b.email,254).toLowerCase();
+      if(le&&!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(le))fail(400,'invalid_email');
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('legal_email',?)",le||'steptogether2027@gmail.com');
+     }
+     if(b.address!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('legal_address',?)",str(b.address,400));
+     if(b.phone!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('legal_phone',?)",str(b.phone,60));
+     if(b.vatNote!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('legal_vat_note',?)",str(b.vatNote,240));
+     if(b.adsEnabled!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('ads_enabled',?)",b.adsEnabled===true||b.adsEnabled==='1'?'1':'0');
+     if(b.adsMode!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('ads_mode',?)",b.adsMode==='admob'?'admob':'custom');
+     if(b.maxPerDay!==undefined){
+      const mx=Math.max(1,Math.min(20,Math.trunc(Number(b.maxPerDay)||3)));
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('ads_max_per_day',?)",String(mx));
+     }
+     if(b.delaySeconds!==undefined){
+      const dl=Math.max(0,Math.min(600,Math.trunc(Number(b.delaySeconds)??20)));
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('ads_delay_seconds',?)",String(dl));
+     }
+     if(b.skipSeconds!==undefined){
+      const sk=Math.max(0,Math.min(30,Math.trunc(Number(b.skipSeconds)??5)));
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('ads_skip_seconds',?)",String(sk));
+     }
+     if(b.cooldownMinutes!==undefined){
+      const cm=Math.max(0,Math.min(1440,Math.trunc(Number(b.cooldownMinutes)??180)));
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('ads_cooldown_minutes',?)",String(cm));
+     }
+     if(b.bannerTitle!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('ads_banner_title',?)",str(b.bannerTitle,140));
+     if(b.bannerText!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('ads_banner_text',?)",str(b.bannerText,400));
+     if(b.bannerUrl!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('ads_banner_url',?)",sanitizeStoreHttpsUrl(b.bannerUrl));
+     if(b.bannerImageUrl!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('ads_banner_image_url',?)",sanitizeStoreHttpsUrl(b.bannerImageUrl));
+     if(b.admobClient!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('ads_admob_client',?)",str(b.admobClient,80));
+     if(b.admobSlot!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('ads_admob_slot',?)",str(b.admobSlot,80));
+     if(b.adFreeYearPrice!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('adfree_year_price',?)",str(b.adFreeYearPrice,30)||'2,99');
+     await cloudSync.flush();
+     const connectedUids=[...new Set([...sseClients].map(c=>c.userId).filter(Boolean))];
+     if(connectedUids.length)broadcastToUsers(connectedUids,{kind:'state',ts:Date.now()});
+     return response(res,200,{ok:true,legalAds:getLegalAndAdsConfig(db)});
+    }
+    if(route==='/api/owner/admin-ads'&&req.method==='POST'){
+     const b=await body(req),uid=str(b.userId,100);
+     if(!get("SELECT id FROM users WHERE id=? AND base_role='coach'",uid))fail(404,'not_found');
+     const adsDisabled=setAdminAdsDisabled(db,uid,Boolean(b.adsDisabled));
+     await cloudSync.flush();
+     for(const g of all('SELECT id FROM groups WHERE owner_id=?',uid)){
+      broadcastToGroup(g.id,{kind:'state',groupId:g.id,ts:Date.now()});
+     }
+     return response(res,200,{ok:true,userId:uid,adsDisabled});
+    }
     if(route==='/api/owner/subscription'&&req.method==='POST'){
      const b=await body(req),uid=str(b.userId,100),action=str(b.action,30);
      if(!get("SELECT id FROM users WHERE id=? AND base_role='coach'",uid))fail(404,'not_found');
@@ -1324,11 +1399,19 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    if(route==='/api/register'&&req.method==='POST'){
     limited(req,'auth',20);const b=await body(req),email=str(b.email,254).toLowerCase(),firstName=str(b.firstName,100),lastName=str(b.lastName,100),phone=str(b.phone,40),name=(firstName||lastName)?[firstName,lastName].filter(Boolean).join(' '):str(b.name,100),password=b.password;
     if(!name||!/^\S+@\S+\.\S+$/.test(email)||typeof password!=='string'||password.length<4||password.length>128)fail(400,'invalid_registration');
+    const rawBirth=str(b.birthDate,10);
+    let cleanBirth='';
+    if(b.enforceAgeGate===true||rawBirth){
+     const age=computeAgeYears(rawBirth);
+     if(age===null)fail(400,'birthdate_required');
+     if(age<18)fail(400,'adult_18_required',{minAge:18,age});
+     cleanBirth=rawBirth;
+    }
     const invitation=b.invite?get('SELECT * FROM invites WHERE hash=? AND revoked=0',digest(str(b.invite,100))):null;if(b.invite&&!invitation)fail(400,'invalid_invite');
     const salt=randomBytes(16).toString('hex'),hash=await hashPassword(password,salt),uid=id(),baseRole=invitation?'member':'coach';
     try{run('INSERT INTO users(id,email,name,salt,password_hash,base_role,created_at) VALUES(?,?,?,?,?,?,?)',uid,email,name,salt,hash,baseRole,Date.now())}catch{fail(409,'account_unavailable')}
     if(baseRole==='coach')createInitialCoachSubscription(db,uid);
-    if(firstName&&lastName){const pkey=baseRole==='coach'?'coachProfile':'parentProfile';run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',uid,JSON.stringify({[pkey]:{firstName,lastName,phone,birthDate:'',shareBirthday:false}}))}
+    if((firstName&&lastName)||cleanBirth){const pkey=baseRole==='coach'?'coachProfile':'parentProfile';run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',uid,JSON.stringify({[pkey]:{firstName:firstName||name,lastName,phone,birthDate:cleanBirth,shareBirthday:false}}))}
     return session(req,res,{id:uid,email,name});
    }
    if(route==='/api/login'&&req.method==='POST'){
@@ -1377,8 +1460,30 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     const childPw=typeof b.password==='string'?b.password:'';
     if(linkedChild&&b.password!==undefined&&b.password!==''&&(typeof b.password!=='string'||b.password.length<4||b.password.length>128))fail(400,'invalid_registration');
     const childFirst=str(b.childFirstName,100),childLast=str(b.childLastName,100);
+    const rawBirth=str(b.birthDate,10),rawChildBirth=str(b.childBirthDate,10);
+    let cleanAdultBirth='',cleanChildBirth='';
+    if(!linkedChild){
+     if(i.role==='student'){
+      if(b.enforceAgeGate===true||rawBirth){
+       const sAge=computeAgeYears(rawBirth);
+       if(sAge===null)fail(400,'birthdate_required');
+       if(sAge<16)fail(400,'underage_require_parent',{minAge:16,age:sAge});
+       cleanAdultBirth=rawBirth;
+      }
+     }else if(b.enforceAgeGate===true||rawBirth){
+      const aAge=computeAgeYears(rawBirth);
+      if(aAge===null)fail(400,'birthdate_required');
+      if(aAge<18)fail(400,'adult_18_required',{minAge:18,age:aAge});
+      cleanAdultBirth=rawBirth;
+     }
+     if(i.role==='parent'&&!isPartnerInvite&&(b.enforceAgeGate===true||rawChildBirth)){
+      const cAge=computeAgeYears(rawChildBirth);
+      if(cAge===null)fail(400,'child_birthdate_required');
+      cleanChildBirth=rawChildBirth;
+     }
+    }
     const name=linkedChild?.child||`${firstName} ${lastName}`,child=i.role==='parent'&&childFirst?[childFirst,childLast].filter(Boolean).join(' '):'';
-    const childDetails=i.role==='parent'&&childFirst?JSON.stringify({firstName:childFirst,lastName:childLast,birthDate:'',shareBirthday:false,shareBirthdayGroup:false}):'{}';
+    const childDetails=i.role==='parent'&&childFirst?JSON.stringify({firstName:childFirst,lastName:childLast,birthDate:cleanChildBirth,shareBirthday:false,shareBirthdayGroup:false}):'{}';
     let user=identity(req);
     const gOwnerForJoin=i.role==='assistant'?get('SELECT owner_id FROM groups WHERE id=?',i.group_id)?.owner_id:null;
     if(!linkedChild&&i.role==='parent'){
@@ -1417,7 +1522,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     }else if(gOwnerForJoin&&!isExistingAssistantOfOwner(db,gOwnerForJoin,user.id)){
      const q=getAdminQuotaStatus(db,gOwnerForJoin);if(q.coachesUsed>=q.maxCoaches)fail(403,'coach_limit_reached',{quota:q});
     }
-    if(!linkedChild&&firstName&&lastName){const existingPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;const prefs=existingPrefs?JSON.parse(existingPrefs):{};if(i.role==='parent'){prefs.parentProfile={...(prefs.parentProfile||{}),firstName:prefs.parentProfile?.firstName||firstName,lastName:prefs.parentProfile?.lastName||lastName,phone:joinPhone||prefs.parentProfile?.phone||'',phone2:joinPhone2||prefs.parentProfile?.phone2||'',phone2Label:joinPhone2?(joinPhone2Label||prefs.parentProfile?.phone2Label||''):(prefs.parentProfile?.phone2Label||''),birthDate:prefs.parentProfile?.birthDate||'',shareBirthday:Boolean(prefs.parentProfile?.shareBirthday)}}else{if(i.role==='student')prefs.studentProfile={...(prefs.studentProfile||{}),firstName,lastName};if(joinPhone)prefs.phone=joinPhone}run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs))}
+    if(!linkedChild&&firstName&&lastName){const existingPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;const prefs=existingPrefs?JSON.parse(existingPrefs):{};if(i.role==='parent'){prefs.parentProfile={...(prefs.parentProfile||{}),firstName:prefs.parentProfile?.firstName||firstName,lastName:prefs.parentProfile?.lastName||lastName,phone:joinPhone||prefs.parentProfile?.phone||'',phone2:joinPhone2||prefs.parentProfile?.phone2||'',phone2Label:joinPhone2?(joinPhone2Label||prefs.parentProfile?.phone2Label||''):(prefs.parentProfile?.phone2Label||''),birthDate:cleanAdultBirth||prefs.parentProfile?.birthDate||'',shareBirthday:Boolean(prefs.parentProfile?.shareBirthday)}}else{if(i.role==='student')prefs.studentProfile={...(prefs.studentProfile||{}),firstName,lastName,birthDate:cleanAdultBirth||prefs.studentProfile?.birthDate||''};if(joinPhone)prefs.phone=joinPhone}run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs))}
     if(isPartnerInvite){
      const sourceParentId=i.child_id.slice(8);
      const srcRows=all("SELECT * FROM memberships WHERE user_id=? AND role='parent'",sourceParentId);
@@ -2029,6 +2134,39 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const children=all('SELECT group_id,child FROM memberships WHERE user_id=? AND role=?',user.id,'parent');return response(res,200,{user,groups,events,members,children});
     }
     if(route==='/api/groups'&&req.method==='POST'){if(user.base_role!=='coach')fail(403,'forbidden');const q=getAdminQuotaStatus(db,user.id);if(q.groupsUsed>=q.maxGroups)fail(403,'group_limit_reached',{quota:q});const b=await body(req),name=str(b.name,100);if(!name)fail(400,'invalid');const gid=id();run('INSERT INTO groups(id,owner_id,name) VALUES(?,?,?)',gid,user.id,name);return response(res,201,{id:gid,name})}
+    if(route==='/api/ads/event'&&req.method==='POST'){
+     const b=await body(req,4096);
+     const evKind=(b?.type==='click'||b?.kind==='click')?'click':'impression';
+     const st=getWorkspaceState(db,user);
+     if(st?.data?.adsState?.eligible){
+      recordAdEvent(db,evKind);
+     }
+     return response(res,200,{ok:true});
+    }
+    if(route==='/api/adfree/orders'&&req.method==='POST'){
+     const st0=getWorkspaceState(db,user);
+     if(!st0?.data?.adsState?.eligible)fail(403,'forbidden');
+     const order=createOrReuseAddonOrder(db,user,{kind:'adfree',qty:1});
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,201,{order,state:{...state,appearance}});
+    }
+    const adFreeOrderMatch=route.match(/^\/api\/adfree\/orders\/(ST-[A-Za-z0-9]{6})(?:\/(claim))?$/);
+    if(adFreeOrderMatch){
+     const code=adFreeOrderMatch[1].toUpperCase(),subAct=adFreeOrderMatch[2]||'';
+     if(!subAct&&req.method==='GET'){
+      const order=getAddonOrderForUser(db,user.id,code);
+      if(!order||order.kind!=='adfree')fail(404,'not_found');
+      return response(res,200,{order,adFree:getUserAdFreeRecord(db,user.id)});
+     }
+     if(subAct==='claim'&&req.method==='POST'){
+      await body(req).catch(()=>({}));
+      const order=claimAddonOrderSent(db,user.id,code);
+      const state=getWorkspaceState(db,user);
+      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+      return response(res,200,{order,state:{...state,appearance}});
+     }
+    }
     if(route==='/api/quota'&&req.method==='GET'){
      if(user.base_role!=='coach')fail(403,'forbidden');
      return response(res,200,{quota:getAdminQuotaStatus(db,user.id)});
@@ -2253,7 +2391,13 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        ownedKeys.set('child-'+canonId,childFull);
       }
      }else{
-      const linkedMatch=String(user.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/);if(linkedMatch)fail(403,'forbidden');
+      const linkedMatch=String(user.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/);
+      if(linkedMatch){
+       const rootRowForPay=get('SELECT details FROM memberships WHERE id=?',linkedMatch[1]);
+       let rDet={};try{rDet=JSON.parse(rootRowForPay?.details||'{}')||{}}catch{}
+       const rAge=computeAgeYears(rDet.birthDate);
+       if(rAge===null||rAge<18)fail(403,'forbidden');
+      }
       if(linkedMatch){
        const rootId=linkedMatch[1];
        ownedKeys.set('child-'+rootId,user.name);
@@ -2610,6 +2754,13 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
         break;
        }
       }
+      const rawChildBirth=str(b?.childBirthDate,10);
+      if(rawChildBirth){
+       if(computeAgeYears(rawChildBirth)===null)fail(400,'child_birthdate_required');
+       birthDate=rawChildBirth;
+      }else if(b?.enforceAgeGate===true&&!birthDate){
+       fail(400,'child_birthdate_required');
+      }
       const detObj={firstName,lastName,birthDate,shareBirthday};
       if(sameChildOf)detObj.sameChildOf=sameChildOf;
       run('INSERT INTO memberships(id,user_id,group_id,role,child,details) VALUES(?,?,?,?,?,?)',id(),user.id,inv.group_id,'parent',fullChild,JSON.stringify(detObj));
@@ -2682,6 +2833,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      });
      if(dup)fail(409,'duplicate_child');
      const rawBirth=str(b?.birthDate,20);
+     if((b?.enforceAgeGate===true||rawBirth)&&computeAgeYears(rawBirth)===null)fail(400,'child_birthdate_required');
      const birthDate=/^\d{4}-\d{2}-\d{2}$/.test(rawBirth)?rawBirth:'';
      const shareBirthday=Boolean(b?.shareBirthday);
      const shareBirthdayGroup=Boolean(b?.shareBirthdayGroup);
@@ -3458,7 +3610,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    const inlineStyle=(route.startsWith('/app/')||route.startsWith('/owner'))?" 'unsafe-inline'":'';
    const fullPath=path.join(base,'public',file),st=statSync(fullPath);
    const etag=`"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`;
-   const csp=`default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; script-src 'self'${inlineScript}; style-src 'self'${inlineStyle}; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'`;
+   const csp=`default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob:; script-src 'self'${inlineScript}; style-src 'self'${inlineStyle}; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'`;
    const ext=path.extname(file);
    const cacheHeader=ext==='.png'?'public, max-age=86400':'no-cache';
    if(req.headers['if-none-match']===etag){res.writeHead(304,{'ETag':etag,'Cache-Control':cacheHeader,'Vary':'Accept-Encoding','Content-Security-Policy':csp});res.end();return}

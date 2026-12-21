@@ -1,10 +1,23 @@
 import {createCipheriv,createDecipheriv,createHash,randomBytes} from 'node:crypto';
-import {getAdminQuotaStatus} from './supabase-sync.mjs';
+import {getAdminQuotaStatus,getLegalAndAdsConfig,getUserAdFreeRecord,isAdminAdsDisabled,listAllAddonOrders} from './supabase-sync.mjs';
 const json=(v,fallback={})=>{try{return JSON.parse(v||'null')??fallback}catch{return fallback}};
 const deny=(message='forbidden',status=403)=>{const e=new Error(message);e.status=status;throw e};
 const cleanCtrl=s=>s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'');
 const text=(v,max=200)=>typeof v==='string'?cleanCtrl(v).trim().slice(0,max):'';
 const validPhone=v=>{const s=String(v||'').trim();return /^\+?[\d\s().-]{6,35}$/.test(s)&&s.replace(/\D/g,'').length>=6};
+export function computeAgeYears(birthDate,refIso=''){
+ const s=typeof birthDate==='string'?birthDate.trim():'';
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(s))return null;
+ const [by,bm,bd]=s.split('-').map(Number);
+ const chk=new Date(Date.UTC(by,bm-1,bd));
+ if(chk.getUTCFullYear()!==by||chk.getUTCMonth()+1!==bm||chk.getUTCDate()!==bd)return null;
+ const todayStr=/^\d{4}-\d{2}-\d{2}$/.test(refIso)?refIso:new Date().toISOString().slice(0,10);
+ if(s<'1900-01-01'||s>todayStr)return null;
+ const [ty,tm,td]=todayStr.split('-').map(Number);
+ let age=ty-by;
+ if(tm<bm||(tm===bm&&td<bd))age-=1;
+ return age>=0&&age<=125?age:null;
+}
 export function normalizeChildPermissions(raw){
  const p=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
  return{
@@ -15,11 +28,14 @@ export function normalizeChildPermissions(raw){
   allowPasswordChange:p.allowPasswordChange!==false
  };
 }
-export function getLinkedChildPermissions(db,user){
+export function getLinkedChildPermissions(db,user,refIso=''){
  const m=String(user?.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/);
  if(!m)return null;
  const row=db.prepare('SELECT details FROM memberships WHERE id=?').get(m[1]);
- return normalizeChildPermissions(json(row?.details).childPermissions);
+ const det=json(row?.details);
+ const age=computeAgeYears(det.birthDate,refIso);
+ if(age!==null&&age>=18)return null;
+ return normalizeChildPermissions(det.childPermissions);
 }
 function getChildPwKey(db,createIfMissing=false){
  let hex=db.prepare("SELECT value FROM platform_settings WHERE key='child_pw_cipher_key'").get()?.value||'';
@@ -464,7 +480,7 @@ export function getWorkspaceState(db,user){
    coachId:groupObj?.owner_id,
    coachName:db.prepare('SELECT name FROM users WHERE id=?').get(groupObj?.owner_id)?.name||'',
    firstName:resolvedChildFirst,lastName:resolvedChildLast,
-   birthDate:visible?details.birthDate||'':'',shareBirthday:!!details.shareBirthday,
+   birthDate:visible?details.birthDate||'':'',ageYears:computeAgeYears(details.birthDate),shareBirthday:!!details.shareBirthday,
    shareBirthdayGroup:!!details.shareBirthdayGroup,
    ...(role==='parent'?{phoneConnected:Boolean(cu),hasPassword:Boolean(cPrefs.childPasswordSet),childPassword:cPrefs.childPasswordSet?decryptChildPassword(db,cPrefs.childPasswordEnc||''):'',childPermissions:childPerms,loginName:[details.firstName,details.lastName].filter(Boolean).join(' ').trim()||m.child}:{}),
    kind:'child'
@@ -551,7 +567,7 @@ export function getWorkspaceState(db,user){
    allGroupIds:stuGroupIdsByUser.get(m.user_id)||[m.group_id].filter(Boolean),
    coachId:groupObj?.owner_id,
    coachName:db.prepare('SELECT name FROM users WHERE id=?').get(groupObj?.owner_id)?.name||'',
-   firstName:stuFirst,lastName:stuLast,birthDate:'',shareBirthday:false,
+   firstName:stuFirst,lastName:stuLast,birthDate:(role==='teacher'||role==='assistant')?(stuPrefs.birthDate||''):'',ageYears:computeAgeYears(stuPrefs.birthDate),shareBirthday:false,
    kind:'student'
   };
  });
@@ -618,7 +634,12 @@ export function getWorkspaceState(db,user){
    }
   }
  }
- const isLinkedChildAccount=role==='student'&&/^child-([a-zA-Z0-9_-]+)@invite\.local$/.test(String(user.email||''));
+ const linkedChildRawMatch=role==='student'?String(user.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/):null;
+ const rootParentRowForStu=linkedChildRawMatch?db.prepare('SELECT child,details FROM memberships WHERE id=?').get(linkedChildRawMatch[1]):null;
+ const rootDetForStu=rootParentRowForStu?json(rootParentRowForStu.details):{};
+ const linkedChildAgeYears=linkedChildRawMatch?computeAgeYears(rootDetForStu.birthDate):null;
+ const isGraduatedAdultStudent=Boolean(linkedChildRawMatch&&linkedChildAgeYears!==null&&linkedChildAgeYears>=18);
+ const isLinkedChildAccount=Boolean(linkedChildRawMatch&&!isGraduatedAdultStudent);
  const linkedChildPerms=isLinkedChildAccount?getLinkedChildPermissions(db,user):null;
  const events=rawEvents.map(e=>{
   const det=json(e.details);
@@ -680,7 +701,7 @@ export function getWorkspaceState(db,user){
  }
  const groupPayPalUrls=(role==='teacher'||role==='assistant')?resolvedGroupPayPal:{};
  const defaultPayPalUrl=(role==='teacher'||role==='assistant')?(myDefaultPP||resolvedGroupPayPal[groups[0]?.id]||''):'';
- const isLinkedChildStudent=role==='student'&&/^child-([a-zA-Z0-9_-]+)@invite\.local$/.test(String(user.email||''));
+ const isLinkedChildStudent=isLinkedChildAccount;
  const userRowCache=new Map();
  const getUserRow=uid=>{
   if(!uid)return null;
@@ -848,22 +869,53 @@ export function getWorkspaceState(db,user){
  const adminQuota=role==='teacher'?getAdminQuotaStatus(db,user.id):null;
  const parentPhotoKey=role==='parent'?('parent-'+user.id):'';
  const parentPhotoUrl=parentPhotoKey?photoUrlFor(parentPhotoKey):'';
- const parentProfileOut={...(prefs.parentProfile||{firstName:user.name,lastName:''}),...(parentPhotoKey?{photoKey:parentPhotoKey,photoUrl:parentPhotoUrl}:{})};
+ const parentProfileBase=prefs.parentProfile||{firstName:user.name,lastName:''};
+ const parentProfileOut={...parentProfileBase,ageYears:computeAgeYears(parentProfileBase.birthDate||''),...(parentPhotoKey?{photoKey:parentPhotoKey,photoUrl:parentPhotoUrl}:{})};
  const groupPhotos=Object.fromEntries(groups.map(g=>[g.id,photoUrlFor('grpphoto-'+g.id)]));
  const ownedGroupIds=groups.filter(g=>g.owner_id===user.id).map(g=>g.id);
- const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,groupChats,groupChatCandidates,groupChatAuthorPhotos,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,groupBirthdays,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),groupPhotos,ownedGroupIds,adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:parentProfileOut,coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,shareBirthday:c.shareBirthday,shareBirthdayGroup:Boolean(c.shareBirthdayGroup)}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
+ const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,groupChats,groupChatCandidates,groupChatAuthorPhotos,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,groupBirthdays,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),groupPhotos,ownedGroupIds,adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:parentProfileOut,coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,ageYears:c.ageYears??computeAgeYears(c.birthDate||''),shareBirthday:c.shareBirthday,shareBirthdayGroup:Boolean(c.shareBirthdayGroup)}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
  if(role==='assistant'){
   const assistantPhotoKey='assistant-'+user.id;
   data.assistantProfile={id:user.id,name:user.name,photoKey:assistantPhotoKey,photoUrl:photoUrlFor(assistantPhotoKey)};
  }
  if(role==='student'){
-  const linkedMatch=String(user.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/);
+  const linkedMatch=linkedChildRawMatch;
   const studentPhotoKey=linkedMatch?'child-'+linkedMatch[1]:'student-'+user.id;
-  const rootParentRow=linkedMatch?db.prepare('SELECT child,details FROM memberships WHERE id=?').get(linkedMatch[1]):null;
-  const rootDet=rootParentRow?json(rootParentRow.details):{};
-  const cPerms=linkedMatch?normalizeChildPermissions(rootDet.childPermissions):normalizeChildPermissions({});
+  const rootDet=rootDetForStu;
+  const cPerms=isLinkedChildAccount?normalizeChildPermissions(rootDet.childPermissions):normalizeChildPermissions({});
   const loginName=linkedMatch?([rootDet.firstName,rootDet.lastName].filter(Boolean).join(' ').trim()||user.name):'';
-  data.studentProfile={id:user.id,name:user.name,loginName,hasPassword:Boolean(prefs.childPasswordSet),linkedChild:Boolean(linkedMatch),childPermissions:cPerms,group:groups[0]?.id||'',groupIds:groups.map(g=>g.id),groupList:groups.map(g=>({id:g.id,name:g.name})),groupName:groups.map(g=>g.name).join(' · '),photoKey:studentPhotoKey,photoUrl:(!linkedMatch||cPerms.showPhoto)?photoUrlFor(studentPhotoKey):''};
+  const stuBirthDate=linkedMatch?(rootDet.birthDate||''):(prefs.studentProfile?.birthDate||'');
+  const stuAgeYears=linkedMatch?linkedChildAgeYears:computeAgeYears(stuBirthDate);
+  data.studentProfile={id:user.id,name:user.name,loginName,hasPassword:Boolean(prefs.childPasswordSet),linkedChild:isLinkedChildAccount,graduatedAdult:isGraduatedAdultStudent,birthDate:stuBirthDate,ageYears:stuAgeYears,childPermissions:cPerms,group:groups[0]?.id||'',groupIds:groups.map(g=>g.id),groupList:groups.map(g=>({id:g.id,name:g.name})),groupName:groups.map(g=>g.name).join(' · '),photoKey:studentPhotoKey,photoUrl:(!isLinkedChildAccount||cPerms.showPhoto)?photoUrlFor(studentPhotoKey):''};
+ }
+ {
+  const legalAds=getLegalAndAdsConfig(db);
+  const stuAge=role==='student'?(data.studentProfile?.ageYears??null):null;
+  const eligibleAdult=role==='parent'||(role==='student'&&!isLinkedChildAccount&&stuAge!==null&&stuAge>=18);
+  const exemptByAdmin=groups.length>0&&groups.some(g=>isAdminAdsDisabled(db,g.owner_id));
+  const adFreeRec=eligibleAdult?getUserAdFreeRecord(db,user.id):{active:false,untilMs:0};
+  const activeAdFreeOrders=eligibleAdult?listAllAddonOrders(db).filter(o=>o.userId===user.id&&o.kind==='adfree'&&o.status!=='paid'&&o.status!=='cancelled').slice(0,3).map(o=>({code:o.code,mode:o.mode,status:o.status,amountCents:o.amountCents,amountFormatted:o.amountFormatted,claimedAt:o.claimedAt||0,createdAt:o.createdAt||0})):[];
+  const hasCreative=legalAds.adsMode==='admob'?Boolean(legalAds.admobClient):Boolean(legalAds.bannerTitle||legalAds.bannerText||legalAds.bannerImageUrl);
+  const showAds=Boolean(eligibleAdult&&!exemptByAdmin&&!adFreeRec.active&&legalAds.adsEnabled&&hasCreative);
+  data.adsState={
+   eligible:eligibleAdult,
+   exemptByAdmin,
+   adFreeActive:adFreeRec.active,
+   adFreeUntilMs:adFreeRec.untilMs||0,
+   showAds,
+   mode:showAds?legalAds.adsMode:'none',
+   maxPerDay:legalAds.maxPerDay,
+   delaySeconds:legalAds.delaySeconds,
+   skipSeconds:legalAds.skipSeconds,
+   cooldownMinutes:legalAds.cooldownMinutes,
+   banner:(showAds&&legalAds.adsMode==='custom')?{title:legalAds.bannerTitle,text:legalAds.bannerText,url:legalAds.bannerUrl,imageUrl:legalAds.bannerImageUrl}:null,
+   admob:(showAds&&legalAds.adsMode==='admob')?{client:legalAds.admobClient,slot:legalAds.admobSlot}:null,
+   yearPriceCents:legalAds.adFreeYearCents,
+   yearPriceFormatted:legalAds.adFreeYearFormatted,
+   ibanReady:legalAds.ibanReady,
+   paymentContact:legalAds.paymentContact,
+   activeOrders:activeAdFreeOrders
+  };
  }
  if(prefs.selectedChildId&&children.some(c=>c.id===prefs.selectedChildId))data.selectedChildId=prefs.selectedChildId;
  const state={role,data,user:{id:user.id,name:user.name,email:user.email},needsInvitation:user.base_role==='member'&&!groups.length};

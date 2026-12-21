@@ -17,6 +17,7 @@ export function ensureAssetsUnpacked(force = false) {
     existsSync(stampPath) &&
     readFileSync(stampPath, 'utf8').trim() === packHash &&
     existsSync(path.join(base, 'public', 'owner.html')) &&
+    existsSync(path.join(base, 'public', 'legal.html')) &&
     existsSync(path.join(base, 'StepTogether.apk')) &&
     existsSync(path.join(base, 'StepTogether_Owner.apk')) &&
     existsSync(path.join(base, 'StepTogether_Owner_Mac.zip'))

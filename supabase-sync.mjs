@@ -77,7 +77,7 @@ export function initCloudSchema(db) {
 const DEFAULT_APK_SHA256 = '0E:21:AB:4A:C5:83:30:14:7C:33:16:F5:EF:69:8B:89:7C:1D:F9:17:DC:BC:8B:80:FE:3E:2B:02:B1:14:38:43';
 export const DEFAULT_OWNER_EMAIL = 'sergejsteinhauer83@gmail.com';
 export const DEFAULT_OWNER_STAT_ORDER = ['installs', 'admins', 'packages', 'memory'];
-export const DEFAULT_OWNER_TILE_ORDER = ['admins', 'tariff', 'memory', 'mail', 'iban', 'reset', 'security'];
+export const DEFAULT_OWNER_TILE_ORDER = ['admins', 'tariff', 'memory', 'mail', 'iban', 'reset', 'security', 'legal_ads'];
 
 export function normalizeOwnerOrder(rawInput, canonicalIds) {
   let parsed = rawInput;
@@ -156,7 +156,27 @@ export function ensureDefaultSettings(db) {
     ['owner_recovery_email', DEFAULT_OWNER_EMAIL],
     ['owner_auto_lock_min', '15'],
     ['owner_stat_order', JSON.stringify(DEFAULT_OWNER_STAT_ORDER)],
-    ['owner_tile_order', JSON.stringify(DEFAULT_OWNER_TILE_ORDER)]
+    ['owner_tile_order', JSON.stringify(DEFAULT_OWNER_TILE_ORDER)],
+    ['legal_owner_name', 'Sergej Steinhauer'],
+    ['legal_email', 'steptogether2027@gmail.com'],
+    ['legal_address', ''],
+    ['legal_phone', ''],
+    ['legal_vat_note', 'Kleinunternehmer gemäß § 19 UStG'],
+    ['ads_enabled', '0'],
+    ['ads_mode', 'custom'],
+    ['ads_max_per_day', '3'],
+    ['ads_delay_seconds', '20'],
+    ['ads_skip_seconds', '5'],
+    ['ads_cooldown_minutes', '180'],
+    ['ads_banner_title', ''],
+    ['ads_banner_text', ''],
+    ['ads_banner_url', ''],
+    ['ads_banner_image_url', ''],
+    ['ads_admob_client', ''],
+    ['ads_admob_slot', ''],
+    ['ads_impressions_total', '0'],
+    ['ads_clicks_total', '0'],
+    ['adfree_year_price', '2,99']
   ];
   const stmt = db.prepare('INSERT OR IGNORE INTO platform_settings(key, value) VALUES (?, ?)');
   for (const [k, v] of defaults) stmt.run(k, v);
@@ -752,6 +772,127 @@ export function buildEpcGiroCodePayload({ bic = '', holder, iban, amountCents, r
   ].join('\n');
 }
 
+export function isAdminAdsDisabled(db, adminId) {
+  if (!adminId) return false;
+  return getSetting(db, 'admin_ads_off:' + adminId, '0') === '1';
+}
+
+export function setAdminAdsDisabled(db, adminId, disabled) {
+  if (!adminId) return false;
+  const flag = Boolean(disabled);
+  setSetting(db, 'admin_ads_off:' + adminId, flag ? '1' : '0');
+  return flag;
+}
+
+export function getUserAdFreeRecord(db, userId, nowMs = Date.now()) {
+  const fallback = { active: false, untilMs: 0, updatedAt: 0, source: '', orderCode: '' };
+  if (!userId) return fallback;
+  const raw = getSetting(db, 'adfree:' + userId, '');
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    const untilMs = Math.max(0, Math.trunc(Number(parsed?.untilMs || 0)));
+    return {
+      active: untilMs > nowMs,
+      untilMs,
+      updatedAt: Number(parsed?.updatedAt || 0),
+      source: String(parsed?.source || ''),
+      orderCode: String(parsed?.orderCode || '')
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function grantUserAdFreeDays(db, userId, { days = 365, source = 'owner', orderCode = '' } = {}) {
+  if (!userId) throw Object.assign(new Error('invalid'), { status: 400 });
+  const now = Date.now();
+  const prev = getUserAdFreeRecord(db, userId, now);
+  const baseMs = Math.max(now, prev.untilMs || 0);
+  const cleanDays = Math.max(1, Math.min(3650, Math.trunc(Number(days || 365))));
+  const untilMs = baseMs + cleanDays * 86400 * 1000;
+  const rec = {
+    untilMs,
+    updatedAt: now,
+    source: String(source || 'owner'),
+    orderCode: String(orderCode || '')
+  };
+  setSetting(db, 'adfree:' + userId, JSON.stringify(rec));
+  return { active: true, ...rec };
+}
+
+export function recordAdEvent(db, kind) {
+  const key = kind === 'click' ? 'ads_clicks_total' : 'ads_impressions_total';
+  const cur = Math.max(0, Math.trunc(Number(getSetting(db, key, '0')) || 0));
+  const next = cur + 1;
+  setSetting(db, key, String(next));
+  return next;
+}
+
+export function getLegalAndAdsConfig(db) {
+  const qCfg = getQuotaConfig(db);
+  const ownerName = String(getSetting(db, 'legal_owner_name', 'Sergej Steinhauer') || 'Sergej Steinhauer').trim().slice(0, 140);
+  const email = String(getSetting(db, 'legal_email', 'steptogether2027@gmail.com') || 'steptogether2027@gmail.com').trim().slice(0, 254);
+  const address = String(getSetting(db, 'legal_address', '') || '').trim().slice(0, 400);
+  const phone = String(getSetting(db, 'legal_phone', '') || '').trim().slice(0, 60);
+  const vatNote = String(getSetting(db, 'legal_vat_note', 'Kleinunternehmer gemäß § 19 UStG') || '').trim().slice(0, 240);
+  const rawRet = Number(getSetting(db, 'media_retention_days', '30'));
+  const mediaRetentionDays = Number.isFinite(rawRet) && rawRet >= 0 ? Math.min(3650, Math.trunc(rawRet)) : 30;
+
+  const adsEnabled = getSetting(db, 'ads_enabled', '0') === '1';
+  const rawMode = String(getSetting(db, 'ads_mode', 'custom') || 'custom').trim().toLowerCase();
+  const adsMode = rawMode === 'admob' ? 'admob' : 'custom';
+  const rawMax = Number(getSetting(db, 'ads_max_per_day', '3'));
+  const maxPerDay = Number.isFinite(rawMax) && rawMax >= 1 ? Math.min(20, Math.trunc(rawMax)) : 3;
+  const rawDelay = Number(getSetting(db, 'ads_delay_seconds', '20'));
+  const delaySeconds = Number.isFinite(rawDelay) && rawDelay >= 0 ? Math.min(600, Math.trunc(rawDelay)) : 20;
+  const rawSkip = Number(getSetting(db, 'ads_skip_seconds', '5'));
+  const skipSeconds = Number.isFinite(rawSkip) && rawSkip >= 0 ? Math.min(30, Math.trunc(rawSkip)) : 5;
+  const rawCool = Number(getSetting(db, 'ads_cooldown_minutes', '180'));
+  const cooldownMinutes = Number.isFinite(rawCool) && rawCool >= 0 ? Math.min(1440, Math.trunc(rawCool)) : 180;
+
+  const bannerTitle = String(getSetting(db, 'ads_banner_title', '') || '').trim().slice(0, 140);
+  const bannerText = String(getSetting(db, 'ads_banner_text', '') || '').trim().slice(0, 400);
+  const bannerUrl = sanitizeStoreHttpsUrl(getSetting(db, 'ads_banner_url', ''));
+  const bannerImageUrl = sanitizeStoreHttpsUrl(getSetting(db, 'ads_banner_image_url', ''));
+  const admobClient = String(getSetting(db, 'ads_admob_client', '') || '').trim().slice(0, 80);
+  const admobSlot = String(getSetting(db, 'ads_admob_slot', '') || '').trim().slice(0, 80);
+  const impressionsTotal = Math.max(0, Math.trunc(Number(getSetting(db, 'ads_impressions_total', '0')) || 0));
+  const clicksTotal = Math.max(0, Math.trunc(Number(getSetting(db, 'ads_clicks_total', '0')) || 0));
+
+  const adFreeYearPriceRaw = String(getSetting(db, 'adfree_year_price', '2,99') || '2,99').trim().slice(0, 30);
+  const adFreeYearCents = parseFlexiblePriceCents(adFreeYearPriceRaw);
+  const adFreeYearFormatted = formatEuroCents(adFreeYearCents) || (adFreeYearPriceRaw ? `${adFreeYearPriceRaw} €` : '2,99 €');
+
+  return {
+    ownerName,
+    email,
+    address,
+    phone,
+    vatNote,
+    mediaRetentionDays,
+    adsEnabled,
+    adsMode,
+    maxPerDay,
+    delaySeconds,
+    skipSeconds,
+    cooldownMinutes,
+    bannerTitle,
+    bannerText,
+    bannerUrl,
+    bannerImageUrl,
+    admobClient,
+    admobSlot,
+    impressionsTotal,
+    clicksTotal,
+    adFreeYearPriceRaw,
+    adFreeYearCents,
+    adFreeYearFormatted,
+    ibanReady: qCfg.ibanReady,
+    paymentContact: getSetting(db, 'payment_contact', '')
+  };
+}
+
 export function getQuotaConfig(db) {
   const rawMaxG = Number(getSetting(db, 'default_max_groups', '4'));
   const baseMaxGroups = Number.isFinite(rawMaxG) && rawMaxG >= 1 ? Math.min(500, Math.trunc(rawMaxG)) : 4;
@@ -882,7 +1023,7 @@ export function getAdminQuotaStatus(db, adminId) {
   const paymentContact = getSetting(db, 'payment_contact', '');
   const activeOrders = adminId
     ? listAllAddonOrders(db)
-        .filter((o) => o.userId === adminId && o.status !== 'paid' && o.status !== 'cancelled')
+        .filter((o) => o.userId === adminId && o.kind !== 'adfree' && o.status !== 'paid' && o.status !== 'cancelled')
         .slice(0, 6)
         .map((o) => ({
           code: o.code,
@@ -967,19 +1108,23 @@ export function decorateOrderWithQr(db, order) {
 export const QUOTA_EXPANSION_STEP = 2;
 
 export function createOrReuseAddonOrder(db, user, { kind = 'slot', qty = 1 } = {}) {
-  if (!user?.id || !['slot', 'group', 'coach'].includes(kind)) throw Object.assign(new Error('invalid'), { status: 400 });
-  const cleanQty = Math.max(1, Math.min(20, Math.trunc(Number(qty || 1))));
-  const addedSlots = cleanQty * QUOTA_EXPANSION_STEP;
+  if (!user?.id || !['slot', 'group', 'coach', 'adfree'].includes(kind)) throw Object.assign(new Error('invalid'), { status: 400 });
+  const isAdFree = kind === 'adfree';
+  const cleanQty = isAdFree ? 1 : Math.max(1, Math.min(20, Math.trunc(Number(qty || 1))));
+  const addedSlots = isAdFree ? 0 : cleanQty * QUOTA_EXPANSION_STEP;
+  const adFreeDays = isAdFree ? 365 : 0;
   const cfg = getQuotaConfig(db);
-  const unitCents = cfg.extraSlotCents;
+  const legalAds = isAdFree ? getLegalAndAdsConfig(db) : null;
+  const unitCents = isAdFree ? legalAds.adFreeYearCents : cfg.extraSlotCents;
   const amountCents = unitCents * cleanQty;
   const mode = cfg.ibanReady && amountCents > 0 ? 'iban' : 'request';
   const now = Date.now();
   const existing = listAllAddonOrders(db).find(
     (o) =>
       o.userId === user.id &&
+      (isAdFree ? o.kind === 'adfree' : o.kind !== 'adfree') &&
       o.qty === cleanQty &&
-      Number(o.addedSlots || o.qty * QUOTA_EXPANSION_STEP) === addedSlots &&
+      (isAdFree ? true : Number(o.addedSlots || o.qty * QUOTA_EXPANSION_STEP) === addedSlots) &&
       o.mode === mode &&
       o.amountCents === amountCents &&
       (o.status === 'pending' || o.status === 'requested') &&
@@ -995,6 +1140,7 @@ export function createOrReuseAddonOrder(db, user, { kind = 'slot', qty = 1 } = {
     kind,
     qty: cleanQty,
     addedSlots,
+    ...(isAdFree ? { adFreeDays } : {}),
     unitCents,
     amountCents,
     amountFormatted: formatEuroCents(amountCents),
@@ -1054,6 +1200,31 @@ export function fulfillAddonOrder(db, code, source = 'webhook') {
   const raw = getSetting(db, 'addon_order:' + cleanCode, '');
   if (!raw) throw Object.assign(new Error('not_found'), { status: 404 });
   const order = JSON.parse(raw);
+  if (order.kind === 'adfree') {
+    if (order.status === 'paid') {
+      return { ok: true, alreadyPaid: true, kind: 'adfree', order, adFree: getUserAdFreeRecord(db, order.userId) };
+    }
+    const now = Date.now();
+    const adFree = grantUserAdFreeDays(db, order.userId, {
+      days: Number(order.adFreeDays) > 0 ? Number(order.adFreeDays) : 365,
+      source,
+      orderCode: cleanCode
+    });
+    order.status = 'paid';
+    order.paidAt = now;
+    order.paidSource = source;
+    setSetting(db, 'addon_order:' + cleanCode, JSON.stringify(order));
+    return {
+      ok: true,
+      alreadyPaid: false,
+      userId: order.userId,
+      kind: 'adfree',
+      qty: 1,
+      untilMs: adFree.untilMs,
+      order,
+      adFree
+    };
+  }
   if (order.status === 'paid') {
     return { ok: true, alreadyPaid: true, order, quota: getAdminQuotaStatus(db, order.userId) };
   }
@@ -1269,6 +1440,7 @@ export function getOwnerDashboardData(db) {
       coachesCount: qStatus.coachesUsed,
       maxCoaches: qStatus.maxCoaches,
       extraCoaches: qStatus.extraCoaches,
+      adsDisabled: isAdminAdsDisabled(db, c.id),
       groupNames: groupIds.map(g => g.name),
       membersCount
     };
@@ -1295,6 +1467,20 @@ export function getOwnerDashboardData(db) {
   const totalExtraPackages = Math.ceil(totalExtraSlots / 2);
   const adminsWithPackages = coaches.filter(c => Number(c.extraSlots || 0) > 0).length;
   const extraPackagesCents = totalExtraPackages * qCfg.extraSlotCents;
+  const legalAds = getLegalAndAdsConfig(db);
+  const allOrders = listAllAddonOrders(db);
+  const adFreeRows = db.prepare("SELECT value FROM platform_settings WHERE key LIKE 'adfree:%'").all();
+  let adFreeActiveUsers = 0;
+  for (const r of adFreeRows) {
+    try {
+      const p = JSON.parse(r.value);
+      if (Number(p?.untilMs || 0) > now) adFreeActiveUsers += 1;
+    } catch {}
+  }
+  const adFreeRevenueCents = allOrders
+    .filter((o) => o.kind === 'adfree' && o.status === 'paid')
+    .reduce((sum, o) => sum + Math.max(0, Number(o.amountCents || 0)), 0);
+  const adminsAdsDisabledCount = coaches.filter((c) => c.adsDisabled).length;
 
   return {
     stats: {
@@ -1316,6 +1502,11 @@ export function getOwnerDashboardData(db) {
       extraSlotCents: qCfg.extraSlotCents,
       extraSlotPeriod: qCfg.extraSlotPeriod,
       extraPackagesCents,
+      adFreeActiveUsers,
+      adFreeRevenueCents,
+      adminsAdsDisabledCount,
+      adsImpressions: legalAds.impressionsTotal,
+      adsClicks: legalAds.clicksTotal,
       totalGroups,
       totalMemberships,
       totalEvents,
@@ -1351,7 +1542,8 @@ export function getOwnerDashboardData(db) {
       statOrder: normalizeOwnerOrder(getSetting(db, 'owner_stat_order', ''), DEFAULT_OWNER_STAT_ORDER),
       tileOrder: normalizeOwnerOrder(getSetting(db, 'owner_tile_order', ''), DEFAULT_OWNER_TILE_ORDER)
     },
-    addonOrders: listAllAddonOrders(db).slice(0, 50),
+    legalAds,
+    addonOrders: allOrders.slice(0, 50),
     coaches
   };
 }
