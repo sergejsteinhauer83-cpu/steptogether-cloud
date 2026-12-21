@@ -6,14 +6,14 @@ import {createReadStream,existsSync,mkdirSync,readFileSync,statSync,unlinkSync,w
 import {gzipSync,inflateRawSync} from 'node:zlib';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {initWorkspace,getWorkspaceState,saveWorkspaceState,computeAgeYears,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,buildGroupChatCandidates,hydratePollObject,normalizeNoticeAudiences,resolveNoticeTargetUserIds,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword,encryptStoredBlob,decryptStoredBlob,encryptStoredText,decryptStoredText} from './workspace-state.mjs';
+import {initWorkspace,getWorkspaceState,saveWorkspaceState,computeAgeYears,getUserBlockedIds,isEitherUserBlocked,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,buildGroupChatCandidates,hydratePollObject,normalizeNoticeAudiences,resolveNoticeTargetUserIds,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword,encryptStoredBlob,decryptStoredBlob,encryptStoredText,decryptStoredText} from './workspace-state.mjs';
 import {initPush,createPushService,pushText} from './web-push.mjs';
 import {initTranslationCache,normalizeAppLang,CHAT_TRANSLATION_ENABLED,translateText,translateBatch,buildStateTranslationsMap,localizeStateDataForLang} from './translate.mjs';
 import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {BREVO_DAILY_LIMIT,RESET_COOLDOWN_MS,buildPasswordResetEmail,computeActiveQueueEta,getCloudMailConfig,isBrevoQuotaError,nextUtcMidnightMs,readMailQuotaState,sendBrevoOrConfiguredMail,sendConfiguredMail,utcDayKey,writeMailQuotaState} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
-import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,sanitizeStoreHttpsUrl,setAdminAdsDisabled} from './supabase-sync.mjs';
+import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,resolveModerationReport,sanitizeStoreHttpsUrl,setAdminAdsDisabled} from './supabase-sync.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
 const digest=v=>createHash('sha256').update(v).digest('hex'),id=()=>randomUUID(),token=()=>randomBytes(32).toString('base64url');
 const rights=['createEvents','editOwn','editAll','inviteParents','inviteStudents','managePayments','manageAttendance','viewParentPhones','deleteGroups'];
@@ -80,6 +80,8 @@ const assets={
  '/owner-favicon.png':'owner-favicon.png','/owner-icon-192.png':'owner-icon-192.png','/owner-icon-512.png':'owner-icon-512.png',
  '/impressum':'legal.html','/impressum/':'legal.html','/privacy':'legal.html','/privacy/':'legal.html',
  '/datenschutz':'legal.html','/datenschutz/':'legal.html','/legal':'legal.html','/legal/':'legal.html',
+ '/terms':'legal.html','/terms/':'legal.html','/agb':'legal.html','/agb/':'legal.html',
+ '/delete-account':'legal.html','/delete-account/':'legal.html',
  '/legal.js':'legal.js','/legal.css':'legal.css',
  '/manifest.webmanifest':'manifest.webmanifest','/favicon.ico':'app/steptogether-favicon.png',
  '/app/':'app/index.html','/app/i18n.js':'app/i18n.js','/app/style.css':'app/style.css',
@@ -293,6 +295,121 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    }
   }
   return[...gids];
+ }
+ function filterOutBlockedRecipients(senderUid,uids){
+  if(!senderUid||!Array.isArray(uids))return[];
+  return uids.filter(uid=>uid&&(uid===senderUid||!getUserBlockedIds(db,uid).includes(senderUid)));
+ }
+ function assertDirectRoomNotBlocked(gid,ownerId,roomVal,senderUid){
+  if(!roomVal?.isDirect||!senderUid)return;
+  const roomUids=resolveChatRoomUserIds(db,gid,ownerId,roomVal.memberSpecs,roomVal);
+  for(const peerUid of roomUids){
+   if(peerUid&&peerUid!==senderUid&&isEitherUserBlocked(db,senderUid,peerUid)){
+    fail(403,'user_blocked');
+   }
+  }
+ }
+ async function purgeUserAccountCompletely(rootUserId){
+  const rootUser=get('SELECT * FROM users WHERE id=?',rootUserId);
+  if(!rootUser)return{deleted:false};
+  const deleteUids=new Set([rootUser.id]);
+  const deletePhotoKeys=new Set();
+  const storageFilesToPurge=new Set();
+  const affectedGroupIds=new Set();
+  const ownedGroups=all('SELECT id FROM groups WHERE owner_id=?',rootUser.id).map(g=>g.id);
+  const myParentMemberships=all("SELECT id,group_id,details FROM memberships WHERE user_id=? AND role='parent'",rootUser.id);
+  for(const pm of myParentMemberships){
+   if(pm.group_id)affectedGroupIds.add(pm.group_id);
+   let d={};try{d=JSON.parse(pm.details||'{}')||{}}catch{}
+   const canon=d.linkedFrom||pm.id;
+   const rootKey=d.sameChildOf||canon;
+   const otherParentHasChild=all("SELECT id,details FROM memberships WHERE role='parent' AND user_id!=?",rootUser.id).some(or=>{
+    let od={};try{od=JSON.parse(or.details||'{}')||{}}catch{}
+    const oc=od.linkedFrom||or.id;
+    const ork=od.sameChildOf||oc;
+    return or.id===canon||oc===canon||ork===rootKey;
+   });
+   if(!otherParentHasChild){
+    deletePhotoKeys.add('child-'+canon);
+    deletePhotoKeys.add('child-'+rootKey);
+    for(const cu of all('SELECT id FROM users WHERE email IN (?,?)','child-'+canon+'@invite.local','child-'+rootKey+'@invite.local')){
+     deleteUids.add(cu.id);
+    }
+   }
+  }
+  for(const m of all('SELECT group_id FROM memberships WHERE user_id=?',rootUser.id)){
+   if(m.group_id)affectedGroupIds.add(m.group_id);
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   for(const gid of ownedGroups){
+    affectedGroupIds.delete(gid);
+    deletePhotoKeys.add('grpphoto-'+gid);
+    for(const cr of all("SELECT id FROM annotations WHERE group_id=? AND kind='chatroom'",gid)){
+     deletePhotoKeys.add('chatphoto-'+cr.id);
+    }
+    for(const gm of all('SELECT storage_name FROM group_media WHERE group_id=?',gid)){
+     if(gm.storage_name)storageFilesToPurge.add(gm.storage_name);
+    }
+    run('DELETE FROM annotations WHERE group_id=?',gid);
+    run('DELETE FROM group_media WHERE group_id=?',gid);
+    run('DELETE FROM events WHERE group_id=?',gid);
+    run('DELETE FROM invites WHERE group_id=?',gid);
+    run('DELETE FROM memberships WHERE group_id=?',gid);
+    run('DELETE FROM groups WHERE id=?',gid);
+   }
+   for(const uid of deleteUids){
+    deletePhotoKeys.add('coach-'+uid);
+    deletePhotoKeys.add('parent-'+uid);
+    deletePhotoKeys.add('assistant-'+uid);
+    deletePhotoKeys.add('student-'+uid);
+    for(const gm of all('SELECT storage_name FROM group_media WHERE author_id=?',uid)){
+     if(gm.storage_name)storageFilesToPurge.add(gm.storage_name);
+    }
+    run('DELETE FROM annotations WHERE author_id=?',uid);
+    run('DELETE FROM group_media WHERE author_id=?',uid);
+    run('UPDATE events SET author_id=NULL WHERE author_id=?',uid);
+    run('DELETE FROM invites WHERE child_id=?',`partner:${uid}`);
+    for(const pm of all('SELECT id FROM memberships WHERE user_id=?',uid)){
+     run('DELETE FROM invites WHERE child_id=?',pm.id);
+    }
+    run('DELETE FROM memberships WHERE user_id=?',uid);
+    run('DELETE FROM sessions WHERE user_id=?',uid);
+    run('DELETE FROM passkeys WHERE user_id=?',uid);
+    run('DELETE FROM native_bio_tokens WHERE user_id=?',uid);
+    run('DELETE FROM password_resets WHERE user_id=?',uid);
+    run('DELETE FROM push_subscriptions WHERE user_id=?',uid);
+    run('DELETE FROM user_appearance WHERE user_id=?',uid);
+    run('DELETE FROM preferences WHERE user_id=?',uid);
+    run('DELETE FROM coach_subscriptions WHERE user_id=?',uid);
+    run('DELETE FROM platform_settings WHERE key IN (?,?,?)','quota:'+uid,'admin_ads_off:'+uid,'adfree:'+uid);
+   }
+   for(const pk of deletePhotoKeys){
+    run('DELETE FROM user_photos WHERE photo_key=?',pk);
+   }
+   for(const uid of deleteUids){
+    run('DELETE FROM users WHERE id=?',uid);
+   }
+   db.exec('COMMIT');
+  }catch(err){
+   db.exec('ROLLBACK');
+   throw err;
+  }
+  for(const c of [...sseClients]){
+   if(deleteUids.has(c.userId)){
+    sseClients.delete(c);
+    try{c.res.end()}catch{}
+   }
+  }
+  for(const sn of storageFilesToPurge){
+   try{unlinkSync(path.join(mediaDir,path.basename(sn)))}catch{}
+  }
+  if(storageFilesToPurge.size)void cloudSync.deleteMedia([...storageFilesToPurge]);
+  await cloudSync.flush();
+  for(const gid of affectedGroupIds){
+   broadcastToGroup(gid,{kind:'state',groupId:gid,ts:Date.now()});
+  }
+  return{deleted:true};
  }
  function childLoginNameVariants(u,rootRow){
   const out=new Set();
@@ -1383,6 +1500,37 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      }
      return response(res,200,{ok:true,userId:uid,adsDisabled});
     }
+    if(route==='/api/owner/moderation/resolve'&&req.method==='POST'){
+     const b=await body(req),repId=str(b.reportId,120),act=str(b.action,40)||'resolve';
+     const rawRep=get('SELECT value FROM platform_settings WHERE key=?',`mod_report:${repId}`)?.value;
+     if(!rawRep)fail(404,'not_found');
+     let rep=null;try{rep=JSON.parse(rawRep)}catch{}
+     if(!rep?.id)fail(404,'not_found');
+     if(act==='delete_message'&&rep.messageId){
+      const mRow=get("SELECT id,group_id,value FROM annotations WHERE id=? AND kind='message'",rep.messageId);
+      if(mRow){
+       let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{}
+       run('DELETE FROM annotations WHERE id=?',mRow.id);
+       if(mv.mediaId){
+        const stillUsed=all("SELECT value FROM annotations WHERE group_id=? AND kind='message'",mRow.group_id).some(r=>{try{return JSON.parse(r.value||'{}')?.mediaId===mv.mediaId}catch{return false}});
+        if(!stillUsed){
+         const gm=get('SELECT id,storage_name FROM group_media WHERE id=?',mv.mediaId);
+         if(gm){
+          run('DELETE FROM group_media WHERE id=?',gm.id);
+          if(gm.storage_name){
+           try{unlinkSync(path.join(mediaDir,path.basename(gm.storage_name)))}catch{}
+           void cloudSync.deleteMedia([gm.storage_name]);
+          }
+         }
+        }
+       }
+       broadcastToGroup(mRow.group_id,{kind:'message-delete',groupId:mRow.group_id,msgIds:[mRow.id],ts:Date.now()});
+      }
+     }
+     const updated=resolveModerationReport(db,repId,{resolution:act==='delete_message'?'deleted_message':'reviewed'});
+     await cloudSync.flush();
+     return response(res,200,{ok:true,report:updated});
+    }
     if(route==='/api/owner/subscription'&&req.method==='POST'){
      const b=await body(req),uid=str(b.userId,100),action=str(b.action,30);
      if(!get("SELECT id FROM users WHERE id=? AND base_role='coach'",uid))fail(404,'not_found');
@@ -1690,6 +1838,24 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     if(raw)run('DELETE FROM sessions WHERE hash=?',digest(raw));
     return response(res,200,{ok:true},{'Set-Cookie':'ourstage=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'});
    }
+   if(route==='/api/public/delete-account'&&req.method==='POST'){
+    limited(req,'auth',10);
+    const b=await body(req,8192);
+    const email=str(b?.email,254).toLowerCase();
+    const password=typeof b?.password==='string'?b.password:'';
+    if(!email||!email.includes('@')||!password)fail(400,'invalid');
+    const acctKey='del:'+email;
+    checkAuthFailureLock(acctKey,8);
+    const u=get('SELECT * FROM users WHERE email=?',email);
+    const candidate=await hashPassword(password,u?.salt||'missing-account-salt');
+    if(!u||u.email.endsWith('@invite.local')||!timingSafeEqual(Buffer.from(candidate,'hex'),Buffer.from(u.password_hash,'hex'))){
+     recordAuthFailure(acctKey,8,600000);
+     fail(401,'wrong_login');
+    }
+    clearAuthFailures(acctKey);
+    await purgeUserAccountCompletely(u.id);
+    return response(res,200,{ok:true},{'Set-Cookie':'ourstage=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'});
+   }
    if(route.startsWith('/api/')){
     const user=needUser(req);
     requireCoachPaid(user);
@@ -1777,6 +1943,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       if(!roomRow)fail(404,'not_found');
       try{roomVal=JSON.parse(roomRow.value||'{}')||{}}catch{roomVal={}}
       if(!isUserInChatRoom(db,gid,a.g?.owner_id,roomVal,user))fail(403,'forbidden');
+      assertDirectRoomNotBlocked(gid,a.g?.owner_id,roomVal,user.id);
      }
      let rawPol={};try{rawPol=JSON.parse(a.g?.chat_policy||'{}')||{}}catch{}
      const caps=effectiveChatCaps(normalizeChatPolicy(rawPol),a.role,user.id);
@@ -1814,7 +1981,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       const senderLang=effMsgLang;
       const liveMsg={id:msgId,group:gid,chatId:chatId||'',title:'',text:msgText,author:user.name,from:user.name,authorId:user.id,createdAt:nowIso,date:nowIso,lang:senderLang};
       if(chatId&&roomVal){
-       const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
+       const rawTargetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
+       const targetUids=filterOutBlockedRecipients(user.id,rawTargetUids);
        broadcastToUsers(targetUids,{kind:'message',groupId:gid,groupName:gName,chatId,chatTitle:roomVal.title||'',msgId,actorId:user.id,actorLang:senderLang,ts:nowMs,msg:liveMsg});
        const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
        if(pushTargets.length){
@@ -2142,6 +2310,97 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       recordAdEvent(db,evKind);
      }
      return response(res,200,{ok:true});
+    }
+    if(route==='/api/account/delete'&&req.method==='POST'){
+     const b=await body(req,8192);
+     const fullRow=get('SELECT * FROM users WHERE id=?',user.id);
+     if(!fullRow)fail(404,'not_found');
+     const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+     let prefs={};try{prefs=rawPrefs?JSON.parse(rawPrefs):{}}catch{}
+     const isInviteLocal=String(fullRow.email||'').endsWith('@invite.local');
+     const requiresPw=!isInviteLocal||Boolean(prefs.childPasswordSet);
+     if(requiresPw){
+      const pw=typeof b?.password==='string'?b.password:'';
+      if(!pw)fail(400,'password_required');
+      const acctKey='delacct:'+fullRow.id;
+      checkAuthFailureLock(acctKey,8);
+      const cand=await hashPassword(pw,fullRow.salt);
+      if(!timingSafeEqual(Buffer.from(cand,'hex'),Buffer.from(fullRow.password_hash,'hex'))){
+       recordAuthFailure(acctKey,8,600000);
+       fail(401,'wrong_login');
+      }
+      clearAuthFailures(acctKey);
+     }else if(b?.confirmDelete!==true){
+      fail(400,'confirm_required');
+     }
+     await purgeUserAccountCompletely(fullRow.id);
+     return response(res,200,{ok:true},{'Set-Cookie':'ourstage=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'});
+    }
+    if(route==='/api/moderation/report'&&req.method==='POST'){
+     const b=await body(req,16384);
+     const gid=str(b?.groupId,150),chatId=str(b?.chatId,150),messageId=str(b?.messageId,150);
+     const reason=str(b?.reason,60)||'other',details=str(b?.details,400);
+     let targetUserId=str(b?.targetUserId,100),targetUserName='',groupName='',snippet='';
+     if(gid){
+      const gRow=get('SELECT id,name,owner_id FROM groups WHERE id=?',gid);
+      if(gRow){
+       groupName=gRow.name||'';
+       if(gRow.owner_id!==user.id&&!get('SELECT 1 FROM memberships WHERE user_id=? AND group_id=?',user.id,gid))fail(403,'forbidden');
+      }
+     }
+     if(messageId){
+      const mRow=get("SELECT id,group_id,author_id,value FROM annotations WHERE id=? AND kind='message'",messageId);
+      if(mRow){
+       if(!targetUserId&&mRow.author_id)targetUserId=mRow.author_id;
+       let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{}
+       targetUserName=str(mv.author||mv.from,140);
+       const plainTxt=decryptStoredText(db,mv.text||'');
+       snippet=str(plainTxt||(mv.mediaId?'[Медиафайл]':mv.pollEnc?'[Голосование]':''),220);
+       const delArr=Array.isArray(mv.deletedFor)?[...mv.deletedFor]:[];
+       if(!delArr.includes(user.id)){
+        delArr.push(user.id);
+        mv.deletedFor=delArr;
+        run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(mv),mRow.id);
+       }
+      }
+     }
+     if(targetUserId&&!targetUserName){
+      targetUserName=get('SELECT name FROM users WHERE id=?',targetUserId)?.name||'';
+     }
+     const report=createModerationReport(db,{
+      reporterId:user.id,
+      reporterName:user.name,
+      targetUserId,
+      targetUserName,
+      groupId:gid,
+      groupName,
+      chatId,
+      messageId,
+      messageSnippet:snippet,
+      reason,
+      details
+     });
+     await cloudSync.flush();
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,201,{ok:true,reportId:report.id,state:{...state,appearance}});
+    }
+    if((route==='/api/moderation/block'||route==='/api/moderation/unblock')&&req.method==='POST'){
+     const b=await body(req,4096);
+     const targetUid=str(b?.targetUserId,100);
+     if(!targetUid||targetUid===user.id)fail(400,'invalid');
+     const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+     let prefs={};try{prefs=rawPrefs?JSON.parse(rawPrefs):{}}catch{}
+     const curList=Array.isArray(prefs.blockedUserIds)?prefs.blockedUserIds.filter(x=>typeof x==='string'&&x&&x!==user.id):[];
+     const nextSet=new Set(curList);
+     if(route.endsWith('/block'))nextSet.add(targetUid);
+     else nextSet.delete(targetUid);
+     prefs.blockedUserIds=[...nextSet].slice(0,200);
+     run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
+     await cloudSync.flush();
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{ok:true,blockedUserIds:prefs.blockedUserIds,state:{...state,appearance}});
     }
     if(route==='/api/adfree/orders'&&req.method==='POST'){
      const st0=getWorkspaceState(db,user);
@@ -2915,6 +3174,10 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(isDirect){
       const peers=memberSpecs.filter(s=>!mySpecs.includes(s));
       if(peers.length!==1)fail(400,'invalid');
+      const candPeerUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,peers,null);
+      for(const pUid of candPeerUids){
+       if(pUid&&pUid!==user.id&&isEitherUserBlocked(db,user.id,pUid))fail(403,'user_blocked');
+      }
       const pairSet=new Set([myPrimarySpec,peers[0]]);
       for(const rRow of all("SELECT id,value FROM annotations WHERE group_id=? AND kind='chatroom'",gid)){
        let rv={};try{rv=JSON.parse(rRow.value||'{}')||{}}catch{}
@@ -3440,6 +3703,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       if(!roomRow)fail(404,'not_found');
       try{roomVal=JSON.parse(roomRow.value||'{}')||{}}catch{roomVal={}}
       if(!isUserInChatRoom(db,gid,a.g?.owner_id,roomVal,user))fail(403,'forbidden');
+      assertDirectRoomNotBlocked(gid,a.g?.owner_id,roomVal,user.id);
      }
      const rawFilename=hdrDec('x-media-filename',180)||'file.bin';
      const rawMime=str(req.headers['x-media-mime']||req.headers['content-type']||'',100);

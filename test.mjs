@@ -86,7 +86,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261221a'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261221b'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -2167,6 +2167,124 @@ try{
   }finally{
    await legApp.close();
    rmSync(legDir,{recursive:true,force:true});
+  }
+ }
+
+ // ── 19. German AGB & Widerruf (/terms, /agb), Chat Content Reporting & User Blocking, and Self-Service Account Deletion (/delete-account & in-app) ──
+ {
+  const cmpDir=mkdtempSync(path.join(tmpdir(),'steptogether-compliance-'));
+  const cmpApp=createHomeServer({directory:cmpDir,port:0,ownerSecret:'ComplianceOwner-2026!'});
+  cmpApp.setPublicOrigin('https://steptogether.onrender.com');
+  const cmpAddr=await cmpApp.start();
+  const cmpBase='http://127.0.0.1:'+cmpAddr.port;
+  const cReq=async(route,{method,body,cookie}={})=>{
+   const m=method||(body?'POST':'GET');
+   const headers={};
+   if(cookie)headers.cookie=cookie;
+   if(m!=='GET'&&m!=='HEAD')headers['X-Our-Stage']='1';
+   if(body!==undefined)headers['Content-Type']='application/json';
+   const r=await fetch(`${cmpBase}/api/${route}`,{method:m,headers,body:body!==undefined?JSON.stringify(body):undefined});
+   const setCookie=r.headers.getSetCookie?.()[0]?.split(';')[0]||'';
+   const json=await r.json().catch(()=>({}));
+   return{status:r.status,json,cookie:setCookie};
+  };
+  try{
+   // 19.1 Public German AGB (/terms, /agb) and Public Account Deletion Page (/delete-account) serve 200 without auth
+   for(const p of ['/terms','/agb','/delete-account']){
+    const res=await fetch(cmpBase+p);
+    assert.equal(res.status,200,p+' serves 200 without auth');
+    const txt=await res.text();
+    assert.ok(txt.includes('AGB')&&txt.includes('Konto löschen'),p+' includes AGB & Konto löschen tabs');
+   }
+
+   const ow=await cReq('owner/login',{body:{secret:'ComplianceOwner-2026!'}});
+   assert.equal(ow.status,200);
+   const adm=await cReq('register',{body:{firstName:'Karl',lastName:'Leiter',email:'karl.leiter@dance.de',password:'Pass1234!',birthDate:'1988-05-10',enforceAgeGate:true}});
+   assert.equal(adm.status,200);
+   const grp=await cReq('groups',{cookie:adm.cookie,body:{name:'Ballett Studio'}});
+   assert.equal(grp.status,201);
+   const gid19=grp.json.id;
+   const parInv=(await cReq('invites',{cookie:adm.cookie,body:{group:gid19,role:'parent'}})).json;
+   const parTok=new URL(parInv.url).searchParams.get('invite');
+
+   const parA=await cReq('join-link',{body:{token:parTok,role:'parent',firstName:'Anna',lastName:'Schmidt',email:'anna.s@dance.de',password:'PassA123!',phone:'+49 170 1002001',birthDate:'1990-03-12',childFirstName:'Leo',childLastName:'Schmidt',childBirthDate:'2015-06-15',enforceAgeGate:true}});
+   const parB=await cReq('join-link',{body:{token:parTok,role:'parent',firstName:'Boris',lastName:'Wolf',email:'boris.w@dance.de',password:'PassB123!',phone:'+49 170 1002002',birthDate:'1989-07-20',childFirstName:'Max',childLastName:'Wolf',childBirthDate:'2014-09-01',enforceAgeGate:true}});
+   assert.equal(parA.status,200);
+   assert.equal(parB.status,200);
+   const parAUid=parA.json.user.id;
+   const parBUid=parB.json.user.id;
+
+   // Also create a child phone account under Parent A to verify cascade cleanup on Parent A deletion
+   const parAState0=(await cReq('state',{cookie:parA.cookie})).json;
+   const leoId=parAState0.data.parentChildren[0].id;
+   const childInv=await cReq('child-invite',{cookie:parA.cookie,body:{childId:leoId}});
+   assert.equal(childInv.status,201);
+   const childJoin=await cReq('join-link',{body:{token:new URL(childInv.json.url).searchParams.get('invite'),role:'student',name:'Leo'}});
+   assert.equal(childJoin.status,200);
+
+   // 19.2 Direct 1-on-1 chat, Reporting abusive message (instant hide + Owner Panel moderation queue + Owner delete_message)
+   const dmRes=await cReq(`groups/${gid19}/chats`,{cookie:parB.cookie,body:{isDirect:true,autoTitle:true,memberSpecs:['user:'+parAUid]}});
+   assert.equal(dmRes.status,201);
+   const dmChatId=dmRes.json.chatId;
+
+   const badMsgRes=await cReq('messages',{cookie:parB.cookie,body:{id:'msg-abuse-1',groupId:gid19,chatId:dmChatId,text:'Неприемлемый спам текст'}});
+   assert.equal(badMsgRes.status,201);
+   assert.ok((await cReq('state',{cookie:parA.cookie})).json.data.messages.some(m=>m.id==='msg-abuse-1'),'Parent A initially sees message');
+
+   const repRes=await cReq('moderation/report',{cookie:parA.cookie,body:{groupId:gid19,chatId:dmChatId,messageId:'msg-abuse-1',reason:'abuse',details:'Оскорбление в личном чате'}});
+   assert.equal(repRes.status,201,'Report created');
+   assert.ok(!repRes.json.state.data.messages.some(m=>m.id==='msg-abuse-1'),'Reported message immediately hidden from reporter feed');
+
+   const owDash1=(await cReq('owner/dashboard',{cookie:ow.cookie})).json;
+   assert.equal(owDash1.stats.openReportsCount,1,'Owner dashboard shows 1 open report');
+   assert.equal(owDash1.moderationReports[0].messageSnippet,'Неприемлемый спам текст');
+
+   // Owner deletes offending message for everyone
+   const modDel=await cReq('owner/moderation/resolve',{cookie:ow.cookie,body:{reportId:repRes.json.reportId,action:'delete_message'}});
+   assert.equal(modDel.status,200);
+   assert.equal(modDel.json.report.status,'resolved');
+   assert.ok(!(await cReq('state',{cookie:parB.cookie})).json.data.messages.some(m=>m.id==='msg-abuse-1'),'Offending message deleted even for sender after Owner moderation');
+   assert.equal((await cReq('owner/dashboard',{cookie:ow.cookie})).json.stats.openReportsCount,0,'Open reports count back to 0');
+
+   // 19.3 Blocking & Unblocking abusive user in chat
+   const blkRes=await cReq('moderation/block',{cookie:parA.cookie,body:{targetUserId:parBUid}});
+   assert.equal(blkRes.status,200);
+   assert.equal(blkRes.json.state.data.blockedUsers.length,1);
+   assert.equal(blkRes.json.state.data.blockedUsers[0].id,parBUid);
+
+   // While blocked, Parent B cannot send direct messages to Parent A (403 user_blocked)
+   const blockedDmSend=await cReq('messages',{cookie:parB.cookie,body:{id:'msg-after-block',groupId:gid19,chatId:dmChatId,text:'Попытка написать после блокировки'}});
+   assert.equal(blockedDmSend.status,403,'Blocked user cannot send 1-on-1 message');
+   assert.equal(blockedDmSend.json.error,'user_blocked');
+
+   // Unblocking restores messaging
+   const unblkRes=await cReq('moderation/unblock',{cookie:parA.cookie,body:{targetUserId:parBUid}});
+   assert.equal(unblkRes.status,200);
+   assert.equal(unblkRes.json.state.data.blockedUsers.length,0);
+   const afterUnblockSend=await cReq('messages',{cookie:parB.cookie,body:{id:'msg-after-unblock',groupId:gid19,chatId:dmChatId,text:'Извини, всё в порядке'}});
+   assert.equal(afterUnblockSend.status,201,'Direct message succeeds after unblock');
+
+   // 19.4 Self-Service Account Deletion (in-app /api/account/delete & public web /api/public/delete-account)
+   assert.equal((await cReq('account/delete',{cookie:parA.cookie,body:{password:'WrongPassword!'}})).status,401,'Wrong password rejected on account delete');
+   const delParA=await cReq('account/delete',{cookie:parA.cookie,body:{password:'PassA123!',confirmDelete:true}});
+   assert.equal(delParA.status,200,'Parent A deleted own account in-app');
+   assert.equal((await cReq('state',{cookie:parA.cookie})).status,401,'Parent A session immediately invalidated');
+   assert.equal((await cReq('login',{body:{email:'anna.s@dance.de',password:'PassA123!'}})).status,401,'Parent A record permanently erased');
+   assert.equal((await cReq('state',{cookie:childJoin.cookie})).status,401,'Orphaned child phone account cleanly erased along with single Parent A');
+
+   // Public web form account deletion (/api/public/delete-account for Google Play Data Safety URL)
+   assert.equal((await cReq('public/delete-account',{body:{email:'boris.w@dance.de',password:'Wrong!'}})).status,401);
+   const pubDelB=await cReq('public/delete-account',{body:{email:'boris.w@dance.de',password:'PassB123!'}});
+   assert.equal(pubDelB.status,200,'Parent B deleted account via public /delete-account endpoint');
+   assert.equal((await cReq('login',{body:{email:'boris.w@dance.de',password:'PassB123!'}})).status,401,'Parent B permanently erased');
+
+   // Admin deleting own account cleanly purges owned groups & events without SQLite FK errors
+   const delAdm=await cReq('account/delete',{cookie:adm.cookie,body:{password:'Pass1234!',confirmDelete:true}});
+   assert.equal(delAdm.status,200,'Administrator account and owned studio cleanly deleted without FK constraint errors');
+   assert.equal((await cReq('login',{body:{email:'karl.leiter@dance.de',password:'Pass1234!'}})).status,401);
+  }finally{
+   await cmpApp.close();
+   rmSync(cmpDir,{recursive:true,force:true});
   }
  }
 

@@ -18,6 +18,17 @@ export function computeAgeYears(birthDate,refIso=''){
  if(tm<bm||(tm===bm&&td<bd))age-=1;
  return age>=0&&age<=125?age:null;
 }
+export function getUserBlockedIds(db,userId){
+ if(!userId)return[];
+ const raw=db.prepare('SELECT value FROM preferences WHERE user_id=?').get(userId)?.value;
+ const p=json(raw,{});
+ if(!Array.isArray(p.blockedUserIds))return[];
+ return[...new Set(p.blockedUserIds.map(x=>text(x,100)).filter(x=>x&&x!==userId))].slice(0,200);
+}
+export function isEitherUserBlocked(db,userAId,userBId){
+ if(!userAId||!userBId||userAId===userBId)return false;
+ return getUserBlockedIds(db,userAId).includes(userBId)||getUserBlockedIds(db,userBId).includes(userAId);
+}
 export function normalizeChildPermissions(raw){
  const p=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
  return{
@@ -795,6 +806,10 @@ export function getWorkspaceState(db,user){
   const singlePeer=peerCands.length===1?peerCands[0]:null;
   const peerPhotoUrl=singlePeer?(singlePeer.photoUrl||''):'';
   const peerName=singlePeer?(singlePeer.name||resolvedTitle):'';
+  const peerUserId=singlePeer?(singlePeer.userId||''):'';
+  const myBlockedIdsForRoom=new Set(getUserBlockedIds(db,user.id));
+  const peerBlocked=Boolean(peerUserId&&myBlockedIdsForRoom.has(peerUserId));
+  const roomPeers=peerCands.filter(c=>c.userId&&c.userId!==user.id).map(c=>({userId:c.userId,name:c.name||resolvedTitle,blocked:myBlockedIdsForRoom.has(c.userId)}));
   const canStaffView=(role==='teacher'||role==='assistant');
   const creatorId=val.createdBy||n.author_id||'';
   const isDirectBool=Boolean(val.isDirect);
@@ -803,8 +818,10 @@ export function getWorkspaceState(db,user){
   const canEditPhoto=!isDirectBool&&Boolean(creatorId&&creatorId===user.id)&&!(linkedChildPerms&&!linkedChildPerms.allowChat);
   const canDeleteRoom=(role==='teacher'||role==='assistant'||creatorId===user.id);
   const memberNames=cleanSpecs.map(s=>candBySpec.get(s)?.name||'').filter(Boolean);
-  return{id:n.id,group:n.group_id,title:resolvedTitle,rawTitle:text(val.title,100),isDirect:isDirectBool,autoTitle:Boolean(val.autoTitle),photoKey:chatPhotoKey,photoUrl:chatPhotoUrl,canEditPhoto,creatorId,peerPhotoUrl,peerName,canEdit:true,canDelete:canDeleteRoom,memberCount:cleanSpecs.length,memberSpecs:cleanSpecs,memberNames:canStaffView?memberNames:peerNames,createdAt:val.createdAt||'',updatedAt:val.updatedAt||val.createdAt||''};
+  return{id:n.id,group:n.group_id,title:resolvedTitle,rawTitle:text(val.title,100),isDirect:isDirectBool,autoTitle:Boolean(val.autoTitle),photoKey:chatPhotoKey,photoUrl:chatPhotoUrl,canEditPhoto,creatorId,peerPhotoUrl,peerName,peerUserId,peerBlocked,roomPeers,canEdit:true,canDelete:canDeleteRoom,memberCount:cleanSpecs.length,memberSpecs:cleanSpecs,memberNames:canStaffView?memberNames:peerNames,createdAt:val.createdAt||'',updatedAt:val.updatedAt||val.createdAt||''};
  });
+ const myBlockedSet=new Set(getUserBlockedIds(db,user.id));
+ const blockedUsers=[...myBlockedSet].map(uid=>({id:uid,name:getUserRow(uid)?.name||'Пользователь'}));
  const accessibleChatRoomIds=new Set(groupChats.map(c=>c.id));
  const accessibleChatTitleById=new Map(groupChats.map(c=>[c.id,c.title]));
  const mediaChatMap=new Map();
@@ -816,12 +833,13 @@ export function getWorkspaceState(db,user){
   if(mv.mediaId){
    if(mv.chatId)mediaChatMap.set(mv.mediaId,mv.chatId);
    if(typeof mv.thumb==='string'&&mv.thumb.startsWith('data:image/'))mediaThumbMap.set(mv.mediaId,mv.thumb);
-   const delForMe=Array.isArray(mv.deletedFor)&&mv.deletedFor.includes(user.id);
+   const delForMe=(Array.isArray(mv.deletedFor)&&mv.deletedFor.includes(user.id))||Boolean(n.author_id&&myBlockedSet.has(n.author_id));
    const prevVis=mediaMsgVisibility.get(mv.mediaId);
    mediaMsgVisibility.set(mv.mediaId,prevVis===true||!delForMe);
   }
  }
  const groupMedia=rawGroupMedia.filter(m=>{
+  if(m.author_id&&myBlockedSet.has(m.author_id))return false;
   if(mediaMsgVisibility.get(m.id)===false)return false;
   const cid=mediaChatMap.get(m.id)||'';
   if(cid)return accessibleChatRoomIds.has(cid);
@@ -833,6 +851,7 @@ export function getWorkspaceState(db,user){
  });
  const visibleMessageNotes=notes.filter(n=>{
   if(n.kind!=='message')return false;
+  if(n.author_id&&myBlockedSet.has(n.author_id))return false;
   const mv=json(n.value);
   if(Array.isArray(mv.deletedFor)&&mv.deletedFor.includes(user.id))return false;
   if(mv.chatId)return accessibleChatRoomIds.has(mv.chatId);
@@ -873,7 +892,7 @@ export function getWorkspaceState(db,user){
  const parentProfileOut={...parentProfileBase,ageYears:computeAgeYears(parentProfileBase.birthDate||''),...(parentPhotoKey?{photoKey:parentPhotoKey,photoUrl:parentPhotoUrl}:{})};
  const groupPhotos=Object.fromEntries(groups.map(g=>[g.id,photoUrlFor('grpphoto-'+g.id)]));
  const ownedGroupIds=groups.filter(g=>g.owner_id===user.id).map(g=>g.id);
- const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,groupChats,groupChatCandidates,groupChatAuthorPhotos,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,groupBirthdays,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),groupPhotos,ownedGroupIds,adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:parentProfileOut,coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,ageYears:c.ageYears??computeAgeYears(c.birthDate||''),shareBirthday:c.shareBirthday,shareBirthdayGroup:Boolean(c.shareBirthdayGroup)}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
+ const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,blockedUsers,groupChats,groupChatCandidates,groupChatAuthorPhotos,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,groupBirthdays,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),groupPhotos,ownedGroupIds,adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:parentProfileOut,coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,ageYears:c.ageYears??computeAgeYears(c.birthDate||''),shareBirthday:c.shareBirthday,shareBirthdayGroup:Boolean(c.shareBirthdayGroup)}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
  if(role==='assistant'){
   const assistantPhotoKey='assistant-'+user.id;
   data.assistantProfile={id:user.id,name:user.name,photoKey:assistantPhotoKey,photoUrl:photoUrlFor(assistantPhotoKey)};

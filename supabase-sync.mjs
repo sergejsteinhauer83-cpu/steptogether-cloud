@@ -829,6 +829,75 @@ export function recordAdEvent(db, kind) {
   return next;
 }
 
+export function createModerationReport(db, {
+  reporterId = '',
+  reporterName = '',
+  targetUserId = '',
+  targetUserName = '',
+  groupId = '',
+  groupName = '',
+  chatId = '',
+  messageId = '',
+  messageSnippet = '',
+  reason = 'other',
+  details = ''
+} = {}) {
+  const id = 'rep-' + Date.now().toString(36) + '-' + randomBytes(3).toString('hex');
+  const rec = {
+    id,
+    status: 'open',
+    reporterId: String(reporterId || '').slice(0, 100),
+    reporterName: String(reporterName || '').slice(0, 140),
+    targetUserId: String(targetUserId || '').slice(0, 100),
+    targetUserName: String(targetUserName || '').slice(0, 140),
+    groupId: String(groupId || '').slice(0, 120),
+    groupName: String(groupName || '').slice(0, 140),
+    chatId: String(chatId || '').slice(0, 140),
+    messageId: String(messageId || '').slice(0, 140),
+    messageSnippet: String(messageSnippet || '').slice(0, 220),
+    reason: String(reason || 'other').slice(0, 60),
+    details: String(details || '').slice(0, 400),
+    createdAt: Date.now(),
+    resolvedAt: 0,
+    resolution: ''
+  };
+  setSetting(db, 'mod_report:' + id, JSON.stringify(rec));
+  return rec;
+}
+
+export function listModerationReports(db) {
+  const rows = db.prepare("SELECT value FROM platform_settings WHERE key LIKE 'mod_report:%'").all();
+  const out = [];
+  for (const r of rows) {
+    try {
+      const item = JSON.parse(r.value);
+      if (item && item.id) out.push(item);
+    } catch {}
+  }
+  out.sort((a, b) => {
+    const aOpen = a.status === 'open' ? 1 : 0;
+    const bOpen = b.status === 'open' ? 1 : 0;
+    if (aOpen !== bOpen) return bOpen - aOpen;
+    return Number(b.createdAt || 0) - Number(a.createdAt || 0);
+  });
+  return out.slice(0, 100);
+}
+
+export function resolveModerationReport(db, reportId, { resolution = 'reviewed' } = {}) {
+  const cleanId = String(reportId || '').trim();
+  if (!cleanId) return null;
+  const raw = getSetting(db, 'mod_report:' + cleanId, '');
+  if (!raw) return null;
+  let rec = null;
+  try { rec = JSON.parse(raw); } catch { return null; }
+  if (!rec || !rec.id) return null;
+  rec.status = 'resolved';
+  rec.resolvedAt = Date.now();
+  rec.resolution = String(resolution || 'reviewed').slice(0, 60);
+  setSetting(db, 'mod_report:' + cleanId, JSON.stringify(rec));
+  return rec;
+}
+
 export function getLegalAndAdsConfig(db) {
   const qCfg = getQuotaConfig(db);
   const ownerName = String(getSetting(db, 'legal_owner_name', 'Sergej Steinhauer') || 'Sergej Steinhauer').trim().slice(0, 140);
@@ -1481,6 +1550,8 @@ export function getOwnerDashboardData(db) {
     .filter((o) => o.kind === 'adfree' && o.status === 'paid')
     .reduce((sum, o) => sum + Math.max(0, Number(o.amountCents || 0)), 0);
   const adminsAdsDisabledCount = coaches.filter((c) => c.adsDisabled).length;
+  const moderationReports = listModerationReports(db);
+  const openReportsCount = moderationReports.filter((r) => r.status === 'open').length;
 
   return {
     stats: {
@@ -1507,6 +1578,8 @@ export function getOwnerDashboardData(db) {
       adminsAdsDisabledCount,
       adsImpressions: legalAds.impressionsTotal,
       adsClicks: legalAds.clicksTotal,
+      openReportsCount,
+      totalReportsCount: moderationReports.length,
       totalGroups,
       totalMemberships,
       totalEvents,
@@ -1543,6 +1616,7 @@ export function getOwnerDashboardData(db) {
       tileOrder: normalizeOwnerOrder(getSetting(db, 'owner_tile_order', ''), DEFAULT_OWNER_TILE_ORDER)
     },
     legalAds,
+    moderationReports,
     addonOrders: allOrders.slice(0, 50),
     coaches
   };
