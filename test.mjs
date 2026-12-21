@@ -86,7 +86,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261221b'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261221c'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -2285,6 +2285,111 @@ try{
   }finally{
    await cmpApp.close();
    rmSync(cmpDir,{recursive:true,force:true});
+  }
+ }
+
+ // ── 20. Secure Administrator Ownership Transfer (In-App Password-Protected & Emergency Owner Panel Transfer, Zero New 14-Day Free Trial) ──
+ {
+  const xferDir=mkdtempSync(path.join(tmpdir(),'steptogether-transfer-admin-'));
+  const xferApp=createHomeServer({directory:xferDir,port:0,ownerSecret:'TransferOwner-2026!'});
+  xferApp.setPublicOrigin('https://steptogether.onrender.com');
+  const xferAddr=await xferApp.start();
+  const xferBase='http://127.0.0.1:'+xferAddr.port;
+  const xReq=async(route,{method,body,cookie}={})=>{
+   const m=method||(body?'POST':'GET');
+   const headers={};
+   if(cookie)headers.cookie=cookie;
+   if(m!=='GET'&&m!=='HEAD')headers['X-Our-Stage']='1';
+   if(body!==undefined)headers['Content-Type']='application/json';
+   const r=await fetch(`${xferBase}/api/${route}`,{method:m,headers,body:body!==undefined?JSON.stringify(body):undefined});
+   const setCookie=r.headers.getSetCookie?.()[0]?.split(';')[0]||'';
+   const json=await r.json().catch(()=>({}));
+   return{status:r.status,json,cookie:setCookie};
+  };
+  const isoYearsAgo=yrs=>{
+   const d=new Date();
+   return `${d.getUTCFullYear()-yrs}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(Math.min(28,d.getUTCDate())).padStart(2,'0')}`;
+  };
+  try{
+   const ow=await xReq('owner/login',{body:{secret:'TransferOwner-2026!'}});
+   assert.equal(ow.status,200);
+   await xReq('owner/legal-ads',{cookie:ow.cookie,body:{adsEnabled:true,adsMode:'custom',bannerTitle:'Test Ad',bannerText:'18+'}});
+
+   // Original Admin creates 2 groups, gets +2/+2 extra package (maxGroups=6), and VIP ad-free flag
+   const adm1=await xReq('register',{body:{firstName:'Maria',lastName:'Founder',email:'maria.founder@dance.de',password:'FounderPass1!',birthDate:isoYearsAgo(35),enforceAgeGate:true}});
+   assert.equal(adm1.status,200);
+   const adm1Id=adm1.json.user.id;
+   const g1=(await xReq('groups',{cookie:adm1.cookie,body:{name:'Showtanz Kids'}})).json.id;
+   const g2=(await xReq('groups',{cookie:adm1.cookie,body:{name:'Showtanz Juniors'}})).json.id;
+   assert.equal((await xReq('owner/quota',{cookie:ow.cookie,body:{userId:adm1Id,kind:'slot',delta:2}})).status,200);
+   assert.equal((await xReq('owner/admin-ads',{cookie:ow.cookie,body:{userId:adm1Id,adsDisabled:true}})).status,200);
+
+   // Set remaining trial to EXACTLY 3 days (to verify NO new 14 days are granted upon transfer!)
+   const exactThreeDaysExp=Date.now()+Math.round(2.6*86400*1000);
+   xferApp.db.prepare('UPDATE coach_subscriptions SET status=?,expires_at=? WHERE user_id=?').run('trial',exactThreeDaysExp,adm1Id);
+
+   // Invite a Coach (28yo), a Parent (with child & event), and a 16yo Teen Participant
+   const astInv=(await xReq('invites',{cookie:adm1.cookie,body:{group:g1,role:'assistant'}})).json;
+   const parInv=(await xReq('invites',{cookie:adm1.cookie,body:{group:g1,role:'parent'}})).json;
+   const stuInv=(await xReq('invites',{cookie:adm1.cookie,body:{group:g1,role:'student'}})).json;
+   const tok=u=>new URL(u).searchParams.get('invite');
+
+   const coach1=await xReq('join-link',{body:{token:tok(astInv.url),role:'assistant',firstName:'Viktor',lastName:'Successor',email:'viktor.coach@dance.de',password:'ViktorPass1!',phone:'+49 171 9001001',birthDate:isoYearsAgo(28),enforceAgeGate:true}});
+   const par1=await xReq('join-link',{body:{token:tok(parInv.url),role:'parent',firstName:'Julia',lastName:'Eltern',email:'julia.p@dance.de',password:'JuliaPass1!',phone:'+49 171 9001002',birthDate:isoYearsAgo(33),childFirstName:'Sophie',childLastName:'Eltern',childBirthDate:isoYearsAgo(10),enforceAgeGate:true}});
+   const teen16=await xReq('join-link',{body:{token:tok(stuInv.url),role:'student',firstName:'Paul',lastName:'Teen',email:'paul16@dance.de',password:'PaulPass1!',phone:'+49 171 9001003',birthDate:isoYearsAgo(16),enforceAgeGate:true}});
+   assert.equal(coach1.status,200);
+   assert.equal(par1.status,200);
+   assert.equal(teen16.status,200);
+   assert.equal((await xReq('events',{cookie:adm1.cookie,body:{group:g1,title:'Генеральная репетиция',type:'lesson',date:'2027-02-10',start:'17:00',end:'18:30'}})).status,201);
+
+   // 20.1 Reject wrong password, self-transfer, and <18 minor recipient
+   assert.equal((await xReq('admin/transfer-ownership',{cookie:adm1.cookie,body:{targetEmail:'viktor.coach@dance.de',password:'WrongPw!',stayAsCoach:true}})).status,401);
+   assert.equal((await xReq('admin/transfer-ownership',{cookie:adm1.cookie,body:{targetEmail:'maria.founder@dance.de',password:'FounderPass1!',stayAsCoach:true}})).json.error,'same_user');
+   assert.equal((await xReq('admin/transfer-ownership',{cookie:adm1.cookie,body:{targetEmail:'paul16@dance.de',password:'FounderPass1!',stayAsCoach:true}})).json.error,'adult_18_required');
+
+   // 20.2 In-App Admin transfers ownership to Viktor (stayAsCoach: true) -> NO new 14 days, quota=6 & VIP ad-free preserved!
+   const xfer1=await xReq('admin/transfer-ownership',{cookie:adm1.cookie,body:{targetEmail:'viktor.coach@dance.de',password:'FounderPass1!',stayAsCoach:true}});
+   assert.equal(xfer1.status,200);
+   assert.equal(xfer1.json.movedGroupsCount,2);
+   assert.equal(xfer1.json.state.role,'assistant','Former admin seamlessly demoted to Coach in both groups');
+
+   const vikState=(await xReq('state',{cookie:coach1.cookie})).json;
+   assert.equal(vikState.role,'teacher','Viktor is now main Administrator');
+   assert.equal(vikState.data.coachGroups.length,2,'Viktor owns both groups');
+   assert.equal(vikState.data.adminQuota.maxGroups,6,'Extra +2/+2 package transferred to Viktor');
+   assert.equal(vikState.coachSubscription.status,'trial');
+   assert.equal(vikState.coachSubscription.expiresAt,exactThreeDaysExp,'Exact 3-day remaining balance preserved — ZERO new 14 free days!');
+   assert.equal(vikState.coachSubscription.daysLeft,3,'Still 3 days left, not 14!');
+   assert.equal((await xReq('state',{cookie:par1.cookie})).json.data.adsState.exemptByAdmin,true,'VIP ad-free status preserved for parents in group');
+
+   // 20.3 Owner pays 1 full year for Viktor, then an emergency happens -> Owner Panel transfers studio to a new adult Director (stayAsCoach: false)
+   const vikUid=coach1.json.user.id;
+   assert.equal((await xReq('owner/subscription',{cookie:ow.cookie,body:{userId:vikUid,action:'year'}})).status,200);
+   const paidYearExp=(await xReq('state',{cookie:coach1.cookie})).json.coachSubscription.expiresAt;
+
+   // Register new adult director (starts as member/admin without groups)
+   const dir2=await xReq('register',{body:{firstName:'Thomas',lastName:'NewBoss',email:'thomas.boss@dance.de',password:'BossPass1!',birthDate:isoYearsAgo(41),enforceAgeGate:true}});
+   assert.equal(dir2.status,200);
+
+   const emgXfer=await xReq('owner/transfer-admin',{cookie:ow.cookie,body:{fromUserId:vikUid,targetEmail:'thomas.boss@dance.de',stayAsCoach:false}});
+   assert.equal(emgXfer.status,200,'Emergency transfer from Owner Panel succeeded');
+   assert.equal(emgXfer.json.movedGroupsCount,2);
+
+   // Former admin Viktor completely removed from management (stayAsCoach: false)
+   const vikAfterEmg=(await xReq('state',{cookie:coach1.cookie})).json;
+   assert.equal(vikAfterEmg.needsInvitation,true,'Removed former admin no longer has access to transferred studio');
+
+   // New Director Thomas owns both groups, keeps the paid 1-year subscription, +2/+2 package, schedule & parent roster!
+   const thomasState=(await xReq('state',{cookie:dir2.cookie})).json;
+   assert.equal(thomasState.role,'teacher');
+   assert.equal(thomasState.data.coachGroups.length,2);
+   assert.equal(thomasState.data.adminQuota.maxGroups,6,'Paid +2/+2 package carried over to Thomas');
+   assert.equal(thomasState.coachSubscription.status,'active','Paid annual subscription carried over without re-charging');
+   assert.equal(thomasState.coachSubscription.expiresAt,paidYearExp,'Paid annual expiration date preserved');
+   assert.equal((await xReq('state',{cookie:par1.cookie})).json.data.events.length,1,'Parent schedule and children completely intact');
+  }finally{
+   await xferApp.close();
+   rmSync(xferDir,{recursive:true,force:true});
   }
  }
 

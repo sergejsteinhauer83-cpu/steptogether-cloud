@@ -13,7 +13,7 @@ import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {BREVO_DAILY_LIMIT,RESET_COOLDOWN_MS,buildPasswordResetEmail,computeActiveQueueEta,getCloudMailConfig,isBrevoQuotaError,nextUtcMidnightMs,readMailQuotaState,sendBrevoOrConfiguredMail,sendConfiguredMail,utcDayKey,writeMailQuotaState} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
-import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,resolveModerationReport,sanitizeStoreHttpsUrl,setAdminAdsDisabled} from './supabase-sync.mjs';
+import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,resolveModerationReport,sanitizeStoreHttpsUrl,setAdminAdsDisabled,transferAdminOwnership} from './supabase-sync.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
 const digest=v=>createHash('sha256').update(v).digest('hex'),id=()=>randomUUID(),token=()=>randomBytes(32).toString('base64url');
 const rights=['createEvents','editOwn','editAll','inviteParents','inviteStudents','managePayments','manageAttendance','viewParentPhones','deleteGroups'];
@@ -1542,6 +1542,30 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      else fail(400,'invalid');
      await cloudSync.flush();return response(res,200,{ok:true});
     }
+    if(route==='/api/owner/transfer-admin'&&req.method==='POST'){
+     const b=await body(req,8192);
+     const fromUid=str(b?.fromUserId,100);
+     const targetUidRaw=str(b?.targetUserId,100);
+     const targetEmailRaw=str(b?.targetEmail,254).toLowerCase();
+     const stayAsCoach=b?.stayAsCoach===true;
+     let dstRow=targetUidRaw?get('SELECT * FROM users WHERE id=?',targetUidRaw):null;
+     if(!dstRow&&targetEmailRaw){
+      dstRow=get('SELECT * FROM users WHERE email=?',targetEmailRaw);
+     }
+     if(!dstRow||String(dstRow.email||'').endsWith('@invite.local'))fail(404,'target_not_found');
+     const result=transferAdminOwnership(db,{
+      fromUserId:fromUid,
+      toUserId:dstRow.id,
+      stayAsCoach,
+      computeAgeFn:computeAgeYears
+     });
+     await cloudSync.flush();
+     for(const gid of result.movedGroupIds){
+      broadcastToGroup(gid,{kind:'state',groupId:gid,ts:Date.now()});
+     }
+     broadcastToUsers([fromUid,dstRow.id],{kind:'state',ts:Date.now()});
+     return response(res,200,result);
+    }
     fail(404,'not_found');
    }
    if(route==='/api/register'&&req.method==='POST'){
@@ -1858,6 +1882,49 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    }
    if(route.startsWith('/api/')){
     const user=needUser(req);
+    if(route==='/api/admin/transfer-ownership'&&req.method==='POST'){
+     if(user.base_role!=='coach')fail(403,'forbidden');
+     const b=await body(req,8192);
+     const pw=typeof b?.password==='string'?b.password:'';
+     if(!pw)fail(400,'password_required');
+     const fullSrc=get('SELECT * FROM users WHERE id=?',user.id);
+     if(!fullSrc)fail(404,'not_found');
+     const acctKey='xfer:'+fullSrc.id;
+     checkAuthFailureLock(acctKey,8);
+     const cand=await hashPassword(pw,fullSrc.salt);
+     if(!timingSafeEqual(Buffer.from(cand,'hex'),Buffer.from(fullSrc.password_hash,'hex'))){
+      recordAuthFailure(acctKey,8,600000);
+      fail(401,'wrong_login');
+     }
+     clearAuthFailures(acctKey);
+     const targetUidRaw=str(b?.targetUserId,100);
+     const targetEmailRaw=str(b?.targetEmail,254).toLowerCase();
+     const stayAsCoach=b?.stayAsCoach!==false;
+     let dstRow=targetUidRaw?get('SELECT * FROM users WHERE id=?',targetUidRaw):null;
+     if(!dstRow&&targetEmailRaw){
+      dstRow=get('SELECT * FROM users WHERE email=?',targetEmailRaw);
+     }
+     if(!dstRow||String(dstRow.email||'').endsWith('@invite.local'))fail(404,'target_not_found');
+     const result=transferAdminOwnership(db,{
+      fromUserId:fullSrc.id,
+      toUserId:dstRow.id,
+      stayAsCoach,
+      computeAgeFn:computeAgeYears
+     });
+     await cloudSync.flush();
+     for(const gid of result.movedGroupIds){
+      broadcastToGroup(gid,{kind:'state',groupId:gid,ts:Date.now()});
+     }
+     broadcastToUsers([fullSrc.id,dstRow.id],{kind:'state',ts:Date.now()});
+     const freshSrc=get('SELECT * FROM users WHERE id=?',fullSrc.id);
+     const nextState=getWorkspaceState(db,freshSrc);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',fullSrc.id)?.theme??null;
+     return response(res,200,{
+      ...result,
+      needsSignOut:Boolean(nextState.needsInvitation),
+      state:{...nextState,appearance}
+     });
+    }
     requireCoachPaid(user);
     if(route==='/api/stream'&&req.method==='GET'){
      try{req.socket?.setTimeout?.(0);req.socket?.setNoDelay?.(true);req.socket?.setKeepAlive?.(true,10000)}catch{}

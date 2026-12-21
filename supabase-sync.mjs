@@ -1418,6 +1418,179 @@ export function createInitialCoachSubscription(db, userId) {
   }
 }
 
+export function transferAdminOwnership(db, {
+  fromUserId,
+  toUserId,
+  stayAsCoach = true,
+  computeAgeFn = null
+} = {}) {
+  const srcUser = db.prepare('SELECT * FROM users WHERE id = ?').get(String(fromUserId || '').trim());
+  if (!srcUser || srcUser.base_role !== 'coach') {
+    throw Object.assign(new Error('not_found'), { status: 404 });
+  }
+  const dstUser = db.prepare('SELECT * FROM users WHERE id = ?').get(String(toUserId || '').trim());
+  if (!dstUser || String(dstUser.email || '').endsWith('@invite.local')) {
+    throw Object.assign(new Error('target_not_found'), { status: 404 });
+  }
+  if (dstUser.id === srcUser.id) {
+    throw Object.assign(new Error('same_user'), { status: 400 });
+  }
+
+  let dstPrefs = {};
+  try {
+    const rawDstPrefs = db.prepare('SELECT value FROM preferences WHERE user_id = ?').get(dstUser.id)?.value;
+    dstPrefs = rawDstPrefs ? JSON.parse(rawDstPrefs) : {};
+  } catch { dstPrefs = {}; }
+
+  if (typeof computeAgeFn === 'function') {
+    const candBirth = dstPrefs?.coachProfile?.birthDate || dstPrefs?.parentProfile?.birthDate || dstPrefs?.studentProfile?.birthDate || '';
+    if (candBirth) {
+      const age = computeAgeFn(candBirth);
+      if (age !== null && age < 18) {
+        throw Object.assign(new Error('adult_18_required'), { status: 400 });
+      }
+    }
+  }
+
+  // Ensure source subscription row exists BEFORE transaction so NO fresh 14-day trial can ever be minted
+  let srcSub = db.prepare('SELECT * FROM coach_subscriptions WHERE user_id = ?').get(srcUser.id);
+  if (!srcSub) {
+    createInitialCoachSubscription(db, srcUser.id);
+    srcSub = db.prepare('SELECT * FROM coach_subscriptions WHERE user_id = ?').get(srcUser.id);
+  }
+  const dstSub = dstUser.base_role === 'coach'
+    ? db.prepare('SELECT * FROM coach_subscriptions WHERE user_id = ?').get(dstUser.id)
+    : null;
+
+  const srcQuota = getAdminQuotaRecord(db, srcUser.id);
+  const dstQuota = getAdminQuotaRecord(db, dstUser.id);
+  const srcAdsOff = isAdminAdsDisabled(db, srcUser.id);
+  const dstAdsOff = isAdminAdsDisabled(db, dstUser.id);
+  const ownedGroups = db.prepare('SELECT id, name FROM groups WHERE owner_id = ?').all(srcUser.id);
+  const now = Date.now();
+
+  const coachPermsJson = JSON.stringify({
+    createEvents: true,
+    editOwn: true,
+    editAll: true,
+    inviteParents: true,
+    inviteStudents: true,
+    managePayments: true,
+    manageAttendance: true,
+    viewParentPhones: true,
+    deleteGroups: false
+  });
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    // 1. Transfer all owned groups to new Administrator
+    db.prepare('UPDATE groups SET owner_id = ? WHERE owner_id = ?').run(dstUser.id, srcUser.id);
+
+    // 2. Remove redundant assistant memberships of dstUser inside groups they now own
+    for (const g of ownedGroups) {
+      db.prepare("DELETE FROM memberships WHERE user_id = ? AND group_id = ? AND role = 'assistant'").run(dstUser.id, g.id);
+    }
+
+    // 3. Promote dstUser to base_role = 'coach' and ensure coachProfile is populated
+    db.prepare("UPDATE users SET base_role = 'coach' WHERE id = ?").run(dstUser.id);
+    if (!dstPrefs.coachProfile || !dstPrefs.coachProfile.firstName) {
+      const srcProf = dstPrefs.parentProfile || dstPrefs.studentProfile || {};
+      const parts = String(dstUser.name || '').trim().split(/\s+/).filter(Boolean);
+      dstPrefs.coachProfile = {
+        ...(dstPrefs.coachProfile || {}),
+        firstName: srcProf.firstName || parts[0] || dstUser.name,
+        lastName: srcProf.lastName || (parts.length > 1 ? parts.slice(1).join(' ') : ''),
+        phone: srcProf.phone || dstPrefs.phone || '',
+        birthDate: srcProf.birthDate || '',
+        shareBirthday: Boolean(srcProf.shareBirthday)
+      };
+      db.prepare('INSERT INTO preferences(user_id, value) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET value = excluded.value')
+        .run(dstUser.id, JSON.stringify(dstPrefs));
+    }
+
+    // 4. Demote previous Admin to 'member' and optionally keep them as Coach in transferred groups
+    db.prepare("UPDATE users SET base_role = 'member' WHERE id = ?").run(srcUser.id);
+    for (const g of ownedGroups) {
+      db.prepare("DELETE FROM memberships WHERE user_id = ? AND group_id = ? AND role = 'assistant'").run(srcUser.id, g.id);
+      if (stayAsCoach) {
+        db.prepare('INSERT OR IGNORE INTO memberships(id, user_id, group_id, role, child, permissions, details) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(randomUUID(), srcUser.id, g.id, 'assistant', '', coachPermsJson, '{}');
+      }
+    }
+
+    // 5. Carry over exact subscription balance (NEVER grant a new 14-day free trial!)
+    let finalStatus = srcSub.status;
+    let finalExpires = srcSub.expires_at;
+    if (dstSub) {
+      if (srcSub.status === 'lifetime' || dstSub.status === 'lifetime') {
+        finalStatus = 'lifetime';
+        finalExpires = null;
+      } else if (srcSub.status === 'active' || dstSub.status === 'active') {
+        finalStatus = 'active';
+        const sExp = srcSub.status === 'active' ? Number(srcSub.expires_at || 0) : 0;
+        const dExp = dstSub.status === 'active' ? Number(dstSub.expires_at || 0) : 0;
+        finalExpires = Math.max(sExp, dExp) || srcSub.expires_at;
+      } else if (srcSub.status === 'blocked' && dstSub.status === 'blocked') {
+        finalStatus = 'blocked';
+        finalExpires = Math.max(Number(srcSub.expires_at || 0), Number(dstSub.expires_at || 0)) || now;
+      } else {
+        finalStatus = srcSub.status === 'blocked' ? dstSub.status : srcSub.status;
+        finalExpires = Math.max(Number(srcSub.expires_at || 0), Number(dstSub.expires_at || 0)) || srcSub.expires_at;
+      }
+    }
+    const transferNote = `${srcSub.note ? srcSub.note + ' · ' : ''}Передано от ${srcUser.name}`.slice(0, 220);
+    db.prepare('INSERT OR REPLACE INTO coach_subscriptions(user_id, status, expires_at, note, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run(dstUser.id, finalStatus, finalExpires, transferNote, now);
+    db.prepare('DELETE FROM coach_subscriptions WHERE user_id = ?').run(srcUser.id);
+
+    // 6. Transfer extra +2/+2 packages & quota orders
+    const mergedExtraGroups = Math.max(0, dstQuota.extraGroups + srcQuota.extraGroups);
+    const mergedExtraCoaches = Math.max(0, dstQuota.extraCoaches + srcQuota.extraCoaches);
+    if (mergedExtraGroups > 0 || mergedExtraCoaches > 0) {
+      saveAdminQuotaRecord(db, dstUser.id, {
+        ...dstQuota,
+        extraGroups: mergedExtraGroups,
+        extraCoaches: mergedExtraCoaches,
+        lastUnlockedAt: srcQuota.lastUnlockedAt || dstQuota.lastUnlockedAt || now
+      });
+    }
+    db.prepare('DELETE FROM platform_settings WHERE key = ?').run('quota:' + srcUser.id);
+
+    const orderRows = db.prepare("SELECT key, value FROM platform_settings WHERE key LIKE 'addon_order:%'").all();
+    for (const r of orderRows) {
+      try {
+        const o = JSON.parse(r.value);
+        if (o && o.userId === srcUser.id && o.kind !== 'adfree') {
+          o.userId = dstUser.id;
+          o.userName = dstUser.name;
+          o.userEmail = dstUser.email;
+          setSetting(db, r.key, JSON.stringify(o));
+        }
+      } catch {}
+    }
+
+    // 7. Transfer VIP ad-free group flag if enabled
+    if (srcAdsOff || dstAdsOff) {
+      setAdminAdsDisabled(db, dstUser.id, true);
+    }
+    db.prepare('DELETE FROM platform_settings WHERE key = ?').run('admin_ads_off:' + srcUser.id);
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  return {
+    ok: true,
+    fromUser: { id: srcUser.id, name: srcUser.name, email: srcUser.email },
+    toUser: { id: dstUser.id, name: dstUser.name, email: dstUser.email },
+    movedGroupIds: ownedGroups.map((g) => g.id),
+    movedGroupsCount: ownedGroups.length,
+    stayAsCoach: Boolean(stayAsCoach)
+  };
+}
+
 export function getPublicSubscriptionPlan(db) {
   const daysRaw = Number(getSetting(db, 'default_trial_days', '14'));
   const qCfg = getQuotaConfig(db);

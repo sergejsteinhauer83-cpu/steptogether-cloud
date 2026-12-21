@@ -449,7 +449,7 @@ export function getWorkspaceState(db,user){
  const groupRoster=(role==='teacher'||role==='assistant')?groups.flatMap(g=>db.prepare('SELECT m.*,u.name,u.email FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.group_id=?').all(g.id)):[];
  const members=role==='teacher'?groupRoster:member.map(m=>({...m,name:user.name,email:user.email}));
  const rosterMembers=(role==='teacher'||role==='assistant')?groupRoster:members;
- const assistants=members.filter(m=>m.role==='assistant'&&allowedIds.has(m.group_id)).map(m=>({id:m.id,name:m.name,userId:m.user_id,groupId:m.group_id,photoKey:'assistant-'+m.user_id,photoUrl:photoUrlFor('assistant-'+m.user_id),permissions:json(m.permissions),joinedDemo:true,status:'joined'}));
+ const assistants=members.filter(m=>m.role==='assistant'&&allowedIds.has(m.group_id)).map(m=>({id:m.id,name:m.name,userId:m.user_id,email:(role==='teacher'&&m.email&&!String(m.email).endsWith('@invite.local'))?m.email:'',groupId:m.group_id,photoKey:'assistant-'+m.user_id,photoUrl:photoUrlFor('assistant-'+m.user_id),permissions:json(m.permissions),joinedDemo:true,status:'joined'}));
  const phoneAllowedGroups=role==='teacher'?allowedIds:role==='assistant'?new Set(assistants.filter(a=>a.userId===user.id&&a.permissions?.viewParentPhones).map(a=>a.groupId)):new Set();
  const rawParentRows=rosterMembers.filter(m=>m.role==='parent'&&allowedIds.has(m.group_id)).map(m=>{
   const details=json(m.details),visible=m.user_id===user.id||details.shareBirthday;
