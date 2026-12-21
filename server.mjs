@@ -6,7 +6,7 @@ import {createReadStream,existsSync,mkdirSync,readFileSync,statSync,unlinkSync,w
 import {gzipSync,inflateRawSync} from 'node:zlib';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {initWorkspace,getWorkspaceState,saveWorkspaceState,computeAgeYears,getUserBlockedIds,isEitherUserBlocked,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,buildGroupChatCandidates,hydratePollObject,normalizeNoticeAudiences,resolveNoticeTargetUserIds,UI_LAYOUT_GROUPS,normalizeUiLayoutSlot,normalizeUiLayout,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword,encryptStoredBlob,decryptStoredBlob,encryptStoredText,decryptStoredText} from './workspace-state.mjs';
+import {initWorkspace,getWorkspaceState,saveWorkspaceState,computeAgeYears,getUserBlockedIds,isEitherUserBlocked,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,buildGroupChatCandidates,hydratePollObject,normalizeNoticeAudiences,resolveNoticeTargetUserIds,PREVIOUS_RELEASES_ARCHIVE,UI_LAYOUT_GROUPS,normalizeUiLayoutSlot,normalizeUiLayout,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword,encryptStoredBlob,decryptStoredBlob,encryptStoredText,decryptStoredText} from './workspace-state.mjs';
 import {initPush,createPushService,pushText} from './web-push.mjs';
 import {initTranslationCache,normalizeAppLang,CHAT_TRANSLATION_ENABLED,translateText,translateBatch,buildStateTranslationsMap,localizeStateDataForLang} from './translate.mjs';
 import {loadIdentity} from './identity.mjs';
@@ -93,9 +93,13 @@ const assets={
  '/app/steptogether-favicon.png':'app/steptogether-favicon.png',
  '/app/steptogether-badge-96.png':'app/steptogether-badge-96.png',
  '/app/steptogether-icon-192.png':'app/steptogether-icon-192.png',
- '/app/steptogether-icon.png':'app/steptogether-icon.png'
+ '/app/steptogether-icon.png':'app/steptogether-icon.png',
+ '/releases/manifest.json':'releases/manifest.json',
+ '/releases/v42/app.js':'releases/v42/app.js','/releases/v42/bridge.js':'releases/v42/bridge.js','/releases/v42/themes.js':'releases/v42/themes.js','/releases/v42/server.css':'releases/v42/server.css','/releases/v42/i18n.js':'releases/v42/i18n.js','/releases/v42/auth-locales.js':'releases/v42/auth-locales.js',
+ '/releases/v41/app.js':'releases/v41/app.js','/releases/v41/bridge.js':'releases/v41/bridge.js','/releases/v41/themes.js':'releases/v41/themes.js','/releases/v41/server.css':'releases/v41/server.css','/releases/v41/i18n.js':'releases/v41/i18n.js','/releases/v41/auth-locales.js':'releases/v41/auth-locales.js',
+ '/releases/v40/app.js':'releases/v40/app.js','/releases/v40/bridge.js':'releases/v40/bridge.js','/releases/v40/themes.js':'releases/v40/themes.js','/releases/v40/server.css':'releases/v40/server.css','/releases/v40/i18n.js':'releases/v40/i18n.js','/releases/v40/auth-locales.js':'releases/v40/auth-locales.js'
 };
-const contentTypes={'.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8',
+const contentTypes={'.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8',
  '.html':'text/html; charset=utf-8','.png':'image/png','.webmanifest':'application/manifest+json; charset=utf-8'};
 class Failure extends Error{constructor(status,code,extra=null){super(code);this.status=status;this.extra=extra}}
 const fail=(status,code,extra=null)=>{throw new Failure(status,code,extra)};
@@ -955,7 +959,9 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    if(route==='/api/app-version'&&req.method==='GET'){
     const dist=getAppDistributionConfig(db);
     const meta=readApkVersionMeta(downloadAPK);
-    return response(res,200,{ok:true,available:meta.available,versionCode:meta.versionCode,versionName:meta.versionName,packageName:meta.packageName||dist.androidPackage,size:meta.size,updatedAt:meta.updatedAt,apkUrl:meta.available?'/download/StepTogether.apk':'',googlePlayUrl:dist.googlePlayUrl||'',appleStoreUrl:dist.appleStoreUrl||'',macStoreUrl:dist.macStoreUrl||''});
+    const rawPin=Number(get("SELECT value FROM platform_settings WHERE key='owner_pinned_release_code'")?.value||0);
+    const ownerPinnedReleaseCode=PREVIOUS_RELEASES_ARCHIVE.some(r=>r.versionCode===rawPin)?rawPin:0;
+    return response(res,200,{ok:true,available:meta.available,versionCode:meta.versionCode,versionName:meta.versionName,packageName:meta.packageName||dist.androidPackage,size:meta.size,updatedAt:meta.updatedAt,apkUrl:meta.available?'/download/StepTogether.apk':'',googlePlayUrl:dist.googlePlayUrl||'',appleStoreUrl:dist.appleStoreUrl||'',macStoreUrl:dist.macStoreUrl||'',previousReleases:PREVIOUS_RELEASES_ARCHIVE,ownerPinnedReleaseCode});
    }
    if(route==='/api/subscription-plan'&&req.method==='GET')return response(res,200,getPublicSubscriptionPlan(db));
    if(route==='/api/legal-info'&&req.method==='GET'){
@@ -1269,7 +1275,21 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(roles.has('student'))return 'Участник';
      return 'Пользователь';
     };
-    if(route==='/api/owner/dashboard'&&req.method==='GET')return response(res,200,{...getOwnerDashboardData(db),storeBilling:getStoreBillingConfig(db,{decryptFn:decryptStoredText}),profanityFilter:getProfanityFilterConfig(db),mail:getOwnerMailSummary(),ownerSecurity:getOwnerSecuritySummary()});
+    const getReleaseChannelSummary=()=>{
+     const meta=readApkVersionMeta(downloadAPK);
+     const rawPin=Number(get("SELECT value FROM platform_settings WHERE key='owner_pinned_release_code'")?.value||0);
+     const pinnedCode=PREVIOUS_RELEASES_ARCHIVE.some(r=>r.versionCode===rawPin)?rawPin:0;
+     return{currentVersionCode:meta.versionCode||43,currentVersionName:meta.versionName||'1.2.2',pinnedCode,previousReleases:PREVIOUS_RELEASES_ARCHIVE};
+    };
+    if(route==='/api/owner/dashboard'&&req.method==='GET')return response(res,200,{...getOwnerDashboardData(db),storeBilling:getStoreBillingConfig(db,{decryptFn:decryptStoredText}),profanityFilter:getProfanityFilterConfig(db),mail:getOwnerMailSummary(),ownerSecurity:getOwnerSecuritySummary(),releaseChannel:getReleaseChannelSummary()});
+    if(route==='/api/owner/release-channel'&&req.method==='POST'){
+     const b=await body(req);
+     const reqCode=Number(b?.pinnedCode||0);
+     const cleanCode=PREVIOUS_RELEASES_ARCHIVE.some(r=>r.versionCode===reqCode)?reqCode:0;
+     run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_pinned_release_code',?)",String(cleanCode));
+     await cloudSync.flush();
+     return response(res,200,{ok:true,releaseChannel:getReleaseChannelSummary()});
+    }
     if(route==='/api/owner/layout'&&req.method==='POST'){
      const b=await body(req);
      const dev=b?.device==='mobile'?'mobile':'desktop';

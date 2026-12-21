@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261221h'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261221i'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -650,8 +650,8 @@ try{
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,42,'real StepTogether.apk is versionCode 42');
- assert.equal(realApkMeta.versionName,'1.2.1','real StepTogether.apk is versionName 1.2.1');
+ assert.equal(realApkMeta.versionCode,43,'real StepTogether.apk is versionCode 43');
+ assert.equal(realApkMeta.versionName,'1.2.2','real StepTogether.apk is versionName 1.2.2');
  assert.equal(realApkMeta.packageName,'app.nashascena.demo');
 
  const authSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','auth.js'),'utf8');
@@ -1579,8 +1579,8 @@ try{
  {
   const apkMetaV38=readApkVersionMeta(path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk'));
   assert.equal(apkMetaV38.available,true,'embedded StepTogether.apk present');
-  assert.equal(apkMetaV38.versionCode,42,'APK versionCode bumped to 42');
-  assert.equal(apkMetaV38.versionName,'1.2.1','APK versionName bumped to 42 (1.2.1)');
+  assert.equal(apkMetaV38.versionCode,43,'APK versionCode bumped to 43');
+  assert.equal(apkMetaV38.versionName,'1.2.2','APK versionName bumped to 43 (1.2.2)');
 
   const locCtx15={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
   locCtx15.globalThis=locCtx15;
@@ -3116,6 +3116,44 @@ try{
    const serverCss25=readFileSync('public/app/server.css','utf8');
    assert.ok(appJs24.includes('data-st-reorder-group="settings"')&&appJs24.includes('data-st-reorder-group="homeStats"')&&appJs24.includes('data-st-reorder-group="nav"')&&appJs24.includes('data-st-reorder-group="homeSections"'),'All 4 main app zones wired for reordering');
    assert.ok(bridgeJs24.includes('animateLiveSwap')&&bridgeJs24.includes('persistDeviceUiGroupOrder')&&ownerJs25.includes('animateOwnerLiveSwap')&&ownerJs25.includes('detectOwnerDevice')&&serverCss25.includes('.st-reorder-dragging'),'Long-press touch drag + live FLIP grid adaptation wired in both app and owner panel');
+
+   // 26. v43 (1.2.2): 3-Version Rollback Archive («Старые обновления» on 31 languages + Owner Emergency Rollback + Colorful Legal/Privacy SVG Icons)
+   for(const code of Object.keys(locCtx25.window.__startCopy)){
+    for(const k of ['oldUpdatesBtn','oldUpdatesPanelTitle','oldUpdatesPanelSub','restoreOldBuildBtn','activeOldBuildBadge','pinnedOldBuildNoticeFmt','returnLatestBuildBtnFmt','saveBackupApkBtn','savedBackupApkToast']){
+     assert.ok(locCtx25.window.__startCopy[code][k]&&locCtx25.window.__startCopy[code][k].length>=3,`OLD_UPDATES_V1 ${code}.${k} present`);
+    }
+   }
+   const verApi26=await bReq('app-version');
+   assert.equal(verApi26.status,200);
+   assert.ok(Array.isArray(verApi26.json.previousReleases)&&verApi26.json.previousReleases.length===3,'/api/app-version exposes 3 previous builds');
+   assert.deepEqual(verApi26.json.previousReleases.map(r=>r.versionCode),[42,41,40],'Previous 3 builds are 42, 41, 40');
+
+   // Verify real archived release files are served with HTTP 200
+   const relManRes=await fetch(`${bdBase}/releases/manifest.json`);
+   assert.equal(relManRes.status,200,'/releases/manifest.json served');
+   for(const c of [42,41,40]){
+    for(const f of ['app.js','bridge.js','themes.js','server.css','i18n.js','auth-locales.js']){
+     const rf=await fetch(`${bdBase}/releases/v${c}/${f}`);
+     assert.equal(rf.status,200,`/releases/v${c}/${f} served`);
+     const txt=await rf.text();
+     assert.ok(txt.length>1000,`/releases/v${c}/${f} is non-empty real build asset`);
+    }
+   }
+
+   // Owner emergency rollback channel
+   const pin41=await bReq('owner/release-channel',{cookie:owLogin.cookie,body:{pinnedCode:41}});
+   assert.equal(pin41.status,200);
+   assert.equal(pin41.json.releaseChannel.pinnedCode,41,'Owner pinned global release to 41');
+   assert.equal((await bReq('state',{cookie:adm.cookie})).json.data.ownerPinnedReleaseCode,41,'Workspace state reflects ownerPinnedReleaseCode=41');
+   const pinReset=await bReq('owner/release-channel',{cookie:owLogin.cookie,body:{pinnedCode:0}});
+   assert.equal(pinReset.status,200);
+   assert.equal(pinReset.json.releaseChannel.pinnedCode,0,'Owner returned global release to latest');
+
+   // Verify colorful Legal/Privacy vector SVG icons & Old Updates button next to Check Updates
+   const bootJs26=readFileSync('public/app/boot.js','utf8');
+   const legalHtml26=readFileSync('public/legal.html','utf8');
+   assert.ok(appJs24.includes('SVG_SET_LEGAL_ICON')&&appJs24.includes('SVG_SET_ADFREE_ICON')&&!appJs24.includes('>⚖</span>')&&legalHtml26.includes('legal-tab-svg'),'Multicolor SVG icons active on Legal & Privacy Settings tile and Legal page tabs');
+   assert.ok(bridgeJs24.includes('st-old-updates-toggle-btn')&&bootJs26.includes('__stSwitchReleaseBuild')&&bootJs26.includes('/releases/v'),'Old Updates button next to Check Updates & boot release switcher active');
   }finally{
    await bdApp.close();
    rmSync(bdDir,{recursive:true,force:true});
