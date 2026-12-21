@@ -13,7 +13,7 @@ import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {BREVO_DAILY_LIMIT,RESET_COOLDOWN_MS,buildPasswordResetEmail,computeActiveQueueEta,getCloudMailConfig,isBrevoQuotaError,nextUtcMidnightMs,readMailQuotaState,sendBrevoOrConfiguredMail,sendConfiguredMail,utcDayKey,writeMailQuotaState} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
-import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,encodeQrSvgDataUrl,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,resolveModerationReport,sanitizeStoreHttpsUrl,setAdminAdsDisabled,transferAdminOwnership} from './supabase-sync.mjs';
+import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,clearCancelledAddonOrders,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,deleteAddonOrder,encodeQrSvgDataUrl,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,recordOwnerManualSubscriptionMeta,resolveModerationReport,sanitizeStoreHttpsUrl,setAdminAdsDisabled,transferAdminOwnership} from './supabase-sync.mjs';
 import {applyVerifiedStoreEntitlement,ensureStoreBillingDefaults,getPublicStoreBillingCatalog,getStoreBillingConfig,handleAppleServerNotificationV2,handleGoogleRtdnWebhook,restoreStorePurchasesForUser,saveStoreBillingConfig,verifyAppleStoreKitTransaction,verifyGooglePlayPurchase} from './store-billing.mjs';
 import {assertCleanChatText,ensureProfanityFilterDefaults,getProfanityFilterConfig,saveProfanityFilterConfig} from './profanity-filter.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
@@ -1515,12 +1515,19 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     }
     if(route==='/api/owner/quota'&&req.method==='POST'){
      const b=await body(req),orderCode=str(b.orderCode,30),action=str(b.action,30);
+     if(action==='clear_cancelled'){
+      const cleared=clearCancelledAddonOrders(db);
+      await cloudSync.flush();
+      return response(res,200,cleared);
+     }
      if(orderCode){
       if(action==='fulfill'){
        const resQ=fulfillAddonOrder(db,orderCode,'owner');
        notifyQuotaUnlocked(resQ);
       }else if(action==='cancel'){
        cancelAddonOrder(db,orderCode);
+      }else if(action==='delete'){
+       deleteAddonOrder(db,orderCode);
       }else fail(400,'invalid');
       await cloudSync.flush();return response(res,200,{ok:true});
      }
@@ -1619,10 +1626,16 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const b=await body(req),uid=str(b.userId,100),action=str(b.action,30);
      if(!get("SELECT id FROM users WHERE id=? AND base_role='coach'",uid))fail(404,'not_found');
      const cur=get('SELECT * FROM coach_subscriptions WHERE user_id=?',uid),now=Date.now(),baseTime=cur?.expires_at&&cur.expires_at>now?cur.expires_at:now;
-     if(action==='month')run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'active',baseTime+30*86400*1000,'Оплачено (+30 дн.)',now);
-     else if(action==='year')run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'active',baseTime+365*86400*1000,'Оплачено (+1 год)',now);
-     else if(action==='lifetime')run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'lifetime',null,'Бессрочный доступ',now);
-     else if(action==='block')run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'blocked',now,'Отключён владельцем',now);
+     if(action==='month'){
+      run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'active',baseTime+30*86400*1000,'Оплачено (+30 дн.)',now);
+      recordOwnerManualSubscriptionMeta(db,uid,'month',now);
+     }else if(action==='year'){
+      run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'active',baseTime+365*86400*1000,'Оплачено (+1 год)',now);
+      recordOwnerManualSubscriptionMeta(db,uid,'year',now);
+     }else if(action==='lifetime'){
+      run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'lifetime',null,'Бессрочный доступ',now);
+      recordOwnerManualSubscriptionMeta(db,uid,'lifetime',now);
+     }else if(action==='block')run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'blocked',now,'Отключён владельцем',now);
      else fail(400,'invalid');
      await cloudSync.flush();return response(res,200,{ok:true});
     }

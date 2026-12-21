@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261221i'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261221j'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -3154,6 +3154,114 @@ try{
    const legalHtml26=readFileSync('public/legal.html','utf8');
    assert.ok(appJs24.includes('SVG_SET_LEGAL_ICON')&&appJs24.includes('SVG_SET_ADFREE_ICON')&&!appJs24.includes('>⚖</span>')&&legalHtml26.includes('legal-tab-svg'),'Multicolor SVG icons active on Legal & Privacy Settings tile and Legal page tabs');
    assert.ok(bridgeJs24.includes('st-old-updates-toggle-btn')&&bootJs26.includes('__stSwitchReleaseBuild')&&bootJs26.includes('/releases/v'),'Old Updates button next to Check Updates & boot release switcher active');
+
+   // 27. Owner Panel 2-Column Paired Admins/Requests, Delete Cancelled Orders & Real-Time Google Play / Store Subscription Dates
+   await bReq('owner/settings',{cookie:owLogin.cookie,body:{
+    defaultTrialDays:14,
+    priceLabel:'9,99 € / месяц',
+    storeFeePercent:'15',
+    defaultMaxSlots:4,
+    extraSlotPrice:'5,00',
+    extraSlotPeriod:'month',
+    ibanHolder:'Sergej Steinhauer',
+    ibanNumber:'DE89370400440532013000',
+    ibanBic:'COBADEFFXXX'
+   }});
+   await bReq('owner/legal-ads',{cookie:owLogin.cookie,body:{adsEnabled:true}});
+   // Create 3 addon orders: 2 to cancel & delete, 1 to fulfill (must be protected from deletion)
+   const ordA=(await bReq('quota/orders',{cookie:adm.cookie,body:{kind:'slot',qty:1}})).json.order;
+   assert.ok(ordA?.code,'First addon order created');
+   await bReq('owner/quota',{cookie:owLogin.cookie,body:{orderCode:ordA.code,action:'cancel'}});
+   const ordB=(await bReq('quota/orders',{cookie:adm.cookie,body:{kind:'slot',qty:2}})).json.order;
+   assert.ok(ordB?.code&&ordB.code!==ordA.code,'Second addon order created');
+   await bReq('owner/quota',{cookie:owLogin.cookie,body:{orderCode:ordB.code,action:'cancel'}});
+   const ordPaid=(await bReq('adfree/orders',{cookie:par1.cookie,body:{}})).json.order;
+   assert.ok(ordPaid?.code,'Parent Ad-Free order created');
+
+   // Verify parent Ad-Free order links to their group Administrator in Owner Dashboard!
+   const dashBefore27=(await bReq('owner/dashboard',{cookie:owLogin.cookie})).json;
+   const admRowBefore=dashBefore27.coaches.find(c=>c.email==='anna.b42@dance.de');
+   assert.ok(admRowBefore,'Admin present in dashboard');
+   const linkedParOrd=dashBefore27.addonOrders.find(o=>o.code===ordPaid.code);
+   assert.equal(linkedParOrd?.linkedAdminId,admRowBefore.id,'Parent Ad-Free order automatically pairs with their group Administrator');
+   assert.equal(dashBefore27.stats.cancelledOrdersCount,2,'Dashboard counts 2 cancelled orders');
+
+   // Delete single cancelled order ordA
+   const delOne=await bReq('owner/quota',{cookie:owLogin.cookie,body:{orderCode:ordA.code,action:'delete'}});
+   assert.equal(delOne.status,200,'Single cancelled order deleted');
+   const dashMid27=(await bReq('owner/dashboard',{cookie:owLogin.cookie})).json;
+   assert.ok(!dashMid27.addonOrders.some(o=>o.code===ordA.code),'Deleted order ordA permanently removed');
+   assert.equal(dashMid27.stats.cancelledOrdersCount,1,'1 cancelled order remains');
+
+   // Fulfill ordPaid and ensure paid orders CANNOT be deleted
+   await bReq('owner/quota',{cookie:owLogin.cookie,body:{orderCode:ordPaid.code,action:'fulfill'}});
+   const tryDelPaid=await bReq('owner/quota',{cookie:owLogin.cookie,body:{orderCode:ordPaid.code,action:'delete'}});
+   assert.equal(tryDelPaid.status,400,'Paid order cannot be deleted so revenue history stays intact');
+
+   // Clear all remaining cancelled orders in 1 click
+   const clearAllRes=await bReq('owner/quota',{cookie:owLogin.cookie,body:{action:'clear_cancelled'}});
+   assert.equal(clearAllRes.status,200);
+   assert.equal(clearAllRes.json.deletedCount,1,'clear_cancelled removed remaining cancelled order');
+   const dashAfterClear=(await bReq('owner/dashboard',{cookie:owLogin.cookie})).json;
+   assert.equal(dashAfterClear.stats.cancelledOrdersCount,0,'Zero cancelled orders left');
+   assert.ok(dashAfterClear.addonOrders.some(o=>o.code===ordPaid.code&&o.status==='paid'),'Paid order preserved after clear_cancelled');
+
+   // Real-time Google Play tiered subscription verification -> billingInfo in Owner Dashboard
+   const gpKeys27=generateKeyPairSync('rsa',{modulusLength:2048});
+   const gpPubB64_27=gpKeys27.publicKey.export({type:'spki',format:'der'}).toString('base64');
+   const saveSb27=await bReq('owner/store-billing',{cookie:owLogin.cookie,body:{
+    storeBillingEnabled:true,
+    storeBillingMode:'hybrid',
+    googlePackage:'app.steptogether.dance',
+    googleAdminBaseId:'steptogether_admin_monthly',
+    googleAdminTierPrefix:'steptogether_admin_tier_',
+    googlePubKeyB64:gpPubB64_27
+   }});
+   assert.equal(saveSb27.status,200);
+   const gpWhSecret27=saveSb27.json.storeBilling.googleWebhookSecret;
+   const startMs27=Date.now()-2*86400000;
+   const expMs27=Date.now()+28*86400000;
+   const gpPayload27=JSON.stringify({
+    orderId:'GPA.2026-9999-8888-77777',
+    packageName:'app.steptogether.dance',
+    productId:'steptogether_admin_tier_2',
+    purchaseTime:startMs27,
+    expiryTimeMillis:expMs27,
+    purchaseState:0,
+    purchaseToken:'gp_live_owner_dash_tok_2026_abcd12345',
+    autoRenewing:true
+   });
+   const gpSig27=cryptoSign('RSA-SHA256',Buffer.from(gpPayload27,'utf8'),gpKeys27.privateKey).toString('base64');
+   const verGp27=await bReq('billing/verify-google',{cookie:adm.cookie,body:{purchaseData:gpPayload27,signature:gpSig27}});
+   assert.equal(verGp27.status,200,'Google Play tier 2 verified');
+
+   const dashGp27=(await bReq('owner/dashboard',{cookie:owLogin.cookie})).json;
+   const admGpRow=dashGp27.coaches.find(c=>c.id===admRowBefore.id);
+   assert.equal(admGpRow.billingInfo.source,'google','Owner dashboard shows Google Play channel');
+   assert.equal(admGpRow.billingInfo.storeTier,2,'Owner dashboard shows tier 2 (+4/+4)');
+   assert.equal(admGpRow.billingInfo.startedAt,startMs27,'Owner dashboard shows exact subscription start date');
+   assert.equal(admGpRow.billingInfo.expiresAt,expMs27,'Owner dashboard shows exact subscription expiry date');
+   assert.equal(admGpRow.billingInfo.autoRenewing,true,'Owner dashboard shows active auto-renewal');
+   assert.equal(admGpRow.billingInfo.monthlyGrossCents,1999,'Gross monthly = 9,99 € base + 2 × 5,00 € = 19,99 €');
+   assert.equal(admGpRow.billingInfo.monthlyNetCents,1699,'Net monthly after 15% Google Play fee = 16,99 €');
+
+   // Simulate Google Play RTDN notificationType=3 (SUBSCRIPTION_CANCELED: user turns off auto-renew) -> keeps expiry without adding +30 free days, sets autoRenewing=false
+   const rtdnCancel27=await fetch(`${bdBase}/api/webhooks/google-play?secret=${encodeURIComponent(gpWhSecret27)}`,{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({packageName:'app.steptogether.dance',subscriptionNotification:{notificationType:3,purchaseToken:'gp_live_owner_dash_tok_2026_abcd12345',subscriptionId:'steptogether_admin_tier_2'}})
+   });
+   assert.equal(rtdnCancel27.status,200);
+   const dashAfterRtdnCancel=(await bReq('owner/dashboard',{cookie:owLogin.cookie})).json;
+   const admCancelledRenew=dashAfterRtdnCancel.coaches.find(c=>c.id===admRowBefore.id);
+   assert.equal(admCancelledRenew.billingInfo.autoRenewing,false,'Owner dashboard immediately reflects cancelled auto-renewal');
+   assert.equal(admCancelledRenew.billingInfo.expiresAt,expMs27,'Expiry date unchanged on auto-renew cancel (no accidental +30 days)');
+
+   // Verify 2-column paired UI hooks in owner.html & owner.js
+   const ownerHtml27=readFileSync('public/owner.html','utf8');
+   const ownerJs27=readFileSync('public/owner.js','utf8');
+   assert.ok(ownerHtml27.includes('.admin-pair-row')&&ownerHtml27.includes('.admin-right-orders-col')&&ownerHtml27.includes('owner.js?v=20261221j'),'2-column paired CSS & cache version present in owner.html');
+   assert.ok(ownerJs27.includes('data-clear-cancelled-orders')&&ownerJs27.includes('data-order-act="delete"')&&ownerJs27.includes('renderAdminBillingSummary')&&ownerJs27.includes('С какого числа:'),'2-column paired UI, delete buttons & subscription dates wired in owner.js');
   }finally{
    await bdApp.close();
    rmSync(bdDir,{recursive:true,force:true});

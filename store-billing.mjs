@@ -440,6 +440,7 @@ async function queryGoogleSubscriptionApi(cfg, purchaseToken, productIdHint = ''
   const line = Array.isArray(sub?.lineItems) && sub.lineItems[0] ? sub.lineItems[0] : {};
   const productId = String(line.productId || productIdHint || '').trim();
   const basePlanId = String(line?.offerDetails?.basePlanId || '').trim();
+  const startMs = sub?.startTime ? Date.parse(sub.startTime) : 0;
   const expiryMs = line.expiryTime ? Date.parse(line.expiryTime) : 0;
   const isActive =
     state === 'SUBSCRIPTION_STATE_ACTIVE' ||
@@ -469,8 +470,9 @@ async function queryGoogleSubscriptionApi(cfg, purchaseToken, productIdHint = ''
     basePlanId,
     purchaseToken,
     transactionId: String(sub?.latestOrderId || purchaseToken.slice(0, 48)),
+    startedAtMs: Number.isFinite(startMs) && startMs > 0 ? startMs : 0,
     expiresAtMs: Number.isFinite(expiryMs) && expiryMs > 0 ? expiryMs : 0,
-    autoRenewing: Boolean(line?.autoRenewingPlan?.autoRenewEnabled ?? true)
+    autoRenewing: line?.autoRenewingPlan ? line.autoRenewingPlan.autoRenewEnabled !== false : true
   };
 }
 
@@ -560,6 +562,8 @@ export async function verifyGooglePlayPurchase(db, payload, { decryptFn }) {
     basePlanId: basePlanIdHint,
     purchaseToken,
     transactionId: String(parsedData.orderId || createHash('sha256').update(purchaseToken).digest('hex').slice(0, 24)),
+    startedAtMs: Number.isFinite(purchaseTimeMs) && purchaseTimeMs > 0 ? purchaseTimeMs : Date.now(),
+    lastPaidAtMs: Number.isFinite(purchaseTimeMs) && purchaseTimeMs > 0 ? purchaseTimeMs : Date.now(),
     expiresAtMs: computedExpiryMs,
     autoRenewing: parsedData.autoRenewing !== false,
     resolved
@@ -706,6 +710,7 @@ export async function verifyAppleStoreKitTransaction(db, body, { decryptFn }) {
   }
 
   const purchaseDateMs = Number(payload.purchaseDate || Date.now());
+  const originalPurchaseDateMs = Number(payload.originalPurchaseDate || purchaseDateMs || Date.now());
   const expiresDateMs = Number(payload.expiresDate || 0);
   const computedExpiryMs = expiresDateMs > 0
     ? expiresDateMs
@@ -720,7 +725,10 @@ export async function verifyAppleStoreKitTransaction(db, body, { decryptFn }) {
     productId: resolved.productId,
     originalTransactionId,
     transactionId,
+    startedAtMs: Number.isFinite(originalPurchaseDateMs) && originalPurchaseDateMs > 0 ? originalPurchaseDateMs : Date.now(),
+    lastPaidAtMs: Number.isFinite(purchaseDateMs) && purchaseDateMs > 0 ? purchaseDateMs : Date.now(),
     expiresAtMs: computedExpiryMs,
+    autoRenewing: payload.autoRenewStatus !== undefined ? Boolean(payload.autoRenewStatus) : true,
     environment: String(payload.environment || 'Production'),
     resolved
   };
@@ -759,6 +767,13 @@ export function applyVerifiedStoreEntitlement(db, user, verified, { allowRebindS
 
   const now = Date.now();
   const expiresAtMs = Math.max(now + 60000, Number(verified.expiresAtMs || (now + resolved.defaultDays * 86400000)));
+  const verifiedStartedAt = Number(verified.startedAtMs || 0);
+  const existingStartedAt = Number(existingBind?.startedAtMs || 0);
+  const startedAtMs = verifiedStartedAt > 0 ? verifiedStartedAt : (existingStartedAt > 0 ? existingStartedAt : now);
+  const lastPaidAtMs = Number(verified.lastPaidAtMs || 0) > 0 ? Number(verified.lastPaidAtMs) : now;
+  const autoRenewing = verified.autoRenewing !== undefined
+    ? Boolean(verified.autoRenewing)
+    : (existingBind?.autoRenewing !== undefined ? Boolean(existingBind.autoRenewing) : true);
 
   if (resolved.kind === 'admin_sub') {
     if (user.base_role !== 'coach') {
@@ -790,6 +805,7 @@ export function applyVerifiedStoreEntitlement(db, user, verified, { allowRebindS
     const nextStoreSlots = resolved.tier * QUOTA_EXPANSION_STEP;
     const nextTotalExtra = manualBonusSlots + nextStoreSlots;
     const qCfg = getQuotaConfig(db);
+    const effectiveStartedAt = (rec.storeStartedAt > 0 && verifiedStartedAt <= 0) ? rec.storeStartedAt : startedAtMs;
 
     saveAdminQuotaRecord(db, user.id, {
       ...rec,
@@ -798,7 +814,13 @@ export function applyVerifiedStoreEntitlement(db, user, verified, { allowRebindS
       storeTier: resolved.tier,
       storePlatform: verified.platform,
       storeProductId: resolved.productId,
+      storeStartedAt: effectiveStartedAt,
+      storeLastPaidAt: lastPaidAtMs,
       storeExpiresAt: expiresAtMs,
+      storeAutoRenewing: autoRenewing,
+      firstPaidAt: rec.firstPaidAt > 0 ? Math.min(rec.firstPaidAt, effectiveStartedAt) : effectiveStartedAt,
+      lastPaidAt: lastPaidAtMs,
+      paidSource: verified.platform === 'apple' ? 'apple' : 'google',
       lastUnlockedAt: resolved.tier > (rec.storeTier || 0) ? now : (rec.lastUnlockedAt || now),
       lastUnlockedKind: 'group',
       lastUnlockedMax: qCfg.baseMaxGroups + nextTotalExtra,
@@ -812,7 +834,10 @@ export function applyVerifiedStoreEntitlement(db, user, verified, { allowRebindS
       productId: resolved.productId,
       tier: resolved.tier,
       extraSlots: nextStoreSlots,
+      startedAtMs: effectiveStartedAt,
+      lastPaidAtMs,
       expiresAtMs,
+      autoRenewing,
       lastTransactionId: verified.transactionId,
       purchaseToken: verified.purchaseToken || '',
       originalTransactionId: verified.originalTransactionId || '',
@@ -826,7 +851,9 @@ export function applyVerifiedStoreEntitlement(db, user, verified, { allowRebindS
       productId: resolved.productId,
       tier: resolved.tier,
       addedSlots: nextStoreSlots,
+      startedAtMs: effectiveStartedAt,
       expiresAtMs,
+      autoRenewing,
       quota: getAdminQuotaStatus(db, user.id)
     };
   }
@@ -959,7 +986,8 @@ export function revokeOrDowngradeExpiredStoreEntitlement(db, bindKey, bind) {
       extraGroups: manualBonus,
       extraCoaches: manualBonus,
       storeTier: 0,
-      storeExpiresAt: now
+      storeExpiresAt: now,
+      storeAutoRenewing: false
     });
   } else if (bind.kind === 'adfree') {
     const curAd = getUserAdFreeRecord(db, bind.userId);
@@ -971,7 +999,7 @@ export function revokeOrDowngradeExpiredStoreEntitlement(db, bindKey, bind) {
       }));
     }
   }
-  setSetting(db, bindKey, JSON.stringify({ ...bind, expiresAtMs: now, updatedAt: now }));
+  setSetting(db, bindKey, JSON.stringify({ ...bind, expiresAtMs: now, autoRenewing: false, updatedAt: now }));
   return { userId: bind.userId, kind: bind.kind, action: 'expired' };
 }
 
@@ -1007,20 +1035,29 @@ export async function handleAppleServerNotificationV2(db, payload, { decryptFn }
     return { ok: true, notificationType: nType, subtype, ...rev };
   }
 
-  // DID_RENEW, SUBSCRIBED, DID_CHANGE_RENEWAL_PREF (UPGRADE / DOWNGRADE生效), OFFER_REDEEMED
+  // DID_RENEW, SUBSCRIBED, DID_CHANGE_RENEWAL_PREF, DID_CHANGE_RENEWAL_STATUS, OFFER_REDEEMED
   const resolved = resolveStoreProduct(cfg, 'apple', String(tx.productId || bind.productId));
-  const expiresAtMs = Number(tx.expiresDate || 0) || (Date.now() + resolved.defaultDays * 86400000);
+  const expiresAtMs = Number(tx.expiresDate || 0) || Number(bind.expiresAtMs || 0) || (Date.now() + resolved.defaultDays * 86400000);
   if (expiresAtMs <= Date.now()) {
     const rev = revokeOrDowngradeExpiredStoreEntitlement(db, bindKey, bind);
     return { ok: true, notificationType: nType, subtype, ...rev };
   }
+
+  const nextAutoRenew = subtype === 'AUTO_RENEW_DISABLED'
+    ? false
+    : (subtype === 'AUTO_RENEW_ENABLED' ? true : (bind.autoRenewing !== undefined ? Boolean(bind.autoRenewing) : true));
+  const startedAtMs = Number(tx.originalPurchaseDate || bind.startedAtMs || tx.purchaseDate || Date.now());
+  const lastPaidAtMs = Number(tx.purchaseDate || bind.lastPaidAtMs || Date.now());
 
   const applied = applyVerifiedStoreEntitlement(db, user, {
     platform: 'apple',
     productId: resolved.productId,
     originalTransactionId: origId,
     transactionId: String(tx.transactionId || origId),
+    startedAtMs,
+    lastPaidAtMs,
     expiresAtMs,
+    autoRenewing: nextAutoRenew,
     resolved
   });
   return { ok: true, notificationType: nType, subtype, userId: user.id, applied };
@@ -1053,7 +1090,7 @@ export async function handleGoogleRtdnWebhook(db, payload, { decryptFn }) {
   const user = db.prepare('SELECT id, name, email, base_role FROM users WHERE id = ?').get(bind.userId);
   if (!user) return { ok: true, userDeleted: true };
 
-  // Google RTDN notificationType: 1=RECOVERED, 2=RENEWED, 4=PURCHASED, 7=RESTARTED, 12=REVOKED, 13=EXPIRED
+  // Google RTDN notificationType: 1=RECOVERED, 2=RENEWED, 3=CANCELED (auto-renew off), 4=PURCHASED, 7=RESTARTED, 12=REVOKED, 13=EXPIRED
   const nCode = Number(subNotif.notificationType || 0);
   if (nCode === 12 || nCode === 13) {
     const rev = revokeOrDowngradeExpiredStoreEntitlement(db, bindKey, bind);
@@ -1063,11 +1100,34 @@ export async function handleGoogleRtdnWebhook(db, payload, { decryptFn }) {
   if (cfg.googleServiceAccountJson) {
     const apiRes = await queryGoogleSubscriptionApi(cfg, purchaseToken, subNotif.subscriptionId || bind.productId);
     const resolved = resolveStoreProduct(cfg, 'google', apiRes.productId || subNotif.subscriptionId || bind.productId, apiRes.basePlanId);
-    const applied = applyVerifiedStoreEntitlement(db, user, { ...apiRes, resolved });
+    const autoRenewing = nCode === 3 ? false : Boolean(apiRes.autoRenewing);
+    const applied = applyVerifiedStoreEntitlement(db, user, { ...apiRes, autoRenewing, resolved });
     return { ok: true, notificationType: nCode, userId: user.id, applied };
   }
 
-  // When only RSA key is configured and explicit renewal expiry is passed or extended by cycle
+  // When only RSA key is configured: handle auto-renew cancellation (3) or restart (7) without falsely adding +30 days
+  if (nCode === 3 || (nCode === 7 && !subNotif.expiryTimeMillis && Number(bind.expiresAtMs || 0) > Date.now())) {
+    const nextAutoRenew = nCode !== 3;
+    const now = Date.now();
+    const keepExpiryMs = Number(subNotif.expiryTimeMillis || bind.expiresAtMs || 0);
+    setSetting(db, bindKey, JSON.stringify({
+      ...bind,
+      expiresAtMs: keepExpiryMs || bind.expiresAtMs,
+      autoRenewing: nextAutoRenew,
+      updatedAt: now
+    }));
+    if (bind.kind === 'admin_sub') {
+      const rec = getAdminQuotaRecord(db, user.id);
+      saveAdminQuotaRecord(db, user.id, {
+        ...rec,
+        storeAutoRenewing: nextAutoRenew,
+        ...(keepExpiryMs > 0 ? { storeExpiresAt: keepExpiryMs } : {})
+      });
+    }
+    return { ok: true, notificationType: nCode, userId: user.id, autoRenewing: nextAutoRenew, expiresAtMs: keepExpiryMs };
+  }
+
+  // Renewal / recovery / purchase when only RSA key is configured
   const productId = String(subNotif.subscriptionId || bind.productId || '').trim();
   const resolved = resolveStoreProduct(cfg, 'google', productId);
   const expiresAtMs = Number(subNotif.expiryTimeMillis || 0) || (Math.max(Date.now(), Number(bind.expiresAtMs || 0)) + resolved.defaultDays * 86400000);
@@ -1076,7 +1136,10 @@ export async function handleGoogleRtdnWebhook(db, payload, { decryptFn }) {
     productId: resolved.productId,
     purchaseToken,
     transactionId: `RTDN-${Date.now()}`,
+    startedAtMs: Number(bind.startedAtMs || Date.now()),
+    lastPaidAtMs: Date.now(),
     expiresAtMs,
+    autoRenewing: true,
     resolved
   });
   return { ok: true, notificationType: nCode, userId: user.id, applied };
