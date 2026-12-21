@@ -1828,10 +1828,18 @@ export function getOwnerDashboardData(db) {
       appleAppId: distCfg.appleAppId,
       androidSha256Fingerprints: distCfg.sha256Fingerprints.join(', ')
     },
-    ownerLayout: {
-      statOrder: normalizeOwnerOrder(getSetting(db, 'owner_stat_order', ''), DEFAULT_OWNER_STAT_ORDER),
-      tileOrder: normalizeOwnerOrder(getSetting(db, 'owner_tile_order', ''), DEFAULT_OWNER_TILE_ORDER)
-    },
+    ownerLayout: (() => {
+      const dStat = normalizeOwnerOrder(getSetting(db, 'owner_stat_order', ''), DEFAULT_OWNER_STAT_ORDER);
+      const dTile = normalizeOwnerOrder(getSetting(db, 'owner_tile_order', ''), DEFAULT_OWNER_TILE_ORDER);
+      const mStat = normalizeOwnerOrder(getSetting(db, 'owner_mobile_stat_order', ''), DEFAULT_OWNER_STAT_ORDER);
+      const mTile = normalizeOwnerOrder(getSetting(db, 'owner_mobile_tile_order', ''), DEFAULT_OWNER_TILE_ORDER);
+      return {
+        statOrder: dStat,
+        tileOrder: dTile,
+        desktop: { statOrder: dStat, tileOrder: dTile },
+        mobile: { statOrder: mStat, tileOrder: mTile }
+      };
+    })(),
     legalAds,
     moderationReports,
     addonOrders: allOrders.slice(0, 50),

@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261221g'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261221h'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -3063,6 +3063,59 @@ try{
    const appJs24=readFileSync('public/app/app.js','utf8');
    const bridgeJs24=readFileSync('public/app/bridge.js','utf8');
    assert.ok(appJs24.includes('function duplicateEvent(')&&appJs24.includes('renderBirthdayAlertsBanner')&&bridgeJs24.includes('window.addEventToPhoneCalendar')&&bridgeJs24.includes('StepTogetherCalendar'),'Client duplication, birthday alerts & phone calendar hooks present');
+
+   // 25. Long-Press Touch & Mouse Reordering across Home, Menu, Settings & Owner Panel (Independent Mobile vs Desktop)
+   const locCtx25={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
+   locCtx25.globalThis=locCtx25;
+   vm.runInNewContext(readFileSync('public/app/i18n.js','utf8')+'\n'+readFileSync('public/auth-locales.js','utf8')+'\nwindow.__startCopy=START_AUTH_COPY;',locCtx25);
+   for(const code of Object.keys(locCtx25.window.__startCopy)){
+    for(const k of ['resetLayoutOrderBtn','layoutOrderResetToast','reorderHoldHint']){
+     assert.ok(locCtx25.window.__startCopy[code][k]&&locCtx25.window.__startCopy[code][k].length>=3,`UI_REORDER_V1 ${code}.${k} present`);
+    }
+   }
+
+   // 25.1 Main app independent mobile vs desktop layout persistence
+   const saveDeskSet=await bReq('ui-layout',{cookie:adm.cookie,method:'PUT',body:{device:'desktop',group:'settings',order:['appearance','profile','security','notifications']}});
+   assert.equal(saveDeskSet.status,200);
+   assert.deepEqual(saveDeskSet.json.uiLayout.desktop.settings,['appearance','profile','security','notifications'],'Desktop settings layout saved');
+   assert.deepEqual(saveDeskSet.json.uiLayout.mobile.settings,[],'Mobile settings layout untouched by desktop save');
+
+   const saveMobSet=await bReq('ui-layout',{cookie:adm.cookie,method:'PUT',body:{device:'mobile',group:'settings',order:['notifications','updates','profile','appearance']}});
+   assert.equal(saveMobSet.status,200);
+   const saveMobNav=await bReq('ui-layout',{cookie:adm.cookie,method:'PUT',body:{device:'mobile',group:'nav',order:['messages','home','calendar','payments','groups','settings']}});
+   assert.equal(saveMobNav.status,200);
+   const saveMobStats=await bReq('ui-layout',{cookie:adm.cookie,method:'PUT',body:{device:'mobile',group:'homeStats',order:['payments','upcoming','stage','groups']}});
+   assert.equal(saveMobStats.status,200);
+
+   const admStateLayout=(await bReq('state',{cookie:adm.cookie})).json.data.uiLayout;
+   assert.deepEqual(admStateLayout.desktop.settings,['appearance','profile','security','notifications'],'Desktop layout remains completely independent');
+   assert.deepEqual(admStateLayout.mobile.settings,['notifications','updates','profile','appearance'],'Mobile settings layout stored independently');
+   assert.deepEqual(admStateLayout.mobile.nav,['messages','home','calendar','payments','groups','settings'],'Mobile nav layout stored independently');
+   assert.deepEqual(admStateLayout.mobile.homeStats,['payments','upcoming','stage','groups'],'Mobile Home stats layout stored independently');
+
+   // Resetting mobile leaves desktop intact
+   const resetMob=await bReq('ui-layout',{cookie:adm.cookie,method:'PUT',body:{device:'mobile',reset:true}});
+   assert.equal(resetMob.status,200);
+   assert.deepEqual(resetMob.json.uiLayout.mobile.settings,[],'Mobile layout reset');
+   assert.deepEqual(resetMob.json.uiLayout.desktop.settings,['appearance','profile','security','notifications'],'Desktop layout preserved after mobile reset');
+
+   // 25.2 Owner Panel independent mobile vs desktop layout persistence
+   const owLogin=await bReq('owner/login',{body:{secret:'BdayOwner-2026!'}});
+   assert.equal(owLogin.status,200);
+   const owDesk=await bReq('owner/layout',{cookie:owLogin.cookie,body:{device:'desktop',statOrder:['admins','installs','packages','memory'],tileOrder:['tariff','admins','memory','mail','iban','reset','security','legal_ads']}});
+   assert.equal(owDesk.status,200);
+   const owMob=await bReq('owner/layout',{cookie:owLogin.cookie,body:{device:'mobile',statOrder:['memory','packages','admins','installs'],tileOrder:['legal_ads','security','admins','tariff','memory','mail','iban','reset']}});
+   assert.equal(owMob.status,200);
+   assert.deepEqual(owMob.json.ownerLayout.desktop.statOrder,['admins','installs','packages','memory'],'Owner desktop statOrder unaffected by mobile');
+   assert.deepEqual(owMob.json.ownerLayout.mobile.statOrder,['memory','packages','admins','installs'],'Owner mobile statOrder saved independently');
+   assert.deepEqual(owMob.json.ownerLayout.desktop.tileOrder[0],'tariff','Owner desktop tileOrder unaffected by mobile');
+   assert.deepEqual(owMob.json.ownerLayout.mobile.tileOrder[0],'legal_ads','Owner mobile tileOrder saved independently');
+
+   // 25.3 Frontend hooks audit
+   const ownerJs25=readFileSync('public/owner.js','utf8');
+   const serverCss25=readFileSync('public/app/server.css','utf8');
+   assert.ok(appJs24.includes('data-st-reorder-group="settings"')&&appJs24.includes('data-st-reorder-group="homeStats"')&&appJs24.includes('data-st-reorder-group="nav"')&&appJs24.includes('data-st-reorder-group="homeSections"'),'All 4 main app zones wired for reordering');
+   assert.ok(bridgeJs24.includes('animateLiveSwap')&&bridgeJs24.includes('persistDeviceUiGroupOrder')&&ownerJs25.includes('animateOwnerLiveSwap')&&ownerJs25.includes('detectOwnerDevice')&&serverCss25.includes('.st-reorder-dragging'),'Long-press touch drag + live FLIP grid adaptation wired in both app and owner panel');
   }finally{
    await bdApp.close();
    rmSync(bdDir,{recursive:true,force:true});

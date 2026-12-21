@@ -6,7 +6,7 @@ import {createReadStream,existsSync,mkdirSync,readFileSync,statSync,unlinkSync,w
 import {gzipSync,inflateRawSync} from 'node:zlib';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {initWorkspace,getWorkspaceState,saveWorkspaceState,computeAgeYears,getUserBlockedIds,isEitherUserBlocked,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,buildGroupChatCandidates,hydratePollObject,normalizeNoticeAudiences,resolveNoticeTargetUserIds,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword,encryptStoredBlob,decryptStoredBlob,encryptStoredText,decryptStoredText} from './workspace-state.mjs';
+import {initWorkspace,getWorkspaceState,saveWorkspaceState,computeAgeYears,getUserBlockedIds,isEitherUserBlocked,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,buildGroupChatCandidates,hydratePollObject,normalizeNoticeAudiences,resolveNoticeTargetUserIds,UI_LAYOUT_GROUPS,normalizeUiLayoutSlot,normalizeUiLayout,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword,encryptStoredBlob,decryptStoredBlob,encryptStoredText,decryptStoredText} from './workspace-state.mjs';
 import {initPush,createPushService,pushText} from './web-push.mjs';
 import {initTranslationCache,normalizeAppLang,CHAT_TRANSLATION_ENABLED,translateText,translateBatch,buildStateTranslationsMap,localizeStateDataForLang} from './translate.mjs';
 import {loadIdentity} from './identity.mjs';
@@ -1272,12 +1272,19 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     if(route==='/api/owner/dashboard'&&req.method==='GET')return response(res,200,{...getOwnerDashboardData(db),storeBilling:getStoreBillingConfig(db,{decryptFn:decryptStoredText}),profanityFilter:getProfanityFilterConfig(db),mail:getOwnerMailSummary(),ownerSecurity:getOwnerSecuritySummary()});
     if(route==='/api/owner/layout'&&req.method==='POST'){
      const b=await body(req);
-     const statOrder=normalizeOwnerOrder(b.statOrder,DEFAULT_OWNER_STAT_ORDER);
-     const tileOrder=normalizeOwnerOrder(b.tileOrder,DEFAULT_OWNER_TILE_ORDER);
-     run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_stat_order',?)",JSON.stringify(statOrder));
-     run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_tile_order',?)",JSON.stringify(tileOrder));
+     const dev=b?.device==='mobile'?'mobile':'desktop';
+     const statOrder=normalizeOwnerOrder(b?.statOrder,DEFAULT_OWNER_STAT_ORDER);
+     const tileOrder=normalizeOwnerOrder(b?.tileOrder,DEFAULT_OWNER_TILE_ORDER);
+     if(dev==='mobile'){
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_mobile_stat_order',?)",JSON.stringify(statOrder));
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_mobile_tile_order',?)",JSON.stringify(tileOrder));
+     }else{
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_stat_order',?)",JSON.stringify(statOrder));
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_tile_order',?)",JSON.stringify(tileOrder));
+     }
      await cloudSync.flush();
-     return response(res,200,{ok:true,ownerLayout:{statOrder,tileOrder}});
+     const curOwnerLayout=getOwnerDashboardData(db).ownerLayout;
+     return response(res,200,{ok:true,device:dev,ownerLayout:curOwnerLayout});
     }
     if(route==='/api/owner/security'&&req.method==='POST'){
      const b=await body(req);
@@ -2724,6 +2731,26 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{...state,appearance});
+    }
+    if(route==='/api/ui-layout'&&req.method==='PUT'){
+     const b=await body(req);
+     const dev=b?.device==='mobile'?'mobile':'desktop';
+     const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+     let prefs={};try{prefs=rawPrefs?JSON.parse(rawPrefs):{}}catch{}
+     const curLayout=normalizeUiLayout(prefs.uiLayout);
+     if(b?.reset===true){
+      if(b?.group&&UI_LAYOUT_GROUPS.includes(b.group))curLayout[dev][b.group]=[];
+      else curLayout[dev]=normalizeUiLayoutSlot({});
+     }else if(b?.slot&&typeof b.slot==='object'&&!Array.isArray(b.slot)){
+      curLayout[dev]=normalizeUiLayoutSlot({...curLayout[dev],...b.slot});
+     }else if(b?.group&&UI_LAYOUT_GROUPS.includes(b.group)){
+      const single=normalizeUiLayoutSlot({[b.group]:b.order});
+      curLayout[dev][b.group]=single[b.group];
+     }else fail(400,'invalid_layout_group');
+     prefs.uiLayout=curLayout;
+     run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
+     await cloudSync.flush();
+     return response(res,200,{ok:true,device:dev,uiLayout:curLayout});
     }
     if(route==='/api/profile-birthday'&&req.method==='PUT'){
      const b=await body(req);

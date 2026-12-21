@@ -31,6 +31,29 @@ export function isEitherUserBlocked(db,userAId,userBId){
  if(!userAId||!userBId||userAId===userBId)return false;
  return getUserBlockedIds(db,userAId).includes(userBId)||getUserBlockedIds(db,userBId).includes(userAId);
 }
+export const UI_LAYOUT_GROUPS=['nav','homeStats','homeSections','settings'];
+export function normalizeUiLayoutSlot(raw){
+ const s=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
+ const out={};
+ for(const g of UI_LAYOUT_GROUPS){
+  const arr=Array.isArray(s[g])?s[g]:[];
+  const clean=[];
+  for(const item of arr){
+   const id=typeof item==='string'?item.trim():'';
+   if(/^[a-zA-Z0-9_-]{1,40}$/.test(id)&&!clean.includes(id))clean.push(id);
+   if(clean.length>=24)break;
+  }
+  out[g]=clean;
+ }
+ return out;
+}
+export function normalizeUiLayout(raw){
+ const r=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
+ return{
+  mobile:normalizeUiLayoutSlot(r.mobile),
+  desktop:normalizeUiLayoutSlot(r.desktop)
+ };
+}
 export function normalizeChildPermissions(raw){
  const p=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
  return{
@@ -972,7 +995,8 @@ export function getWorkspaceState(db,user){
  const parentProfileOut={...parentProfileBase,ageYears:computeAgeYears(parentProfileBase.birthDate||''),...(parentPhotoKey?{photoKey:parentPhotoKey,photoUrl:parentPhotoUrl}:{})};
  const groupPhotos=Object.fromEntries(groups.map(g=>[g.id,photoUrlFor('grpphoto-'+g.id)]));
  const ownedGroupIds=groups.filter(g=>g.owner_id===user.id).map(g=>g.id);
- const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,blockedUsers,groupChats,groupChatCandidates,groupChatAuthorPhotos,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,groupBirthdays,birthdayReminders,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),groupPhotos,ownedGroupIds,adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:parentProfileOut,coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,ageYears:c.ageYears??computeAgeYears(c.birthDate||''),shareBirthday:c.shareBirthday,shareBirthdayGroup:Boolean(c.shareBirthdayGroup)}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
+ const uiLayout=normalizeUiLayout(prefs.uiLayout);
+ const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,blockedUsers,groupChats,groupChatCandidates,groupChatAuthorPhotos,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,groupBirthdays,birthdayReminders,uiLayout,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),groupPhotos,ownedGroupIds,adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:parentProfileOut,coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,ageYears:c.ageYears??computeAgeYears(c.birthDate||''),shareBirthday:c.shareBirthday,shareBirthdayGroup:Boolean(c.shareBirthdayGroup)}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
  if(role==='assistant'){
   const assistantPhotoKey='assistant-'+user.id;
   const ap=prefs.assistantProfile||{};
