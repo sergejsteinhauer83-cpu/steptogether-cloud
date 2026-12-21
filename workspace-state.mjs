@@ -1,6 +1,7 @@
 import {createCipheriv,createDecipheriv,createHash,randomBytes} from 'node:crypto';
 import {getAdminQuotaStatus,getLegalAndAdsConfig,getUserAdFreeRecord,isAdminAdsDisabled,listAllAddonOrders} from './supabase-sync.mjs';
 import {getPublicStoreBillingCatalog} from './store-billing.mjs';
+import {assertCleanChatText} from './profanity-filter.mjs';
 const json=(v,fallback={})=>{try{return JSON.parse(v||'null')??fallback}catch{return fallback}};
 const deny=(message='forbidden',status=403)=>{const e=new Error(message);e.status=status;throw e};
 const cleanCtrl=s=>s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'');
@@ -993,7 +994,7 @@ export function saveWorkspaceState(db,user,{version,ops,offlineReplay},groupAcce
       myPrefs.groupPayPalUrls=urlMap;
       run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(myPrefs));
      }
-    }else{const cleanTitle=text(v.title),cleanBody=text(v.text,4000);if(!cleanTitle&&!cleanBody)deny('invalid',400);value={title:cleanTitle?encryptStoredText(db,cleanTitle):'',text:cleanBody?encryptStoredText(db,cleanBody):'',author:user.name,from:user.name,createdAt:old?json(old.value).createdAt:new Date().toISOString(),date:new Date().toISOString()};if(entity==='notice')value.audiences=normalizeNoticeAudiences(v.audiences);const mid=text(v.mediaId,150);if(mid)value.mediaId=mid;}
+    }else{const cleanTitle=text(v.title),cleanBody=text(v.text,4000);if(!cleanTitle&&!cleanBody)deny('invalid',400);assertCleanChatText(db,cleanTitle,cleanBody);value={title:cleanTitle?encryptStoredText(db,cleanTitle):'',text:cleanBody?encryptStoredText(db,cleanBody):'',author:user.name,from:user.name,createdAt:old?json(old.value).createdAt:new Date().toISOString(),date:new Date().toISOString()};if(entity==='notice')value.audiences=normalizeNoticeAudiences(v.audiences);const mid=text(v.mediaId,150);if(mid)value.mediaId=mid;}
     if(entity==='payment'&&!value.title&&!value.text)deny('invalid',400);
     if(old)run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(value),id);else run('INSERT INTO annotations VALUES(?,?,?,?,?)',entity,id,v.group,user.id,JSON.stringify(value));
    }else if(entity==='attendance'){

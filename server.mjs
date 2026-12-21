@@ -15,6 +15,7 @@ import {BREVO_DAILY_LIMIT,RESET_COOLDOWN_MS,buildPasswordResetEmail,computeActiv
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
 import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,resolveModerationReport,sanitizeStoreHttpsUrl,setAdminAdsDisabled,transferAdminOwnership} from './supabase-sync.mjs';
 import {applyVerifiedStoreEntitlement,ensureStoreBillingDefaults,getPublicStoreBillingCatalog,getStoreBillingConfig,handleAppleServerNotificationV2,handleGoogleRtdnWebhook,restoreStorePurchasesForUser,saveStoreBillingConfig,verifyAppleStoreKitTransaction,verifyGooglePlayPurchase} from './store-billing.mjs';
+import {assertCleanChatText,ensureProfanityFilterDefaults,getProfanityFilterConfig,saveProfanityFilterConfig} from './profanity-filter.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
 const digest=v=>createHash('sha256').update(v).digest('hex'),id=()=>randomUUID(),token=()=>randomBytes(32).toString('base64url');
 const rights=['createEvents','editOwn','editAll','inviteParents','inviteStudents','managePayments','manageAttendance','viewParentPhones','deleteGroups'];
@@ -220,6 +221,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  initTranslationCache(db);
  initCloudSchema(db);
  ensureStoreBillingDefaults(db);
+ ensureProfanityFilterDefaults(db);
  const cloudSync=createSupabaseSync(db,{supabaseUrl,supabaseKey});
  const syncTimer=setInterval(()=>void cloudSync.flush(),5000);
  syncTimer.unref();
@@ -1267,7 +1269,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(roles.has('student'))return 'Участник';
      return 'Пользователь';
     };
-    if(route==='/api/owner/dashboard'&&req.method==='GET')return response(res,200,{...getOwnerDashboardData(db),storeBilling:getStoreBillingConfig(db,{decryptFn:decryptStoredText}),mail:getOwnerMailSummary(),ownerSecurity:getOwnerSecuritySummary()});
+    if(route==='/api/owner/dashboard'&&req.method==='GET')return response(res,200,{...getOwnerDashboardData(db),storeBilling:getStoreBillingConfig(db,{decryptFn:decryptStoredText}),profanityFilter:getProfanityFilterConfig(db),mail:getOwnerMailSummary(),ownerSecurity:getOwnerSecuritySummary()});
     if(route==='/api/owner/layout'&&req.method==='POST'){
      const b=await body(req);
      const statOrder=normalizeOwnerOrder(b.statOrder,DEFAULT_OWNER_STAT_ORDER);
@@ -1537,6 +1539,9 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(b.admobClient!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('ads_admob_client',?)",str(b.admobClient,80));
      if(b.admobSlot!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('ads_admob_slot',?)",str(b.admobSlot,80));
      if(b.adFreeYearPrice!==undefined)run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('adfree_year_price',?)",str(b.adFreeYearPrice,30)||'2,99');
+     if(b.profanityFilterEnabled!==undefined||b.profanityCustomWords!==undefined){
+      saveProfanityFilterConfig(db,{enabled:b.profanityFilterEnabled,customWords:b.profanityCustomWords});
+     }
      await cloudSync.flush();
      const connectedUids=[...new Set([...sseClients].map(c=>c.userId).filter(Boolean))];
      if(connectedUids.length)broadcastToUsers(connectedUids,{kind:'state',ts:Date.now()});
@@ -2094,6 +2099,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const gid=str(b?.groupId,150),chatId=str(b?.chatId,150);
      let msgText=str(b?.text,4000);
      if(!gid||!msgText)fail(400,'invalid');
+     assertCleanChatText(db,msgText);
      const rawSenderLang=normalizeAppLang(b?.lang||req.headers['x-app-lang'],'')||getUserAppLang(user.id);
      const outTargetLang=CHAT_TRANSLATION_ENABLED?normalizeAppLang(b?.translateTo,''):'';
      if(outTargetLang&&outTargetLang!==rawSenderLang){
@@ -3328,6 +3334,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const autoTitle=b?.autoTitle===true||isDirect;
      const rawTitle=str(b?.title,100);
      if(!rawTitle&&!autoTitle)fail(400,'invalid');
+     if(rawTitle)assertCleanChatText(db,rawTitle);
      const mySpecs=viewerOwnChatSpecs(db,gid,user);
      const myPrimarySpec=mySpecs[0]||('user:'+user.id);
      const cleanedChosen=sanitizeChatMemberSpecs(db,gid,a.g?.owner_id,b?.memberSpecs,{actorRole:a.role,includeOwner:a.role!=='coach'||isDirect});
@@ -3401,6 +3408,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       const cleanedLeftBy=(Array.isArray(oldVal.leftBy)?oldVal.leftBy:[]).filter(uid=>!reAddedUids.has(uid));
       const nextAutoTitle=b?.autoTitle!==undefined?Boolean(b.autoTitle):Boolean(oldVal.autoTitle&&(!b?.title||b.title===oldVal.title));
       const title=str(b?.title,100)||oldVal.title||'Диалог';
+      if(b?.title)assertCleanChatText(db,b.title);
       const mySpecs=viewerOwnChatSpecs(db,gid,user);
       const peerCount=memberSpecs.filter(s=>!mySpecs.includes(s)).length;
       const stillDirect=Boolean(oldVal.isDirect)&&peerCount<=1&&memberSpecs.length<=2;
@@ -3461,6 +3469,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const b=await body(req,32768);
      const title=str(b?.title,160),noticeText=str(b?.text,4000);
      if(!title&&!noticeText)fail(400,'invalid');
+     assertCleanChatText(db,title,noticeText);
      const audiences=normalizeNoticeAudiences(b?.audiences);
      const nid='notice-'+id();
      const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
@@ -3581,6 +3590,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const rawOptions=Array.isArray(b?.options)?b.options:[];
      const cleanOpts=rawOptions.map(o=>str(typeof o==='string'?o:o?.text,100)).filter(Boolean).slice(0,200);
      if(cleanOpts.length<2)fail(400,'invalid_options');
+     assertCleanChatText(db,question,cleanOpts);
      const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
      const dl=parsePollDeadlineInput(b,nowMs,true);
      const senderLang=normalizeAppLang(b?.lang||req.headers['x-app-lang'],'')||getUserAppLang(user.id);
@@ -3677,6 +3687,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        }
       }
       if(nextOpts.length<2)fail(400,'invalid_options');
+      assertCleanChatText(db,question,nextOpts.map(o=>o.text));
       const nextMulti=b?.multi===true;
       if(!nextMulti){
        const seenVoters=new Set();
@@ -3894,6 +3905,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const validThumb=/^data:image\/(?:jpeg|webp|png);base64,[A-Za-z0-9+/=]{16,18000}$/.test(rawThumbHdr)?rawThumbHdr:'';
      const title=hdrDec('x-media-title',120)||rawFilename.replace(/\.[^.]+$/,'')||'Файл';
      const note=hdrDec('x-media-note',400);
+     assertCleanChatText(db,hdrDec('x-media-title',120),note);
      const notifyChat=resolved.kind==='voice'||String(req.headers['x-media-notify']||'')==='1';
      const mid='med-'+id();
      const storageName=mid+resolved.ext;

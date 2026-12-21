@@ -75,6 +75,7 @@ export function initCloudSchema(db) {
 }
 
 const DEFAULT_APK_SHA256 = '0E:21:AB:4A:C5:83:30:14:7C:33:16:F5:EF:69:8B:89:7C:1D:F9:17:DC:BC:8B:80:FE:3E:2B:02:B1:14:38:43';
+export const RELEASE_UPLOAD_APK_SHA256 = 'E3:A2:92:CF:47:D5:00:25:23:7E:A2:DD:ED:6C:9C:33:B7:DA:CF:92:4A:3F:71:10:14:A6:D5:17:A2:2B:94:89';
 export const DEFAULT_OWNER_EMAIL = 'sergejsteinhauer83@gmail.com';
 export const DEFAULT_OWNER_STAT_ORDER = ['installs', 'admins', 'packages', 'memory'];
 export const DEFAULT_OWNER_TILE_ORDER = ['admins', 'tariff', 'memory', 'mail', 'iban', 'reset', 'security', 'legal_ads'];
@@ -115,7 +116,7 @@ export function getAppDistributionConfig(db) {
   const pkg = String(getSetting(db, 'android_package_name', 'app.nashascena.demo') || 'app.nashascena.demo').trim();
   const rawFps = String(getSetting(db, 'android_sha256_fingerprints', DEFAULT_APK_SHA256) || '');
   const fps = [...new Set(
-    [DEFAULT_APK_SHA256, ...rawFps.split(/[\s,;]+/)]
+    [DEFAULT_APK_SHA256, RELEASE_UPLOAD_APK_SHA256, ...rawFps.split(/[\s,;]+/)]
       .map((x) => x.trim().toUpperCase())
       .filter((x) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(x))
   )];

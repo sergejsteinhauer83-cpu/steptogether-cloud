@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>de</string>
+    <key>CFBundleDisplayName</key>
+    <string>StepTogether</string>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>StepTogether</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.1.9</string>
+    <key>CFBundleVersion</key>
+    <string>40</string>
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
+    <key>LSRequiresIPhoneOS</key>
+    <true/>
+    <key>NSCameraUsageDescription</key>
+    <string>StepTogether benötigt Zugriff auf die Kamera, um Profilbilder sowie Fotos und Videos für Ihre Tanzgruppe aufzunehmen.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>StepTogether benötigt Zugriff auf das Mikrofon, um Sprachnachrichten im Gruppenchat aufzunehmen.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>StepTogether speichert Fotos und Videos Ihrer Tanzgruppe auf Wunsch im Album „StepTogether“.</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>StepTogether benötigt Zugriff auf Ihre Fotos, damit Sie Bilder und Trainingsvideos in Ihrer Gruppe teilen können.</string>
+    <key>NSFaceIDUsageDescription</key>
+    <string>StepTogether nutzt Face ID für die schnelle und sichere Anmeldung in Ihrem Konto.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.steptogether.app</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>steptogether</string>
+            </array>
+        </dict>
+    </array>
+    <key>UILaunchScreen</key>
+    <dict>
+        <key>UIColorName</key>
+        <string>LaunchBackground</string>
+    </dict>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
+</dict>
+</plist>

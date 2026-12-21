@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261221d'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261221e'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -650,8 +650,8 @@ try{
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,39,'real StepTogether.apk is versionCode 39');
- assert.equal(realApkMeta.versionName,'1.1.8','real StepTogether.apk is versionName 1.1.8');
+ assert.equal(realApkMeta.versionCode,40,'real StepTogether.apk is versionCode 40');
+ assert.equal(realApkMeta.versionName,'1.1.9','real StepTogether.apk is versionName 1.1.9');
  assert.equal(realApkMeta.packageName,'app.nashascena.demo');
 
  const authSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','auth.js'),'utf8');
@@ -1579,8 +1579,8 @@ try{
  {
   const apkMetaV38=readApkVersionMeta(path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk'));
   assert.equal(apkMetaV38.available,true,'embedded StepTogether.apk present');
-  assert.equal(apkMetaV38.versionCode,39,'APK versionCode bumped to 39');
-  assert.equal(apkMetaV38.versionName,'1.1.8','APK versionName bumped to 1.1.8');
+  assert.equal(apkMetaV38.versionCode,40,'APK versionCode bumped to 40');
+  assert.equal(apkMetaV38.versionName,'1.1.9','APK versionName bumped to 1.1.9');
 
   const locCtx15={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
   locCtx15.globalThis=locCtx15;
@@ -2639,6 +2639,106 @@ try{
   }finally{
    await iapApp.close();
    rmSync(iapDir,{recursive:true,force:true});
+  }
+ }
+
+ // ── 22. Multilingual 31-Language Automatic Profanity & Bad-Word Filter in Chats, Notices, Polls & Subchats (+ Owner Custom Stop-Words & Zero False Positives) ──
+ {
+  const pfDir=mkdtempSync(path.join(tmpdir(),'steptogether-profanity-'));
+  const pfApp=createHomeServer({directory:pfDir,port:0,ownerSecret:'ProfanityOwner-2026!'});
+  pfApp.setPublicOrigin('https://steptogether.onrender.com');
+  const pfAddr=await pfApp.start();
+  const pfBase='http://127.0.0.1:'+pfAddr.port;
+  const pReq=async(route,{method,body,cookie}={})=>{
+   const m=method||(body?'POST':'GET');
+   const headers={};
+   if(cookie)headers.cookie=cookie;
+   if(m!=='GET'&&m!=='HEAD')headers['X-Our-Stage']='1';
+   if(body!==undefined)headers['Content-Type']='application/json';
+   const r=await fetch(`${pfBase}/api/${route}`,{method:m,headers,body:body!==undefined?JSON.stringify(body):undefined});
+   const setCookie=r.headers.getSetCookie?.()[0]?.split(';')[0]||'';
+   const json=await r.json().catch(()=>({}));
+   return{status:r.status,json,cookie:setCookie};
+  };
+  try{
+   const ow=await pReq('owner/login',{body:{secret:'ProfanityOwner-2026!'}});
+   assert.equal(ow.status,200);
+   const adm=await pReq('register',{body:{firstName:'Maria',lastName:'Coach',email:'maria.pf@dance.de',password:'Pass1234!',birthDate:'1989-03-10',enforceAgeGate:true}});
+   assert.equal(adm.status,200);
+   const grp=await pReq('groups',{cookie:adm.cookie,body:{name:'Kinder Tanz'}});
+   assert.equal(grp.status,201);
+   const gid=grp.json.id;
+
+   // 22.1 Clean everyday messages across tricky cross-language words MUST pass without false positives!
+   const cleanPhrases=[
+    'Тренировка сегодня отличная, подстрахуй ребёнка у станка!',
+    'Bitte ein helles Kostüm mitbringen! Abfahrt ist um 08:30 Uhr.',
+    'Classic ballet class starts on Saturday!',
+    'Träningen är slut kl 18:00, bra fart idag!',
+    'Cum ajungem la sală mâine?'
+   ];
+   for(let i=0;i<cleanPhrases.length;i++){
+    const okMsg=await pReq('messages',{cookie:adm.cookie,body:{id:'clean-msg-'+i,groupId:gid,text:cleanPhrases[i]}});
+    assert.equal(okMsg.status,201,'Clean phrase allowed without false positive: '+cleanPhrases[i]);
+   }
+
+   // 22.2 Profanity across languages (RU, DE, EN, PL, ES, FR, TR, EL, FI, HU, obfuscated f.u.c.k, elongated сууукааа, mixed Latin-Cyrillic cукa) MUST be blocked with 400 profanity_blocked!
+   const badSamples=[
+    'Ты что блять делаешь',
+    'Какая cукa это написала', // Latin 'c' and 'a' mixed into Cyrillic!
+    'суууукааа хватит',
+    'What the f.u.c.k is this',
+    'Du bist ein Arschloch',
+    'Ale kurwa dzisiaj',
+    'Vaffanculo tutti',
+    'Putain de salope',
+    'Eres un gilipollas',
+    'Siktir git buradan',
+    'Είσαι μαλάκας',
+    'Voi vittu',
+    'Bazdmeg most'
+   ];
+   for(let i=0;i<badSamples.length;i++){
+    const badRes=await pReq('messages',{cookie:adm.cookie,body:{id:'bad-msg-'+i,groupId:gid,text:badSamples[i]}});
+    assert.equal(badRes.status,400,'Profanity blocked in chat: '+badSamples[i]);
+    assert.equal(badRes.json.error,'profanity_blocked');
+   }
+
+   // 22.3 Polls, Notices & Subchat titles also enforce the 31-language profanity filter!
+   const badPoll=await pReq(`groups/${gid}/polls`,{cookie:adm.cookie,body:{question:'Кто пойдёт?',options:['Я пойду','Иди нахуй']}});
+   assert.equal(badPoll.status,400,'Profanity in poll option blocked');
+   assert.equal(badPoll.json.error,'profanity_blocked');
+
+   const badNotice=await pReq(`groups/${gid}/notices`,{cookie:adm.cookie,body:{title:'Важно',text:'Не опаздывайте motherfucker',audiences:['all']}});
+   assert.equal(badNotice.status,400,'Profanity in announcement blocked');
+   assert.equal(badNotice.json.error,'profanity_blocked');
+
+   const badRoom=await pReq(`groups/${gid}/chats`,{cookie:adm.cookie,body:{title:'Чат Hurensohn',memberSpecs:[]}});
+   assert.equal(badRoom.status,400,'Profanity in subchat title blocked');
+   assert.equal(badRoom.json.error,'profanity_blocked');
+
+   // 22.4 Owner Panel custom stop-words immediately take effect across all chats
+   const saveCustom=await pReq('owner/legal-ads',{cookie:ow.cookie,body:{
+    profanityFilterEnabled:true,
+    profanityCustomWords:'дурачок, спамссылка'
+   }});
+   assert.equal(saveCustom.status,200);
+   const customBlocked=await pReq('messages',{cookie:adm.cookie,body:{id:'cust-bad-1',groupId:gid,text:'Не будь как дурачок сегодня'}});
+   assert.equal(customBlocked.status,400,'Custom owner stop-word blocked');
+   assert.equal(customBlocked.json.error,'profanity_blocked');
+
+   // Verify ZERO blocked messages leaked into workspace state!
+   const finalMsgs=(await pReq('state',{cookie:adm.cookie})).json.data.messages;
+   assert.equal(finalMsgs.length,cleanPhrases.length,'Only clean messages exist in chat history');
+
+   // Verify assetlinks.json now includes BOTH direct APK and Google Play Release Upload Key SHA-256 fingerprints!
+   const alJson=await (await fetch(`${pfBase}/.well-known/assetlinks.json`)).json();
+   const fps=alJson[0].target.sha256_cert_fingerprints;
+   assert.ok(fps.includes('0E:21:AB:4A:C5:83:30:14:7C:33:16:F5:EF:69:8B:89:7C:1D:F9:17:DC:BC:8B:80:FE:3E:2B:02:B1:14:38:43'),'Direct APK fingerprint present');
+   assert.ok(fps.includes('E3:A2:92:CF:47:D5:00:25:23:7E:A2:DD:ED:6C:9C:33:B7:DA:CF:92:4A:3F:71:10:14:A6:D5:17:A2:2B:94:89'),'Google Play Release Upload Key fingerprint present');
+  }finally{
+   await pfApp.close();
+   rmSync(pfDir,{recursive:true,force:true});
   }
  }
 
