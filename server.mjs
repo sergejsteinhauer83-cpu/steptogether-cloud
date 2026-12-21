@@ -14,6 +14,7 @@ import {createWebAuthnService} from './webauthn.mjs';
 import {BREVO_DAILY_LIMIT,RESET_COOLDOWN_MS,buildPasswordResetEmail,computeActiveQueueEta,getCloudMailConfig,isBrevoQuotaError,nextUtcMidnightMs,readMailQuotaState,sendBrevoOrConfiguredMail,sendConfiguredMail,utcDayKey,writeMailQuotaState} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
 import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,resolveModerationReport,sanitizeStoreHttpsUrl,setAdminAdsDisabled,transferAdminOwnership} from './supabase-sync.mjs';
+import {applyVerifiedStoreEntitlement,ensureStoreBillingDefaults,getPublicStoreBillingCatalog,getStoreBillingConfig,handleAppleServerNotificationV2,handleGoogleRtdnWebhook,restoreStorePurchasesForUser,saveStoreBillingConfig,verifyAppleStoreKitTransaction,verifyGooglePlayPurchase} from './store-billing.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
 const digest=v=>createHash('sha256').update(v).digest('hex'),id=()=>randomUUID(),token=()=>randomBytes(32).toString('base64url');
 const rights=['createEvents','editOwn','editAll','inviteParents','inviteStudents','managePayments','manageAttendance','viewParentPhones','deleteGroups'];
@@ -218,6 +219,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  initPush(db);
  initTranslationCache(db);
  initCloudSchema(db);
+ ensureStoreBillingDefaults(db);
  const cloudSync=createSupabaseSync(db,{supabaseUrl,supabaseKey});
  const syncTimer=setInterval(()=>void cloudSync.flush(),5000);
  syncTimer.unref();
@@ -383,6 +385,9 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     run('DELETE FROM preferences WHERE user_id=?',uid);
     run('DELETE FROM coach_subscriptions WHERE user_id=?',uid);
     run('DELETE FROM platform_settings WHERE key IN (?,?,?)','quota:'+uid,'admin_ads_off:'+uid,'adfree:'+uid);
+    for(const br of all("SELECT key,value FROM platform_settings WHERE key LIKE 'iap_bind:%'")){
+     try{const bo=JSON.parse(br.value||'{}');if(bo?.userId===uid)run('DELETE FROM platform_settings WHERE key=?',br.key)}catch{}
+    }
    }
    for(const pk of deletePhotoKeys){
     run('DELETE FROM user_photos WHERE photo_key=?',pk);
@@ -522,7 +527,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
   const tok=signOwnerToken(Date.now()+seconds*1000),secure=isSecureReq(req);
   return{'Set-Cookie':`st_owner=${tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure?'; Secure':''}`};
  }
- function requireCoachPaid(user){const sub=evaluateCoachSubscription(db,user);if(!sub.allowed)fail(402,'subscription_required',{status:sub.status,priceLabel:sub.priceLabel,paymentContact:sub.paymentContact,email:user.email});return sub}
+ function requireCoachPaid(user){const sub=evaluateCoachSubscription(db,user);if(!sub.allowed)fail(402,'subscription_required',{status:sub.status,priceLabel:sub.priceLabel,paymentContact:sub.paymentContact,email:user.email,storeBilling:getPublicStoreBillingCatalog(db,user)});return sub}
  function identity(req){const raw=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('ourstage='))?.slice(9);if(!raw)return null;const row=get('SELECT u.id,u.name,u.email,u.base_role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.hash=? AND s.expires>?',digest(raw),Date.now());return row||null}
  function groupAccess(user,group){const g=get('SELECT * FROM groups WHERE id=?',group);if(!g)fail(404,'not_found');if(g.owner_id===user.id)return{g,role:'coach',permissions:Object.fromEntries(rights.map(k=>[k,true]))};const members=all('SELECT * FROM memberships WHERE user_id=? AND group_id=?',user.id,group);if(!members.length)fail(403,'forbidden');const helper=members.find(m=>m.role==='assistant');return{g,role:helper?'assistant':members[0].role,permissions:helper?JSON.parse(helper.permissions):{}}}
  const needUser=req=>identity(req)||fail(401,'sign_in');
@@ -1067,6 +1072,44 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     if(unlocked.length)await cloudSync.flush();
     return response(res,200,{ok:true,unlockedCount:unlocked.length,unlockedCodes:unlocked.map(u=>u.order.code)});
    }
+   if(route==='/api/webhooks/google-play'&&req.method==='POST'){
+    limited(req,'store_webhook',120);
+    const sbCfg=getStoreBillingConfig(db);
+    const expectedSecret=sbCfg.googleWebhookSecret;
+    if(!expectedSecret||expectedSecret.length<12)fail(503,'webhook_not_configured');
+    const authHdr=String(req.headers.authorization||'');
+    const bearer=authHdr.toLowerCase().startsWith('bearer ')?authHdr.slice(7).trim():'';
+    const candidate=bearer||str(req.headers['x-webhook-secret'],200)||str(url.searchParams.get('secret'),200);
+    if(!timingSafeEqual(createHash('sha256').update(candidate).digest(),createHash('sha256').update(expectedSecret).digest()))fail(401,'unauthorized');
+    const payload=await body(req,262144);
+    const out=await handleGoogleRtdnWebhook(db,payload,{decryptFn:decryptStoredText});
+    if(out?.userId){
+     if(out.applied?.kind==='adfree')notifyQuotaUnlocked({userId:out.userId,kind:'adfree',untilMs:out.applied.untilMs});
+     else if(out.applied?.kind==='admin_sub'&&out.applied.addedSlots>0)notifyQuotaUnlocked({userId:out.userId,kind:'group',newMax:out.applied.quota?.maxGroups});
+     broadcastToUsers([out.userId],{kind:'state',ts:Date.now()});
+     await cloudSync.flush();
+    }
+    return response(res,200,out);
+   }
+   if(route==='/api/webhooks/apple-iap'&&req.method==='POST'){
+    limited(req,'store_webhook',120);
+    const sbCfg=getStoreBillingConfig(db);
+    const expectedSecret=sbCfg.appleWebhookSecret;
+    if(!expectedSecret||expectedSecret.length<12)fail(503,'webhook_not_configured');
+    const authHdr=String(req.headers.authorization||'');
+    const bearer=authHdr.toLowerCase().startsWith('bearer ')?authHdr.slice(7).trim():'';
+    const candidate=bearer||str(req.headers['x-webhook-secret'],200)||str(url.searchParams.get('secret'),200);
+    if(!timingSafeEqual(createHash('sha256').update(candidate).digest(),createHash('sha256').update(expectedSecret).digest()))fail(401,'unauthorized');
+    const payload=await body(req,262144);
+    const out=await handleAppleServerNotificationV2(db,payload,{decryptFn:decryptStoredText});
+    if(out?.userId){
+     if(out.applied?.kind==='adfree')notifyQuotaUnlocked({userId:out.userId,kind:'adfree',untilMs:out.applied.untilMs});
+     else if(out.applied?.kind==='admin_sub'&&out.applied.addedSlots>0)notifyQuotaUnlocked({userId:out.userId,kind:'group',newMax:out.applied.quota?.maxGroups});
+     broadcastToUsers([out.userId],{kind:'state',ts:Date.now()});
+     await cloudSync.flush();
+    }
+    return response(res,200,out);
+   }
    if(!['GET','HEAD'].includes(req.method)){
     if(req.headers.origin&&req.headers.origin!==origin&&req.headers.origin!==localOrigin)fail(403,'origin_not_allowed');
     if(req.headers['x-our-stage']!=='1')fail(403,'request_not_allowed');
@@ -1224,7 +1267,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(roles.has('student'))return 'Участник';
      return 'Пользователь';
     };
-    if(route==='/api/owner/dashboard'&&req.method==='GET')return response(res,200,{...getOwnerDashboardData(db),mail:getOwnerMailSummary(),ownerSecurity:getOwnerSecuritySummary()});
+    if(route==='/api/owner/dashboard'&&req.method==='GET')return response(res,200,{...getOwnerDashboardData(db),storeBilling:getStoreBillingConfig(db,{decryptFn:decryptStoredText}),mail:getOwnerMailSummary(),ownerSecurity:getOwnerSecuritySummary()});
     if(route==='/api/owner/layout'&&req.method==='POST'){
      const b=await body(req);
      const statOrder=normalizeOwnerOrder(b.statOrder,DEFAULT_OWNER_STAT_ORDER);
@@ -1426,11 +1469,20 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','media_retention_days',String(mDays));
      }
      if(b.rotateWebhookSecret===true)run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','iban_webhook_secret',randomBytes(20).toString('base64url'));
+     saveStoreBillingConfig(db,b,{encryptFn:encryptStoredText});
      await runMediaRetentionSweep().catch(()=>{});
      await cloudSync.flush();
      const connectedUids=[...new Set([...sseClients].map(c=>c.userId).filter(Boolean))];
      if(connectedUids.length)broadcastToUsers(connectedUids,{kind:'state',ts:Date.now()});
      return response(res,200,{ok:true});
+    }
+    if(route==='/api/owner/store-billing'&&req.method==='POST'){
+     const b=await body(req,131072);
+     saveStoreBillingConfig(db,b,{encryptFn:encryptStoredText});
+     await cloudSync.flush();
+     const connectedUids=[...new Set([...sseClients].map(c=>c.userId).filter(Boolean))];
+     if(connectedUids.length)broadcastToUsers(connectedUids,{kind:'state',ts:Date.now()});
+     return response(res,200,{ok:true,storeBilling:getStoreBillingConfig(db,{decryptFn:decryptStoredText})});
     }
     if(route==='/api/owner/quota'&&req.method==='POST'){
      const b=await body(req),orderCode=str(b.orderCode,30),action=str(b.action,30);
@@ -1924,6 +1976,54 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       needsSignOut:Boolean(nextState.needsInvitation),
       state:{...nextState,appearance}
      });
+    }
+    if(route==='/api/billing/catalog'&&req.method==='GET'){
+     const coachSubscription=user.base_role==='coach'?evaluateCoachSubscription(db,user):null;
+     return response(res,200,{ok:true,storeBilling:getPublicStoreBillingCatalog(db,user),coachSubscription});
+    }
+    if(route==='/api/billing/verify-google'&&req.method==='POST'){
+     const b=await body(req,131072);
+     const verified=await verifyGooglePlayPurchase(db,b,{decryptFn:decryptStoredText});
+     if(verified.resolved.kind==='adfree'){
+      const st0=getWorkspaceState(db,user);
+      if(!st0?.data?.adsState?.eligible)fail(403,'forbidden');
+     }
+     const applied=applyVerifiedStoreEntitlement(db,user,verified);
+     await cloudSync.flush();
+     if(applied.kind==='adfree')notifyQuotaUnlocked({userId:user.id,kind:'adfree',untilMs:applied.untilMs});
+     else if(applied.kind==='admin_sub'&&applied.addedSlots>0)notifyQuotaUnlocked({userId:user.id,kind:'group',newMax:applied.quota?.maxGroups});
+     broadcastToUsers([user.id],{kind:'state',ts:Date.now()});
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     const coachSubscription=user.base_role==='coach'?evaluateCoachSubscription(db,user):null;
+     return response(res,200,{...applied,coachSubscription,state:{...state,appearance,coachSubscription}});
+    }
+    if(route==='/api/billing/verify-apple'&&req.method==='POST'){
+     const b=await body(req,131072);
+     const verified=await verifyAppleStoreKitTransaction(db,b,{decryptFn:decryptStoredText});
+     if(verified.resolved.kind==='adfree'){
+      const st0=getWorkspaceState(db,user);
+      if(!st0?.data?.adsState?.eligible)fail(403,'forbidden');
+     }
+     const applied=applyVerifiedStoreEntitlement(db,user,verified);
+     await cloudSync.flush();
+     if(applied.kind==='adfree')notifyQuotaUnlocked({userId:user.id,kind:'adfree',untilMs:applied.untilMs});
+     else if(applied.kind==='admin_sub'&&applied.addedSlots>0)notifyQuotaUnlocked({userId:user.id,kind:'group',newMax:applied.quota?.maxGroups});
+     broadcastToUsers([user.id],{kind:'state',ts:Date.now()});
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     const coachSubscription=user.base_role==='coach'?evaluateCoachSubscription(db,user):null;
+     return response(res,200,{...applied,coachSubscription,state:{...state,appearance,coachSubscription}});
+    }
+    if(route==='/api/billing/restore'&&req.method==='POST'){
+     const b=await body(req,262144);
+     const out=await restoreStorePurchasesForUser(db,user,b,{decryptFn:decryptStoredText});
+     if(out.restoredCount>0)await cloudSync.flush();
+     broadcastToUsers([user.id],{kind:'state',ts:Date.now()});
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     const coachSubscription=user.base_role==='coach'?evaluateCoachSubscription(db,user):null;
+     return response(res,200,{...out,coachSubscription,state:{...state,appearance,coachSubscription}});
     }
     requireCoachPaid(user);
     if(route==='/api/stream'&&req.method==='GET'){

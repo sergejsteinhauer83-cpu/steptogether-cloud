@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {generateKeyPairSync,sign as cryptoSign} from 'node:crypto';
 import http from 'node:http';
 import {existsSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -86,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261221c'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261221d'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -649,8 +650,8 @@ try{
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,38,'real StepTogether.apk is versionCode 38');
- assert.equal(realApkMeta.versionName,'1.1.7','real StepTogether.apk is versionName 1.1.7');
+ assert.equal(realApkMeta.versionCode,39,'real StepTogether.apk is versionCode 39');
+ assert.equal(realApkMeta.versionName,'1.1.8','real StepTogether.apk is versionName 1.1.8');
  assert.equal(realApkMeta.packageName,'app.nashascena.demo');
 
  const authSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','auth.js'),'utf8');
@@ -1578,8 +1579,8 @@ try{
  {
   const apkMetaV38=readApkVersionMeta(path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk'));
   assert.equal(apkMetaV38.available,true,'embedded StepTogether.apk present');
-  assert.equal(apkMetaV38.versionCode,38,'APK versionCode bumped to 38');
-  assert.equal(apkMetaV38.versionName,'1.1.7','APK versionName bumped to 1.1.7');
+  assert.equal(apkMetaV38.versionCode,39,'APK versionCode bumped to 39');
+  assert.equal(apkMetaV38.versionName,'1.1.8','APK versionName bumped to 1.1.8');
 
   const locCtx15={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
   locCtx15.globalThis=locCtx15;
@@ -2390,6 +2391,254 @@ try{
   }finally{
    await xferApp.close();
    rmSync(xferDir,{recursive:true,force:true});
+  }
+ }
+
+ // ── 21. Google Play Billing & Apple App Store (StoreKit 2) Auto-Renewable Tiered Monthly Admin Subscriptions, 1-Year Parent Ad-Free Pass, Restore Purchases & Store Webhooks ──
+ {
+  const iapDir=mkdtempSync(path.join(tmpdir(),'steptogether-store-billing-'));
+  const iapApp=createHomeServer({directory:iapDir,port:0,ownerSecret:'StoreOwner-2026!'});
+  iapApp.setPublicOrigin('https://steptogether.onrender.com');
+  const iapAddr=await iapApp.start();
+  const iapBase='http://127.0.0.1:'+iapAddr.port;
+  const bReq=async(route,{method,body,cookie}={})=>{
+   const m=method||(body?'POST':'GET');
+   const headers={};
+   if(cookie)headers.cookie=cookie;
+   if(m!=='GET'&&m!=='HEAD')headers['X-Our-Stage']='1';
+   if(body!==undefined)headers['Content-Type']='application/json';
+   const r=await fetch(`${iapBase}/api/${route}`,{method:m,headers,body:body!==undefined?JSON.stringify(body):undefined});
+   const setCookie=r.headers.getSetCookie?.()[0]?.split(';')[0]||'';
+   const json=await r.json().catch(()=>({}));
+   return{status:r.status,json,cookie:setCookie};
+  };
+  const b64u=buf=>Buffer.from(buf).toString('base64').replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/g,'');
+  try{
+   // Generate real Google Play RSA-2048 keypair & Apple StoreKit 2 ECDSA P-256 keypair
+   const googleKeys=generateKeyPairSync('rsa',{modulusLength:2048});
+   const googlePubB64=googleKeys.publicKey.export({type:'spki',format:'der'}).toString('base64');
+   const appleKeys=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+   const applePubPem=appleKeys.publicKey.export({type:'spki',format:'pem'}).toString();
+   const applePrivPem=appleKeys.privateKey.export({type:'pkcs8',format:'pem'}).toString();
+
+   const signGoogleReceipt=obj=>{
+    const purchaseData=JSON.stringify(obj);
+    const sig=cryptoSign('RSA-SHA1',Buffer.from(purchaseData,'utf8'),googleKeys.privateKey).toString('base64');
+    return{purchaseData,signature:sig,purchaseToken:obj.purchaseToken,productId:obj.productId};
+   };
+   const signAppleJws=payloadObj=>{
+    const hdr=b64u(JSON.stringify({alg:'ES256',typ:'JWT'}));
+    const pld=b64u(JSON.stringify(payloadObj));
+    const sig=cryptoSign('sha256',Buffer.from(`${hdr}.${pld}`,'utf8'),{key:appleKeys.privateKey,dsaEncoding:'ieee-p1363'});
+    return `${hdr}.${pld}.${b64u(sig)}`;
+   };
+
+   const ow=await bReq('owner/login',{body:{secret:'StoreOwner-2026!'}});
+   assert.equal(ow.status,200);
+
+   // Set 0 trial days so new Admin immediately hits 402 subscription_required until paying via Google Play!
+   assert.equal((await bReq('owner/settings',{cookie:ow.cookie,body:{
+    defaultTrialDays:0,
+    priceLabel:'9,99 € / месяц',
+    storeFeePercent:15,
+    defaultMaxSlots:4,
+    extraSlotPrice:'4,99',
+    extraSlotPeriod:'month',
+    paymentContact:'Direct IBAN'
+   }})).status,200);
+
+   const cfgRes=await bReq('owner/store-billing',{cookie:ow.cookie,body:{
+    storeBillingEnabled:true,
+    storeBillingMode:'hybrid',
+    googlePackage:'app.nashascena.demo',
+    googleAdminBaseId:'steptogether_admin_monthly',
+    googleAdminTierPrefix:'steptogether_admin_tier_',
+    googleAdFreeId:'steptogether_adfree_yearly',
+    googlePubKeyB64:googlePubB64,
+    appleBundleId:'com.steptogether.app',
+    appleAdminBaseId:'com.steptogether.admin.tier0',
+    appleAdminTierPrefix:'com.steptogether.admin.tier',
+    appleAdFreeId:'com.steptogether.adfree.yearly',
+    applePrivateKey:applePrivPem,
+    appleRootPem:applePubPem
+   }});
+   assert.equal(cfgRes.status,200,'Owner saved encrypted Google Play & Apple StoreKit 2 configuration');
+   assert.equal(cfgRes.json.storeBilling.enabled,true);
+   assert.equal(cfgRes.json.storeBilling.hasGooglePubKey,true);
+   assert.equal(cfgRes.json.storeBilling.hasApplePrivateKey,true);
+   const googleWhSecret=cfgRes.json.storeBilling.googleWebhookSecret;
+   const appleWhSecret=cfgRes.json.storeBilling.appleWebhookSecret;
+
+   // 21.1 Admin starts expired (402), forged receipt is rejected (401), valid Google Play Base Monthly receipt unlocks workspace!
+   const adm1=await bReq('register',{body:{firstName:'Stefan',lastName:'Trainer',email:'stefan.iap@dance.de',password:'Pass1234!',birthDate:'1986-04-12',enforceAgeGate:true}});
+   assert.equal(adm1.status,200);
+   const adm2=await bReq('register',{body:{firstName:'Rival',lastName:'Admin',email:'rival.iap@dance.de',password:'Pass1234!',birthDate:'1987-08-19',enforceAgeGate:true}});
+   assert.equal(adm2.status,200);
+
+   const blockedState=await bReq('state',{cookie:adm1.cookie});
+   assert.equal(blockedState.status,402,'Admin with 0 trial days gets 402 before subscribing');
+   assert.equal(blockedState.json.storeBilling.enabled,true,'402 payload includes storeBilling catalog for 1-tap unlock');
+
+   // Forged Google Play signature MUST fail with 401
+   const forgedGoogle=await bReq('billing/verify-google',{cookie:adm1.cookie,body:{
+    purchaseData:JSON.stringify({packageName:'app.nashascena.demo',productId:'steptogether_admin_monthly',purchaseToken:'tok_forged_123456',purchaseState:0}),
+    signature:Buffer.from('forged_signature').toString('base64')
+   }});
+   assert.equal(forgedGoogle.status,401,'Forged Google Play receipt signature rejected');
+
+   // Valid RSA-signed Google Play base monthly subscription (Tier 0: 4 groups, 3 Coach)
+   const baseExpMs=Date.now()+31*86400000;
+   const baseReceipt=signGoogleReceipt({
+    orderId:'GPA.3301-0001-0001-00001',
+    packageName:'app.nashascena.demo',
+    productId:'steptogether_admin_monthly',
+    purchaseTime:Date.now(),
+    expiryTimeMillis:baseExpMs,
+    purchaseState:0,
+    purchaseToken:'gp_token_stefan_monthly_001',
+    autoRenewing:true
+   });
+   const verifyBase=await bReq('billing/verify-google',{cookie:adm1.cookie,body:baseReceipt});
+   assert.equal(verifyBase.status,200,'Google Play base monthly subscription verified even while in 402 state');
+   assert.equal(verifyBase.json.coachSubscription.status,'active');
+   assert.equal(verifyBase.json.quota.maxGroups,4);
+   assert.equal(verifyBase.json.quota.maxCoaches,3);
+   assert.equal((await bReq('state',{cookie:adm1.cookie})).status,200,'Admin workspace immediately unlocked');
+
+   // 21.2 Admin upgrades monthly subscription in-app to Tier 2 (+4 groups & +4 Coach = 8 groups & 7 Coach unified monthly charge!)
+   const tier2Receipt=signGoogleReceipt({
+    orderId:'GPA.3301-0001-0001-00002',
+    packageName:'app.nashascena.demo',
+    productId:'steptogether_admin_tier_2',
+    purchaseTime:Date.now(),
+    expiryTimeMillis:baseExpMs,
+    purchaseState:0,
+    purchaseToken:'gp_token_stefan_tier2_002',
+    autoRenewing:true
+   });
+   const verifyTier2=await bReq('billing/verify-google',{cookie:adm1.cookie,body:tier2Receipt});
+   assert.equal(verifyTier2.status,200,'Google Play Tier 2 monthly upgrade verified');
+   assert.equal(verifyTier2.json.tier,2);
+   assert.equal(verifyTier2.json.quota.maxGroups,8,'Base 4 + Tier 2 (+4) = 8 groups');
+   assert.equal(verifyTier2.json.quota.maxCoaches,7,'Base 3 + Tier 2 (+4) = 7 Coach');
+   assert.equal(verifyTier2.json.quota.storeTier,2);
+
+   // Rival admin trying to replay Stefan's Google Play receipt MUST be blocked with 409!
+   const replayAttempt=await bReq('billing/verify-google',{cookie:adm2.cookie,body:tier2Receipt});
+   assert.equal(replayAttempt.status,409,'Replay of bound store receipt by another account rejected');
+   assert.equal(replayAttempt.json.error,'receipt_already_bound');
+
+   // Google Cloud Pub/Sub RTDN webhook auto-renews Stefan's Tier 2 subscription for the next month!
+   const nextMonthExpMs=Date.now()+62*86400000;
+   const rtdnPayload={
+    message:{
+     data:Buffer.from(JSON.stringify({
+      packageName:'app.nashascena.demo',
+      subscriptionNotification:{
+       notificationType:2, // SUBSCRIPTION_RENEWED
+       purchaseToken:'gp_token_stefan_tier2_002',
+       subscriptionId:'steptogether_admin_tier_2',
+       expiryTimeMillis:nextMonthExpMs
+      }
+     }),'utf8').toString('base64')
+    }
+   };
+   const rtdnRes=await fetch(`${iapBase}/api/webhooks/google-play?secret=${encodeURIComponent(googleWhSecret)}`,{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(rtdnPayload)
+   });
+   assert.equal(rtdnRes.status,200,'Google Play RTDN auto-renewal webhook processed');
+   assert.equal((await bReq('state',{cookie:adm1.cookie})).json.coachSubscription.expiresAt,nextMonthExpMs,'Admin monthly subscription automatically extended to next month');
+
+   // 21.3 Parent 1-Year Ad-Free Subscription via Apple App Store (StoreKit 2 ES256 JWS) + Restore Purchases + Apple ASN V2 Webhook
+   const grpRes=await bReq('groups',{cookie:adm1.cookie,body:{name:'Showtanz Gruppe'}});
+   assert.equal(grpRes.status,201);
+   const parInv=(await bReq('invites',{cookie:adm1.cookie,body:{group:grpRes.json.id,role:'parent'}})).json;
+   const parTok=new URL(parInv.url).searchParams.get('invite');
+   const par=await bReq('join-link',{body:{
+    token:parTok,role:'parent',firstName:'Julia',lastName:'Klein',email:'julia.iap@dance.de',password:'Pass1234!',
+    phone:'+49 171 5544332',birthDate:'1991-02-14',childFirstName:'Mia',childLastName:'Klein',childBirthDate:'2016-05-10',enforceAgeGate:true
+   }});
+   assert.equal(par.status,200);
+
+   // Forged Apple JWS signature rejected with 401
+   const badApple=await bReq('billing/verify-apple',{cookie:par.cookie,body:{
+    signedTransactionInfo:`${b64u('{"alg":"ES256"}')}.${b64u('{"bundleId":"com.steptogether.app","productId":"com.steptogether.adfree.yearly","originalTransactionId":"1000001"}')}.${b64u(Buffer.alloc(64,7))}`
+   }});
+   assert.equal(badApple.status,401,'Forged Apple StoreKit 2 JWS signature rejected');
+
+   const yearExpMs=Date.now()+365*86400000;
+   const appleAdFreeJws=signAppleJws({
+    bundleId:'com.steptogether.app',
+    productId:'com.steptogether.adfree.yearly',
+    originalTransactionId:'2000000991122',
+    transactionId:'2000000991122',
+    purchaseDate:Date.now(),
+    expiresDate:yearExpMs,
+    environment:'Production'
+   });
+   const verifyApplePar=await bReq('billing/verify-apple',{cookie:par.cookie,body:{signedTransactionInfo:appleAdFreeJws}});
+   assert.equal(verifyApplePar.status,200,'Apple StoreKit 2 1-year Ad-Free JWS verified');
+   assert.equal(verifyApplePar.json.state.data.adsState.adFreeActive,true,'Parent Ad-Free active for 1 year');
+   assert.equal(verifyApplePar.json.state.data.adsState.showAds,false,'Ads hidden for paid Parent');
+
+   // Restore Purchases endpoint restores active entitlements cleanly on new device
+   const restorePar=await bReq('billing/restore',{cookie:par.cookie,body:{receipts:[]}});
+   assert.equal(restorePar.status,200);
+   assert.equal(restorePar.json.restoredCount,1,'Cloud-bound Apple Ad-Free purchase restored on new phone');
+
+   // Apple App Store Server Notification V2: DID_RENEW extends for Year 2, then EXPIRED cleanly ends Ad-Free
+   const year2ExpMs=Date.now()+730*86400000;
+   const asnRenewPayload={
+    signedPayload:signAppleJws({
+     notificationType:'DID_RENEW',
+     data:{
+      signedTransactionInfo:signAppleJws({
+       bundleId:'com.steptogether.app',
+       productId:'com.steptogether.adfree.yearly',
+       originalTransactionId:'2000000991122',
+       transactionId:'2000000991123',
+       expiresDate:year2ExpMs
+      })
+     }
+    })
+   };
+   const asnRenewRes=await fetch(`${iapBase}/api/webhooks/apple-iap?secret=${encodeURIComponent(appleWhSecret)}`,{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(asnRenewPayload)
+   });
+   assert.equal(asnRenewRes.status,200,'Apple ASN V2 DID_RENEW processed');
+   assert.equal((await bReq('state',{cookie:par.cookie})).json.data.adsState.adFreeUntilMs,year2ExpMs,'Parent Ad-Free extended to Year 2');
+
+   const asnExpPayload={
+    signedPayload:signAppleJws({
+     notificationType:'EXPIRED',
+     data:{
+      signedTransactionInfo:signAppleJws({
+       bundleId:'com.steptogether.app',
+       productId:'com.steptogether.adfree.yearly',
+       originalTransactionId:'2000000991122',
+       transactionId:'2000000991123',
+       expiresDate:Date.now()-1000
+      })
+     }
+    })
+   };
+   const asnExpRes=await fetch(`${iapBase}/api/webhooks/apple-iap?secret=${encodeURIComponent(appleWhSecret)}`,{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(asnExpPayload)
+   });
+   assert.equal(asnExpRes.status,200,'Apple ASN V2 EXPIRED processed');
+   assert.equal((await bReq('state',{cookie:par.cookie})).json.data.adsState.adFreeActive,false,'Expired Apple subscription cleanly deactivated');
+
+   // Owner Dashboard tracks net monthly package revenue after 15% store fee
+   const owDashIap=(await bReq('owner/dashboard',{cookie:ow.cookie})).json;
+   assert.equal(owDashIap.stats.totalExtraPackages,2,'2 extra packages (+4/+4) counted on Owner Dashboard');
+   assert.equal(owDashIap.stats.extraPackagesCents,998,'Gross 2 * 4,99 EUR = 9,98 EUR');
+   assert.equal(owDashIap.stats.extraPackagesNetCents,848,'Net after 15% store fee = 8,48 EUR');
+   assert.equal(owDashIap.stats.adFreeRevenueCents,598,'2 annual Apple Ad-Free transactions (initial + Year 2 renewal) = 5,98 EUR');
+  }finally{
+   await iapApp.close();
+   rmSync(iapDir,{recursive:true,force:true});
   }
  }
 

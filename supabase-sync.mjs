@@ -1003,7 +1003,18 @@ export function getQuotaConfig(db) {
 }
 
 export function getAdminQuotaRecord(db, adminId) {
-  const fallback = { extraGroups: 0, extraCoaches: 0, lastUnlockedAt: 0, lastUnlockedKind: '', lastUnlockedMax: 0, lastUnlockedOrder: '' };
+  const fallback = {
+    extraGroups: 0,
+    extraCoaches: 0,
+    storeTier: 0,
+    storePlatform: '',
+    storeProductId: '',
+    storeExpiresAt: 0,
+    lastUnlockedAt: 0,
+    lastUnlockedKind: '',
+    lastUnlockedMax: 0,
+    lastUnlockedOrder: ''
+  };
   if (!adminId) return fallback;
   const raw = getSetting(db, 'quota:' + adminId, '');
   if (!raw) return fallback;
@@ -1012,6 +1023,10 @@ export function getAdminQuotaRecord(db, adminId) {
     return {
       extraGroups: Math.max(0, Math.trunc(Number(parsed?.extraGroups || 0))),
       extraCoaches: Math.max(0, Math.trunc(Number(parsed?.extraCoaches || 0))),
+      storeTier: Math.max(0, Math.trunc(Number(parsed?.storeTier || 0))),
+      storePlatform: String(parsed?.storePlatform || '').slice(0, 20),
+      storeProductId: String(parsed?.storeProductId || '').slice(0, 140),
+      storeExpiresAt: Number(parsed?.storeExpiresAt || 0),
       lastUnlockedAt: Number(parsed?.lastUnlockedAt || 0),
       lastUnlockedKind: String(parsed?.lastUnlockedKind || ''),
       lastUnlockedMax: Number(parsed?.lastUnlockedMax || 0),
@@ -1027,6 +1042,10 @@ export function saveAdminQuotaRecord(db, adminId, rec) {
   const clean = {
     extraGroups: Math.max(0, Math.trunc(Number(rec?.extraGroups || 0))),
     extraCoaches: Math.max(0, Math.trunc(Number(rec?.extraCoaches || 0))),
+    storeTier: Math.max(0, Math.trunc(Number(rec?.storeTier || 0))),
+    storePlatform: String(rec?.storePlatform || '').slice(0, 20),
+    storeProductId: String(rec?.storeProductId || '').slice(0, 140),
+    storeExpiresAt: Number(rec?.storeExpiresAt || 0),
     lastUnlockedAt: Number(rec?.lastUnlockedAt || 0),
     lastUnlockedKind: String(rec?.lastUnlockedKind || ''),
     lastUnlockedMax: Number(rec?.lastUnlockedMax || 0),
@@ -1129,6 +1148,10 @@ export function getAdminQuotaStatus(db, adminId) {
     ibanFormatted: cfg.ibanReady ? cfg.ibanFormatted : '',
     ibanBic: cfg.ibanReady ? cfg.ibanBic : '',
     paymentContact,
+    storeTier: rec.storeTier || 0,
+    storePlatform: rec.storePlatform || '',
+    storeProductId: rec.storeProductId || '',
+    storeExpiresAt: rec.storeExpiresAt || 0,
     lastUnlockedAt: rec.lastUnlockedAt,
     lastUnlockedKind: rec.lastUnlockedKind,
     lastUnlockedMax: rec.lastUnlockedMax,
@@ -1543,18 +1566,34 @@ export function transferAdminOwnership(db, {
       .run(dstUser.id, finalStatus, finalExpires, transferNote, now);
     db.prepare('DELETE FROM coach_subscriptions WHERE user_id = ?').run(srcUser.id);
 
-    // 6. Transfer extra +2/+2 packages & quota orders
+    // 6. Transfer extra +2/+2 packages, store subscription tier & quota orders
     const mergedExtraGroups = Math.max(0, dstQuota.extraGroups + srcQuota.extraGroups);
     const mergedExtraCoaches = Math.max(0, dstQuota.extraCoaches + srcQuota.extraCoaches);
-    if (mergedExtraGroups > 0 || mergedExtraCoaches > 0) {
+    const mergedStoreTier = Math.max(0, Number(dstQuota.storeTier || 0) + Number(srcQuota.storeTier || 0));
+    if (mergedExtraGroups > 0 || mergedExtraCoaches > 0 || mergedStoreTier > 0) {
       saveAdminQuotaRecord(db, dstUser.id, {
         ...dstQuota,
         extraGroups: mergedExtraGroups,
         extraCoaches: mergedExtraCoaches,
+        storeTier: mergedStoreTier,
+        storePlatform: srcQuota.storePlatform || dstQuota.storePlatform || '',
+        storeProductId: srcQuota.storeProductId || dstQuota.storeProductId || '',
+        storeExpiresAt: Math.max(Number(srcQuota.storeExpiresAt || 0), Number(dstQuota.storeExpiresAt || 0)),
         lastUnlockedAt: srcQuota.lastUnlockedAt || dstQuota.lastUnlockedAt || now
       });
     }
     db.prepare('DELETE FROM platform_settings WHERE key = ?').run('quota:' + srcUser.id);
+
+    const bindRows = db.prepare("SELECT key, value FROM platform_settings WHERE key LIKE 'iap_bind:%'").all();
+    for (const r of bindRows) {
+      try {
+        const bObj = JSON.parse(r.value);
+        if (bObj && bObj.userId === srcUser.id && bObj.kind === 'admin_sub') {
+          bObj.userId = dstUser.id;
+          setSetting(db, r.key, JSON.stringify(bObj));
+        }
+      } catch {}
+    }
 
     const orderRows = db.prepare("SELECT key, value FROM platform_settings WHERE key LIKE 'addon_order:%'").all();
     for (const r of orderRows) {
@@ -1709,6 +1748,8 @@ export function getOwnerDashboardData(db) {
   const totalExtraPackages = Math.ceil(totalExtraSlots / 2);
   const adminsWithPackages = coaches.filter(c => Number(c.extraSlots || 0) > 0).length;
   const extraPackagesCents = totalExtraPackages * qCfg.extraSlotCents;
+  const extraPackagesFeeCents = Math.round(extraPackagesCents * (qCfg.storeFeePercent / 100));
+  const extraPackagesNetCents = Math.max(0, extraPackagesCents - extraPackagesFeeCents);
   const legalAds = getLegalAndAdsConfig(db);
   const allOrders = listAllAddonOrders(db);
   const adFreeRows = db.prepare("SELECT value FROM platform_settings WHERE key LIKE 'adfree:%'").all();
@@ -1746,6 +1787,8 @@ export function getOwnerDashboardData(db) {
       extraSlotCents: qCfg.extraSlotCents,
       extraSlotPeriod: qCfg.extraSlotPeriod,
       extraPackagesCents,
+      extraPackagesFeeCents,
+      extraPackagesNetCents,
       adFreeActiveUsers,
       adFreeRevenueCents,
       adminsAdsDisabledCount,

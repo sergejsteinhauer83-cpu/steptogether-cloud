@@ -1,5 +1,6 @@
 import {createCipheriv,createDecipheriv,createHash,randomBytes} from 'node:crypto';
 import {getAdminQuotaStatus,getLegalAndAdsConfig,getUserAdFreeRecord,isAdminAdsDisabled,listAllAddonOrders} from './supabase-sync.mjs';
+import {getPublicStoreBillingCatalog} from './store-billing.mjs';
 const json=(v,fallback={})=>{try{return JSON.parse(v||'null')??fallback}catch{return fallback}};
 const deny=(message='forbidden',status=403)=>{const e=new Error(message);e.status=status;throw e};
 const cleanCtrl=s=>s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'');
@@ -936,6 +937,7 @@ export function getWorkspaceState(db,user){
    activeOrders:activeAdFreeOrders
   };
  }
+ data.storeBilling=getPublicStoreBillingCatalog(db,user);
  if(prefs.selectedChildId&&children.some(c=>c.id===prefs.selectedChildId))data.selectedChildId=prefs.selectedChildId;
  const state={role,data,user:{id:user.id,name:user.name,email:user.email},needsInvitation:user.base_role==='member'&&!groups.length};
  const version=createHash('sha256').update(JSON.stringify(state)).digest('hex');return{...state,version};
