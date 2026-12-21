@@ -290,6 +290,15 @@ const QUOTA_PUSH_COPY = {
   },
   pollRemindTitle: {
     en: 'Poll reminder', ru: 'Напоминание о голосовании', de: 'Erinnerung an Abstimmung', fr: 'Rappel de sondage', es: 'Recordatorio de votación', it: 'Promemoria sondaggio', pl: 'Przypomnienie o głosowaniu', uk: 'Нагадування про голосування', cs: 'Připomínka hlasování', sk: 'Pripomienka hlasovania', pt: 'Lembrete de votação', nl: 'Herinnering stemming', da: 'Påmindelse om afstemning', sv: 'Påminnelse om omröstning', nb: 'Påminnelse om avstemning', fi: 'Muistutus äänestyksestä', et: 'Hääletuse meeldetuletus', lv: 'Atgādinājums par balsojumu', lt: 'Balsavimo priminimas', ro: 'Memento sondaj', bg: 'Напомняне за гласуване', hu: 'Szavazási emlékeztető', el: 'Υπενθύμιση ψηφοφορίας', hr: 'Podsjetnik na glasanje', sl: 'Opomnik za glasovanje', sr: 'Подсетник за гласање', bs: 'Podsjetnik na glasanje', sq: 'Kujtesë për votim', mk: 'Потсетник за гласање', tr: 'Oylama hatırlatması', is: 'Áminning um kosningu'
+  },
+  bdayPushToday: {
+    en: 'Birthday today!', ru: 'Сегодня день рождения!', de: 'Heute Geburtstag!', fr: 'Anniversaire aujourd’hui !', es: '¡Cumpleaños hoy!', it: 'Compleanno oggi!', pl: 'Dziś urodziny!', uk: 'Сьогодні день народження!', cs: 'Dnes má narozeniny!', sk: 'Dnes má narodeniny!', pt: 'Aniversário hoje!', nl: 'Vandaag jarig!', da: 'Fødselsdag i dag!', sv: 'Födelsedag idag!', nb: 'Bursdag i dag!', fi: 'Syntymäpäivä tänään!', et: 'Täna on sünnipäev!', lv: 'Šodien dzimšanas diena!', lt: 'Šiandien gimtadienis!', ro: 'Zi de naștere astăzi!', bg: 'Рожден ден днес!', hu: 'Ma van a születésnapja!', el: 'Γενέθλια σήμερα!', hr: 'Danas je rođendan!', sl: 'Danes je rojstni dan!', sr: 'Данас је рођендан!', bs: 'Danas je rođendan!', sq: 'Ditëlindja sot!', mk: 'Роденден денес!', tr: 'Bugün doğum günü!', is: 'Afmæli í dag!'
+  },
+  bdayPushTomorrow: {
+    en: 'Birthday tomorrow', ru: 'Завтра день рождения', de: 'Morgen Geburtstag', fr: 'Anniversaire demain', es: 'Cumpleaños mañana', it: 'Compleanno domani', pl: 'Jutro urodziny', uk: 'Завтра день народження', cs: 'Zítra má narozeniny', sk: 'Zajtra má narodeniny', pt: 'Aniversário amanhã', nl: 'Morgen jarig', da: 'Fødselsdag i morgen', sv: 'Födelsedag imorgon', nb: 'Bursdag i morgen', fi: 'Syntymäpäivä huomenna', et: 'Homme on sünnipäev', lv: 'Rīt dzimšanas diena', lt: 'Rytoj gimtadienis', ro: 'Zi de naștere mâine', bg: 'Рожден ден утре', hu: 'Holnap születésnap', el: 'Γενέθλια αύριο', hr: 'Sutra je rođendan', sl: 'Jutri je rojstni dan', sr: 'Сутра је рођендан', bs: 'Sutra je rođendan', sq: 'Ditëlindja nesër', mk: 'Роденден утре', tr: 'Yarın doğum günü', is: 'Afmæli á morgun'
+  },
+  bdayPushIn2Days: {
+    en: 'Birthday in 2 days', ru: 'Послезавтра день рождения', de: 'Übermorgen Geburtstag', fr: 'Anniversaire après-demain', es: 'Cumpleaños pasado mañana', it: 'Compleanno dopodomani', pl: 'Pojutrze urodziny', uk: 'Післязавтра день народження', cs: 'Pozítří má narozeniny', sk: 'Pozajtra má narodeniny', pt: 'Aniversário depois de amanhã', nl: 'Overmorgen jarig', da: 'Fødselsdag i overmorgen', sv: 'Födelsedag i övermorgon', nb: 'Bursdag i overimorgen', fi: 'Syntymäpäivä ylihuomenna', et: 'Ülehomme on sünnipäev', lv: 'Parīt dzimšanas diena', lt: 'Poryt gimtadienis', ro: 'Zi de naștere poimâine', bg: 'Рожден ден вдругиден', hu: 'Holnapután születésnap', el: 'Γενέθλια μεθαύριο', hr: 'Prekosutra je rođendan', sl: 'Pojutrišnjem je rojstni dan', sr: 'Прекосутра је рођендан', bs: 'Prekosutra je rođendan', sq: 'Ditëlindja pasnesër', mk: 'Роденден задутре', tr: 'Öbür gün doğum günü', is: 'Afmæli hinn daginn'
   }
 };
 
@@ -318,6 +327,50 @@ function parseQuietHHMM(raw, fallbackMin) {
   const m = typeof raw === 'string' ? raw.trim().match(/^([01]\d|2[0-3]):([0-5]\d)$/) : null;
   if (!m) return fallbackMin;
   return Number(m[1]) * 60 + Number(m[2]);
+}
+
+export function computeDaysUntilMonthDay(monthDay, refIsoDate) {
+  const m = typeof monthDay === 'string' ? monthDay.trim().match(/^(\d{2})-(\d{2})$/) : null;
+  const r = typeof refIsoDate === 'string' ? refIsoDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/) : null;
+  if (!m || !r) return null;
+  const bm = Number(m[1]);
+  const bd = Number(m[2]);
+  const ry = Number(r[1]);
+  const rm = Number(r[2]);
+  const rd = Number(r[3]);
+  const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const refUtc = Date.UTC(ry, rm - 1, rd);
+  for (const cy of [ry, ry + 1]) {
+    const effD = bm === 2 && bd === 29 && !isLeap(cy) ? 28 : bd;
+    const candUtc = Date.UTC(cy, bm - 1, effD);
+    if (candUtc >= refUtc) {
+      return Math.round((candUtc - refUtc) / 86400000);
+    }
+  }
+  return null;
+}
+
+function resolveUserLocalDateAndHour(remSettings, nowMs = Date.now()) {
+  const tz = (typeof remSettings?.timeZone === 'string' && remSettings.timeZone.trim()) || 'Europe/Berlin';
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      hourCycle: 'h23'
+    }).formatToParts(new Date(nowMs));
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const mo = parts.find((p) => p.type === 'month')?.value;
+    const da = parts.find((p) => p.type === 'day')?.value;
+    const hh = Number(parts.find((p) => p.type === 'hour')?.value);
+    if (y && mo && da && Number.isInteger(hh)) {
+      return { dateIso: `${y}-${mo}-${da}`, hour: hh % 24 };
+    }
+  } catch {}
+  const d = new Date(nowMs);
+  return { dateIso: formatDateLocal(d), hour: d.getHours() };
 }
 
 export function isUserInQuietHours(remSettings, nowMs = Date.now()) {
@@ -621,10 +674,13 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
       const events = db
         .prepare('SELECT * FROM events WHERE date>=? AND date<=? ORDER BY date,start')
         .all(fromDate, toDate);
-      if (!events.length) return { sent: 0, failed: 0 };
+      if (!events.length) {
+        // Still run birthday sweep even on weeks without scheduled events!
+      }
 
       const subscribedSet = new Set(subs.map((r) => r.user_id));
-      const groupNames = new Map(db.prepare('SELECT id,name FROM groups').all().map((g) => [g.id, g.name]));
+      const allGroups = db.prepare('SELECT id,owner_id,name FROM groups').all();
+      const groupNames = new Map(allGroups.map((g) => [g.id, g.name]));
       const prefsCache = new Map();
       const getUserSweepPrefs = (uid) => {
         if (prefsCache.has(uid)) return prefsCache.get(uid);
@@ -635,7 +691,7 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
         const leads = Array.isArray(rem?.leadMinutes)
           ? [...new Set(rem.leadMinutes.map((x) => Math.trunc(Number(x))).filter(validLead))].sort((a, b) => a - b)
           : [60, 1440];
-        const info = { leads, rem };
+        const info = { leads, rem, parsed };
         prefsCache.set(uid, info);
         return info;
       };
@@ -677,6 +733,120 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
           }, { nowMs });
           totalSent += res.sent;
           totalFailed += res.failed;
+        }
+      }
+
+      // Automated Birthday Push Reminders (2 days before, 1 day before, and Today) respecting privacy toggles & quiet hours
+      for (const g of allGroups) {
+        const gName = g.name || '';
+        const staffUids = new Set([
+          g.owner_id,
+          ...db.prepare("SELECT user_id FROM memberships WHERE group_id=? AND role='assistant'").all(g.id).map((r) => r.user_id)
+        ].filter(Boolean));
+        const memberUids = new Set(
+          db.prepare("SELECT user_id FROM memberships WHERE group_id=? AND role IN ('parent','student')").all(g.id).map((r) => r.user_id).filter(Boolean)
+        );
+        const allGroupUids = new Set([...staffUids, ...memberUids]);
+
+        const bdayCandidates = [];
+        const seenCanon = new Set();
+        for (const r of db.prepare("SELECT id,user_id,child,details FROM memberships WHERE group_id=? AND role='parent'").all(g.id)) {
+          const d = safeJson(r.details, {});
+          const canon = d.linkedFrom || r.id;
+          if (seenCanon.has(canon) && d.linkedFrom) continue;
+          seenCanon.add(canon);
+          const bd = typeof d.birthDate === 'string' ? d.birthDate.trim() : '';
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(bd)) continue;
+          if (!d.shareBirthday && !d.shareBirthdayGroup) continue;
+          const nm = [d.lastName, d.firstName].filter(Boolean).join(' ').trim() || String(r.child || '').trim();
+          if (!nm) continue;
+          const familyParents = new Set(
+            db.prepare("SELECT user_id,id,details FROM memberships WHERE group_id=? AND role='parent'").all(g.id)
+              .filter((pr) => {
+                const pd = safeJson(pr.details, {});
+                return (pd.linkedFrom || pr.id) === canon;
+              })
+              .map((pr) => pr.user_id)
+          );
+          const childAcc = db.prepare('SELECT id FROM users WHERE email=?').get(`child-${d.sameChildOf || canon}@invite.local`);
+          if (childAcc?.id) familyParents.add(childAcc.id);
+          const recipients = d.shareBirthdayGroup ? [...allGroupUids] : [...staffUids];
+          bdayCandidates.push({
+            key: `child-${canon}`,
+            name: nm,
+            monthDay: bd.slice(5, 10),
+            recipients: recipients.filter((uid) => subscribedSet.has(uid) && !familyParents.has(uid))
+          });
+        }
+
+        if (g.owner_id) {
+          const owP = getUserSweepPrefs(g.owner_id).parsed?.coachProfile || {};
+          const owBd = typeof owP.birthDate === 'string' ? owP.birthDate.trim() : '';
+          if (owP.shareBirthday === true && /^\d{4}-\d{2}-\d{2}$/.test(owBd)) {
+            const owRow = db.prepare('SELECT name FROM users WHERE id=?').get(g.owner_id);
+            const owName = [owP.lastName, owP.firstName].filter(Boolean).join(' ').trim() || owRow?.name || '';
+            if (owName) {
+              bdayCandidates.push({
+                key: `coach-${g.owner_id}`,
+                name: owName,
+                monthDay: owBd.slice(5, 10),
+                recipients: [...allGroupUids].filter((uid) => subscribedSet.has(uid) && uid !== g.owner_id)
+              });
+            }
+          }
+        }
+
+        for (const am of db.prepare("SELECT DISTINCT u.id,u.name FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.group_id=? AND m.role='assistant'").all(g.id)) {
+          const ap = getUserSweepPrefs(am.id).parsed?.assistantProfile || {};
+          const aBd = typeof ap.birthDate === 'string' ? ap.birthDate.trim() : '';
+          if (ap.shareBirthday === true && /^\d{4}-\d{2}-\d{2}$/.test(aBd)) {
+            bdayCandidates.push({
+              key: `assistant-${am.id}`,
+              name: am.name,
+              monthDay: aBd.slice(5, 10),
+              recipients: [...allGroupUids].filter((uid) => subscribedSet.has(uid) && uid !== am.id)
+            });
+          }
+        }
+
+        for (const sm of db.prepare("SELECT DISTINCT u.id,u.name,u.email FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.group_id=? AND m.role='student'").all(g.id)) {
+          if (/^child-([a-zA-Z0-9_-]+)@invite\.local$/.test(String(sm.email || ''))) continue;
+          const sp = getUserSweepPrefs(sm.id).parsed?.studentProfile || {};
+          const sBd = typeof sp.birthDate === 'string' ? sp.birthDate.trim() : '';
+          if (sp.shareBirthday === true && /^\d{4}-\d{2}-\d{2}$/.test(sBd)) {
+            const sName = [sp.lastName, sp.firstName].filter(Boolean).join(' ').trim() || sm.name;
+            bdayCandidates.push({
+              key: `student-${sm.id}`,
+              name: sName,
+              monthDay: sBd.slice(5, 10),
+              recipients: [...allGroupUids].filter((uid) => subscribedSet.has(uid) && uid !== sm.id)
+            });
+          }
+        }
+
+        for (const cand of bdayCandidates) {
+          for (const uid of cand.recipients) {
+            const { rem } = getUserSweepPrefs(uid);
+            if (isUserInQuietHours(rem, nowMs)) continue;
+            const { dateIso, hour } = resolveUserLocalDateAndHour(rem, nowMs);
+            if (hour < 8 || hour >= 21) continue;
+            const diffDays = computeDaysUntilMonthDay(cand.monthDay, dateIso);
+            if (diffDays !== 0 && diffDays !== 1 && diffDays !== 2) continue;
+            const dedupKey = `bday:${uid}:${cand.key}:${dateIso}:d${diffDays}`;
+            if (seenCheck.get(dedupKey)) continue;
+            seenInsert.run(dedupKey, nowMs);
+            const titleKey = diffDays === 0 ? 'bdayPushToday' : diffDays === 1 ? 'bdayPushTomorrow' : 'bdayPushIn2Days';
+            const icon = diffDays === 0 ? '🎂 ' : diffDays === 1 ? '🎁 ' : '🗓 ';
+            const res = await sendToUsers([uid], (lang) => ({
+              title: `${icon}${pushText(lang, titleKey)}${gName ? ' · ' + gName : ''}`,
+              body: cand.name,
+              url: '/app/',
+              ntf: 'home',
+              tag: `bday-${cand.key}-d${diffDays}`
+            }), { nowMs });
+            totalSent += res.sent;
+            totalFailed += res.failed;
+          }
         }
       }
 

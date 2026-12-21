@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261221f'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261221g'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -650,8 +650,8 @@ try{
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,41,'real StepTogether.apk is versionCode 41');
- assert.equal(realApkMeta.versionName,'1.2.0','real StepTogether.apk is versionName 1.2.0');
+ assert.equal(realApkMeta.versionCode,42,'real StepTogether.apk is versionCode 42');
+ assert.equal(realApkMeta.versionName,'1.2.1','real StepTogether.apk is versionName 1.2.1');
  assert.equal(realApkMeta.packageName,'app.nashascena.demo');
 
  const authSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','auth.js'),'utf8');
@@ -1168,7 +1168,7 @@ try{
    assert.ok(themesCssSrc.includes(`data-stage-theme="${th}"`),`theme ${th} defined in themes.css for full color compatibility`);
   }
   // 9) v20261216a: обязательная причина пропуска у родителя + автозакрытие окна с подтверждением отправки, список отсутствующих внутри открытого занятия у Администратора и Куратора (в т.ч. по пуш-ссылке) и увеличенная стрелочка раскрытия дня в недельном Календаре:
-  assert.ok(appSrc.includes("(renderCoachAbsencesSummary(e)+(showCancelBtn?")&&appSrc.includes('function openAttendanceFromEventDetails(')&&appCss.includes('.abs-coach-reason'),'Admin & Curator see absent members and reasons directly inside opened event details');
+  assert.ok((appSrc.includes("(renderCoachAbsencesSummary(e)+(showCancelBtn?")||appSrc.includes("(renderCoachAbsencesSummary(e)+((showCancelBtn||showDupBtn)?"))&&appSrc.includes('function openAttendanceFromEventDetails(')&&appCss.includes('.abs-coach-reason'),'Admin & Curator see absent members and reasons directly inside opened event details');
   assert.ok(appSrc.includes("if(!hasOtherDraft&&$('#eventDetailsDialog')?.open)$('#eventDetailsDialog').close()")&&latestBridge.includes("if(!hasMoreDrafts&&$('#eventDetailsDialog')?.open)$('#eventDetailsDialog').close()")&&latestBridge.includes("showServerToast('✓ '+startAuthCopy(absent?'absSentNote':'absWillCome'))"),'Parent absence modal auto-closes and shows sent confirmation toast');
   assert.ok(appSrc.includes('SVG_WEEK_CHEVRON')&&appCss.includes('.cal-week-chevron svg.cal-week-chevron-svg'),'Enlarged prominent week-day expand chevron active in Calendar');
   // 10) v20261216b: геральдический щит №3 для раздела «Семья», чистая мигающая карточка «Платежи» без красной точки, вопрос-подтверждение и сортировка отсутствующих наверх в «Посещаемости», полный масштаб --st-ui-scale на все кнопки и разделы:
@@ -1579,8 +1579,8 @@ try{
  {
   const apkMetaV38=readApkVersionMeta(path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk'));
   assert.equal(apkMetaV38.available,true,'embedded StepTogether.apk present');
-  assert.equal(apkMetaV38.versionCode,41,'APK versionCode bumped to 41');
-  assert.equal(apkMetaV38.versionName,'1.2.0','APK versionName bumped to 1.2.0');
+  assert.equal(apkMetaV38.versionCode,42,'APK versionCode bumped to 42');
+  assert.equal(apkMetaV38.versionName,'1.2.1','APK versionName bumped to 42 (1.2.1)');
 
   const locCtx15={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
   locCtx15.globalThis=locCtx15;
@@ -2900,6 +2900,172 @@ try{
   }finally{
    await uxApp.close();
    rmSync(uxDir,{recursive:true,force:true});
+  }
+ }
+
+ // 24. v42 (1.2.1): Автоматические напоминания о днях рождения (за 2 дня / завтра / сегодня) для детей, участников и тренеров с приватностью, Дублирование событий и Календарь телефона (.ics + Android CalendarContract) на 31 языке
+ {
+  const {computeDaysUntilMonthDay,pushText}=await import('./web-push.mjs');
+
+  // 24.1 31-Language dictionary & pushText audit for all 12 BDAY_EVENTS_V1 keys + 3 push keys
+  const locCtx24={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
+  locCtx24.globalThis=locCtx24;
+  vm.runInNewContext(readFileSync('public/app/i18n.js','utf8')+'\n'+readFileSync('public/auth-locales.js','utf8')+'\nwindow.__start=START_AUTH_COPY;',locCtx24);
+  const bdayKeys24=[
+   'bdayAlertTodayFmt','bdayAlertTomorrowFmt','bdayAlertIn2DaysFmt','bdayTurningFmt',
+   'shareMyBirthdayGroup','shareMyBirthdayHint',
+   'duplicateEventBtn','duplicateEventTitle','duplicateEventReadyToast',
+   'addToPhoneCalBtn','addedToPhoneCalToast','bdaySectionTitle'
+  ];
+  const langs24=Object.keys(locCtx24.window.__start);
+  assert.equal(langs24.length,31,'All 31 languages loaded in Section 24');
+  for(const lc of langs24){
+   for(const k of bdayKeys24){
+    const v=locCtx24.window.__start[lc]?.[k];
+    assert.ok(typeof v==='string'&&v.trim().length>0,`Missing ${k} in language ${lc}`);
+   }
+   for(const fmtK of ['bdayAlertTodayFmt','bdayAlertTomorrowFmt','bdayAlertIn2DaysFmt','bdayTurningFmt']){
+    assert.ok(locCtx24.window.__start[lc][fmtK].includes('{0}'),`Placeholder {0} present in ${fmtK} for ${lc}`);
+   }
+   for(const pk of ['bdayPushToday','bdayPushTomorrow','bdayPushIn2Days']){
+    const pv=pushText(lc,pk);
+    assert.ok(typeof pv==='string'&&pv.trim().length>0&&pv!==pk,`Push key ${pk} translated in ${lc}`);
+   }
+  }
+
+  // Date & Leap-Year / Year-End Wrap Math
+  assert.equal(computeDaysUntilMonthDay('12-21','2026-12-21'),0,'Same day = 0');
+  assert.equal(computeDaysUntilMonthDay('12-22','2026-12-21'),1,'Tomorrow = 1');
+  assert.equal(computeDaysUntilMonthDay('12-23','2026-12-21'),2,'Day after tomorrow = 2');
+  assert.equal(computeDaysUntilMonthDay('01-01','2026-12-30'),2,'Dec 30 -> Jan 1 year-end wrap = 2');
+  assert.equal(computeDaysUntilMonthDay('02-29','2027-02-27'),1,'Feb 29 birthday celebrated Feb 28 in non-leap year 2027 = 1 day from Feb 27');
+
+  const bdDir=mkdtempSync(path.join(tmpdir(),'steptogether-bday42-'));
+  const bdApp=createHomeServer({directory:bdDir,port:0,ownerSecret:'BdayOwner-2026!'});
+  bdApp.setPublicOrigin('https://steptogether.onrender.com');
+  const bdAddr=await bdApp.start();
+  const bdBase='http://127.0.0.1:'+bdAddr.port;
+  const bReq=async(route,{method,body,cookie}={})=>{
+   const m=method||(body?'POST':'GET');
+   const headers={};
+   if(cookie)headers.cookie=cookie;
+   if(m!=='GET'&&m!=='HEAD')headers['X-Our-Stage']='1';
+   if(body!==undefined)headers['Content-Type']='application/json';
+   const r=await fetch(`${bdBase}/api/${route}`,{method:m,headers,body:body!==undefined?JSON.stringify(body):undefined});
+   const setCookie=r.headers.getSetCookie?.()[0]?.split(';')[0]||'';
+   const json=await r.json().catch(()=>({}));
+   return{status:r.status,json,cookie:setCookie};
+  };
+  try{
+   const adm=await bReq('register',{body:{firstName:'Anna',lastName:'HeadCoach',email:'anna.b42@dance.de',password:'Pass1234!',birthDate:'1985-12-22',enforceAgeGate:true}});
+   assert.equal(adm.status,200);
+   const grp=await bReq('groups',{cookie:adm.cookie,body:{name:'Ballett Kids'}});
+   assert.equal(grp.status,201);
+   const gid=grp.json.id;
+
+   const pInv=(await bReq('invites',{cookie:adm.cookie,body:{group:gid,role:'parent'}})).json;
+   const aInv=(await bReq('invites',{cookie:adm.cookie,body:{group:gid,role:'assistant'}})).json;
+   const sInv=(await bReq('invites',{cookie:adm.cookie,body:{group:gid,role:'student'}})).json;
+   const pTok=new URL(pInv.url).searchParams.get('invite');
+   const aTok=new URL(aInv.url).searchParams.get('invite');
+   const sTok=new URL(sInv.url).searchParams.get('invite');
+
+   // Coach (assistant) joins
+   const asst=await bReq('register',{body:{invite:aTok,firstName:'Viktor',lastName:'Trainer',email:'viktor.b42@dance.de',password:'Pass1234!',birthDate:'1991-12-23',enforceAgeGate:true}});
+   assert.equal(asst.status,200);
+   assert.equal((await bReq('join',{cookie:asst.cookie,body:{token:aTok}})).status,200);
+
+   // Standalone Participant (18+) joins
+   const stu=await bReq('register',{body:{invite:sTok,firstName:'Mia',lastName:'Dancer',email:'mia.b42@dance.de',password:'Pass1234!',birthDate:'2007-12-21',enforceAgeGate:true}});
+   assert.equal(stu.status,200);
+   assert.equal((await bReq('join',{cookie:stu.cookie,body:{token:sTok}})).status,200);
+
+   // Parent 1 joins with child Sofia (birthday 2018-12-22, toggles initially OFF)
+   const par1=await bReq('register',{body:{invite:pTok,firstName:'Irina',lastName:'Keller',birthDate:'1990-04-10',phone:'+49 176 9001122',email:'irina.b42@family.de',password:'Pass1234!',enforceAgeGate:true}});
+   assert.equal(par1.status,200);
+   assert.equal((await bReq('join',{cookie:par1.cookie,body:{token:pTok,child:'Sofia Keller'}})).status,200);
+   const stPar1=(await bReq('state',{cookie:par1.cookie})).json;
+   const sofiaId=stPar1.data.parentChildren[0].id;
+   assert.equal((await bReq('state',{cookie:par1.cookie,method:'PUT',body:{version:stPar1.version,ops:[{entity:'child',value:{id:sofiaId,firstName:'Sofia',lastName:'Keller',birthDate:'2018-12-22',shareBirthday:false,shareBirthdayGroup:false}}]}})).status,200);
+
+   // 24.2 With both toggles OFF, neither Coach/Admin nor Participant sees Sofia's birthday!
+   assert.equal((await bReq('state',{cookie:adm.cookie})).json.data.birthdayReminders.length,0,'Hidden from Admin when toggles OFF');
+   assert.equal((await bReq('state',{cookie:asst.cookie})).json.data.birthdayReminders.length,0,'Hidden from Coach when toggles OFF');
+   assert.equal((await bReq('state',{cookie:stu.cookie})).json.data.birthdayReminders.length,0,'Hidden from Participant when toggles OFF');
+
+   // Turn ON shareBirthday (Coach/Admin only), keep shareBirthdayGroup OFF
+   const stPar1b=(await bReq('state',{cookie:par1.cookie})).json;
+   assert.equal((await bReq('state',{cookie:par1.cookie,method:'PUT',body:{version:stPar1b.version,ops:[{entity:'child',value:{id:sofiaId,firstName:'Sofia',lastName:'Keller',birthDate:'2018-12-22',shareBirthday:true,shareBirthdayGroup:false}}]}})).status,200);
+
+   const admRem1=(await bReq('state',{cookie:adm.cookie})).json.data.birthdayReminders;
+   const asstRem1=(await bReq('state',{cookie:asst.cookie})).json.data.birthdayReminders;
+   const stuRem1=(await bReq('state',{cookie:stu.cookie})).json.data.birthdayReminders;
+   assert.equal(admRem1.length,1,'Admin sees child birthday when shareBirthday=true');
+   assert.equal(admRem1[0].monthDay,'12-22');
+   assert.equal(admRem1[0].birthYear,2018,'Admin sees child birthYear to display turning age');
+   assert.equal(asstRem1.length,1,'Coach sees child birthday when shareBirthday=true');
+   assert.equal(stuRem1.length,0,'Other group members still do NOT see child birthday when shareBirthdayGroup=false');
+
+   // Turn ON shareBirthdayGroup=true as well -> now group members also see Sofia (without leaking birthYear to non-staff!)
+   const stPar1c=(await bReq('state',{cookie:par1.cookie})).json;
+   assert.equal((await bReq('state',{cookie:par1.cookie,method:'PUT',body:{version:stPar1c.version,ops:[{entity:'child',value:{id:sofiaId,firstName:'Sofia',lastName:'Keller',birthDate:'2018-12-22',shareBirthday:true,shareBirthdayGroup:true}}]}})).status,200);
+   const stuRem2=(await bReq('state',{cookie:stu.cookie})).json.data.birthdayReminders;
+   assert.equal(stuRem2.length,1,'Group member now sees child birthday when shareBirthdayGroup=true');
+   assert.equal(stuRem2[0].birthYear,null,'Child birthYear not exposed to non-staff group members');
+
+   // Coach Viktor & Participant Mia enable their voluntary "Show my birthday in group" toggle!
+   const saveViktorBday=await bReq('profile-birthday',{cookie:asst.cookie,method:'PUT',body:{birthDate:'1991-12-23',shareBirthday:true}});
+   assert.equal(saveViktorBday.status,200);
+   assert.equal(saveViktorBday.json.data.assistantProfile.shareBirthday,true);
+
+   const saveMiaBday=await bReq('profile-birthday',{cookie:stu.cookie,method:'PUT',body:{birthDate:'2007-12-21',shareBirthday:true}});
+   assert.equal(saveMiaBday.status,200);
+   assert.equal(saveMiaBday.json.data.studentProfile.shareBirthday,true);
+
+   const par1Rem=(await bReq('state',{cookie:par1.cookie})).json.data.birthdayReminders;
+   assert.equal(par1Rem.length,2,'Parent sees Coach Viktor and Participant Mia birthdays (not own child)');
+   assert.ok(par1Rem.some(x=>x.personKind==='assistant'&&x.monthDay==='12-23'&&x.birthYear===null),'Coach birthday visible with birthYear hidden');
+   assert.ok(par1Rem.some(x=>x.personKind==='student'&&x.monthDay==='12-21'&&x.birthYear===null),'Participant birthday visible with birthYear hidden');
+
+   // 24.3 Event .ics Phone Calendar export & security check
+   const stAdmEv=(await bReq('state',{cookie:adm.cookie})).json;
+   const saveEv=await bReq('state',{cookie:adm.cookie,method:'PUT',body:{
+    version:stAdmEv.version,
+    ops:[{entity:'event',value:{
+     id:'ev-cup-2026',
+     group:gid,
+     title:'Зимний турнир',
+     type:'performance',
+     date:'2026-12-27',
+     gather:'08:30',
+     time:'09:30',
+     endTime:'13:00',
+     place:'Stadthalle Würzburg',
+     outfit:'Концертный костюм',
+     bring:'Вода, булавки, белые чешки'
+    }}]
+   }});
+   assert.equal(saveEv.status,200);
+
+   const icsRes=await fetch(`${bdBase}/api/events/ev-cup-2026/ics`,{headers:{cookie:par1.cookie}});
+   assert.equal(icsRes.status,200,'Authorized parent downloads event .ics');
+   assert.ok((icsRes.headers.get('content-type')||'').includes('text/calendar'),'Content-Type is text/calendar');
+   const icsText=await icsRes.text();
+   assert.ok(icsText.includes('BEGIN:VCALENDAR')&&icsText.includes('BEGIN:VEVENT')&&icsText.includes('DTSTART:20261227T093000')&&icsText.includes('DTEND:20261227T130000'),'Valid RFC 5545 VEVENT timestamps');
+   assert.ok(icsText.includes('Stadthalle Würzburg')&&icsText.includes('08:30')&&icsText.includes('Концертный костюм')&&icsText.includes('белые чешки'),'Hall location, meet time, outfit & bring list included in .ics');
+
+   const outsider=await bReq('register',{body:{firstName:'Other',lastName:'Coach',email:'outsider.b42@dance.de',password:'Pass1234!',birthDate:'1982-01-01',enforceAgeGate:true}});
+   assert.equal(outsider.status,200);
+   const forbidIcs=await fetch(`${bdBase}/api/events/ev-cup-2026/ics`,{headers:{cookie:outsider.cookie}});
+   assert.equal(forbidIcs.status,403,'Outsider blocked from downloading group event .ics');
+
+   // Verify client JS hooks for duplication & calendar export
+   const appJs24=readFileSync('public/app/app.js','utf8');
+   const bridgeJs24=readFileSync('public/app/bridge.js','utf8');
+   assert.ok(appJs24.includes('function duplicateEvent(')&&appJs24.includes('renderBirthdayAlertsBanner')&&bridgeJs24.includes('window.addEventToPhoneCalendar')&&bridgeJs24.includes('StepTogetherCalendar'),'Client duplication, birthday alerts & phone calendar hooks present');
+  }finally{
+   await bdApp.close();
+   rmSync(bdDir,{recursive:true,force:true});
   }
  }
 

@@ -896,6 +896,75 @@ export function getWorkspaceState(db,user){
   const sorted=[...byCanon.values()].sort((a,b)=>a.birthDate.slice(5).localeCompare(b.birthDate.slice(5))||a.name.localeCompare(b.name,'ru',{sensitivity:'base'}));
   return[g.id,sorted];
  })):{};
+ const bdayMap=new Map();
+ const addBdayEntry=({id:bId,userId:bUid,personKind,name:bName,birthDate:bd,includeYear,photoUrl:pUrl,groupId:gId,groupName:gName})=>{
+  if(!bId||!bName||!/^\d{4}-\d{2}-\d{2}$/.test(bd))return;
+  if(bUid&&bUid===user.id)return;
+  const md=bd.slice(5,10);
+  const by=includeYear?Number(bd.slice(0,4)):null;
+  if(!bdayMap.has(bId)){
+   bdayMap.set(bId,{id:bId,personKind,name:bName,monthDay:md,birthYear:(Number.isInteger(by)&&by>=1900)?by:null,photoUrl:pUrl||'',groupIds:gId?[gId]:[],groupNames:gName?[gName]:[]});
+  }else{
+   const ex=bdayMap.get(bId);
+   if(gId&&!ex.groupIds.includes(gId))ex.groupIds.push(gId);
+   if(gName&&!ex.groupNames.includes(gName))ex.groupNames.push(gName);
+   if(!ex.photoUrl&&pUrl)ex.photoUrl=pUrl;
+   if(ex.birthYear===null&&Number.isInteger(by)&&by>=1900)ex.birthYear=by;
+  }
+ };
+ const isStaffViewer=(role==='teacher'||role==='assistant');
+ for(const g of groups){
+  const seenCanonInGroup=new Set();
+  for(const r of db.prepare("SELECT id,user_id,child,details FROM memberships WHERE group_id=? AND role='parent'").all(g.id)){
+   const d=json(r.details);
+   const canon=d.linkedFrom||r.id;
+   if(seenCanonInGroup.has(canon)&&d.linkedFrom)continue;
+   seenCanonInGroup.add(canon);
+   const bd=text(d.birthDate,10);
+   if(!/^\d{4}-\d{2}-\d{2}$/.test(bd))continue;
+   const visibleToViewer=isStaffViewer?Boolean(d.shareBirthday||d.shareBirthdayGroup):Boolean(d.shareBirthdayGroup);
+   if(!visibleToViewer)continue;
+   if(r.user_id===user.id)continue;
+   const nm=[d.lastName,d.firstName].filter(Boolean).join(' ').trim()||String(r.child||'').trim();
+   if(!nm)continue;
+   const cPerms=normalizeChildPermissions(d.childPermissions);
+   const childAcc=db.prepare('SELECT id FROM users WHERE email=?').get('child-'+(d.sameChildOf||canon)+'@invite.local');
+   addBdayEntry({id:'child-'+canon,userId:childAcc?.id||'',personKind:'child',name:nm,birthDate:bd,includeYear:isStaffViewer&&Boolean(d.shareBirthday),photoUrl:cPerms.showPhoto?photoUrlFor('child-'+canon):'',groupId:g.id,groupName:g.name});
+  }
+  if(g.owner_id){
+   const owPrefs=getOwnerPrefs(g.owner_id);
+   const owP=owPrefs.coachProfile||{};
+   const owBd=text(owP.birthDate,10);
+   if(owP.shareBirthday===true&&/^\d{4}-\d{2}-\d{2}$/.test(owBd)){
+    const owRow=getUserRow(g.owner_id);
+    const owName=[owP.lastName,owP.firstName].filter(Boolean).join(' ').trim()||owRow?.name||'';
+    if(owName)addBdayEntry({id:'coach-'+g.owner_id,userId:g.owner_id,personKind:'teacher',name:owName,birthDate:owBd,includeYear:false,photoUrl:photoUrlFor('coach-'+g.owner_id),groupId:g.id,groupName:g.name});
+   }
+  }
+  const seenAsstInGroup=new Set();
+  for(const am of db.prepare("SELECT u.id,u.name FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.group_id=? AND m.role='assistant'").all(g.id)){
+   if(seenAsstInGroup.has(am.id))continue;seenAsstInGroup.add(am.id);
+   const aPrefs=getOwnerPrefs(am.id);
+   const ap=aPrefs.assistantProfile||{};
+   const aBd=text(ap.birthDate,10);
+   if(ap.shareBirthday===true&&/^\d{4}-\d{2}-\d{2}$/.test(aBd)){
+    addBdayEntry({id:'assistant-'+am.id,userId:am.id,personKind:'assistant',name:am.name,birthDate:aBd,includeYear:false,photoUrl:photoUrlFor('assistant-'+am.id),groupId:g.id,groupName:g.name});
+   }
+  }
+  const seenStuInGroup=new Set();
+  for(const sm of db.prepare("SELECT u.id,u.name,u.email FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.group_id=? AND m.role='student'").all(g.id)){
+   if(seenStuInGroup.has(sm.id))continue;seenStuInGroup.add(sm.id);
+   if(/^child-([a-zA-Z0-9_-]+)@invite\.local$/.test(String(sm.email||'')))continue;
+   const sPrefs=getOwnerPrefs(sm.id);
+   const sp=sPrefs.studentProfile||{};
+   const sBd=text(sp.birthDate,10);
+   if(sp.shareBirthday===true&&/^\d{4}-\d{2}-\d{2}$/.test(sBd)){
+    const sName=[sp.lastName,sp.firstName].filter(Boolean).join(' ').trim()||sm.name;
+    addBdayEntry({id:'student-'+sm.id,userId:sm.id,personKind:'student',name:sName,birthDate:sBd,includeYear:false,photoUrl:photoUrlFor('student-'+sm.id),groupId:g.id,groupName:g.name});
+   }
+  }
+ }
+ const birthdayReminders=[...bdayMap.values()].sort((a,b)=>a.monthDay.localeCompare(b.monthDay)||a.name.localeCompare(b.name,'ru',{sensitivity:'base'}));
  const adminQuota=role==='teacher'?getAdminQuotaStatus(db,user.id):null;
  const parentPhotoKey=role==='parent'?('parent-'+user.id):'';
  const parentPhotoUrl=parentPhotoKey?photoUrlFor(parentPhotoKey):'';
@@ -903,10 +972,11 @@ export function getWorkspaceState(db,user){
  const parentProfileOut={...parentProfileBase,ageYears:computeAgeYears(parentProfileBase.birthDate||''),...(parentPhotoKey?{photoKey:parentPhotoKey,photoUrl:parentPhotoUrl}:{})};
  const groupPhotos=Object.fromEntries(groups.map(g=>[g.id,photoUrlFor('grpphoto-'+g.id)]));
  const ownedGroupIds=groups.filter(g=>g.owner_id===user.id).map(g=>g.id);
- const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,blockedUsers,groupChats,groupChatCandidates,groupChatAuthorPhotos,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,groupBirthdays,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),groupPhotos,ownedGroupIds,adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:parentProfileOut,coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,ageYears:c.ageYears??computeAgeYears(c.birthDate||''),shareBirthday:c.shareBirthday,shareBirthdayGroup:Boolean(c.shareBirthdayGroup)}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
+ const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,blockedUsers,groupChats,groupChatCandidates,groupChatAuthorPhotos,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,groupBirthdays,birthdayReminders,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),groupPhotos,ownedGroupIds,adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:parentProfileOut,coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,ageYears:c.ageYears??computeAgeYears(c.birthDate||''),shareBirthday:c.shareBirthday,shareBirthdayGroup:Boolean(c.shareBirthdayGroup)}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
  if(role==='assistant'){
   const assistantPhotoKey='assistant-'+user.id;
-  data.assistantProfile={id:user.id,name:user.name,photoKey:assistantPhotoKey,photoUrl:photoUrlFor(assistantPhotoKey)};
+  const ap=prefs.assistantProfile||{};
+  data.assistantProfile={id:user.id,name:user.name,birthDate:text(ap.birthDate,10),shareBirthday:Boolean(ap.shareBirthday),photoKey:assistantPhotoKey,photoUrl:photoUrlFor(assistantPhotoKey)};
  }
  if(role==='student'){
   const linkedMatch=linkedChildRawMatch;
@@ -916,7 +986,8 @@ export function getWorkspaceState(db,user){
   const loginName=linkedMatch?([rootDet.firstName,rootDet.lastName].filter(Boolean).join(' ').trim()||user.name):'';
   const stuBirthDate=linkedMatch?(rootDet.birthDate||''):(prefs.studentProfile?.birthDate||'');
   const stuAgeYears=linkedMatch?linkedChildAgeYears:computeAgeYears(stuBirthDate);
-  data.studentProfile={id:user.id,name:user.name,loginName,hasPassword:Boolean(prefs.childPasswordSet),linkedChild:isLinkedChildAccount,graduatedAdult:isGraduatedAdultStudent,birthDate:stuBirthDate,ageYears:stuAgeYears,childPermissions:cPerms,group:groups[0]?.id||'',groupIds:groups.map(g=>g.id),groupList:groups.map(g=>({id:g.id,name:g.name})),groupName:groups.map(g=>g.name).join(' · '),photoKey:studentPhotoKey,photoUrl:(!isLinkedChildAccount||cPerms.showPhoto)?photoUrlFor(studentPhotoKey):''};
+  const stuShareBday=linkedMatch?Boolean(rootDet.shareBirthdayGroup):Boolean(prefs.studentProfile?.shareBirthday);
+  data.studentProfile={id:user.id,name:user.name,loginName,hasPassword:Boolean(prefs.childPasswordSet),linkedChild:isLinkedChildAccount,graduatedAdult:isGraduatedAdultStudent,birthDate:stuBirthDate,ageYears:stuAgeYears,shareBirthday:stuShareBday,childPermissions:cPerms,group:groups[0]?.id||'',groupIds:groups.map(g=>g.id),groupList:groups.map(g=>({id:g.id,name:g.name})),groupName:groups.map(g=>g.name).join(' · '),photoKey:studentPhotoKey,photoUrl:(!isLinkedChildAccount||cPerms.showPhoto)?photoUrlFor(studentPhotoKey):''};
  }
  {
   const legalAds=getLegalAndAdsConfig(db);

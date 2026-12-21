@@ -2725,6 +2725,88 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{...state,appearance});
     }
+    if(route==='/api/profile-birthday'&&req.method==='PUT'){
+     const b=await body(req);
+     const linkedChildMatch=String(user.email||'').match(/^child-([a-zA-Z0-9_-]+)@invite\.local$/);
+     if(linkedChildMatch){
+      const rootRow=get('SELECT details FROM memberships WHERE id=?',linkedChildMatch[1]);
+      let rd={};try{rd=JSON.parse(rootRow?.details||'{}')||{}}catch{}
+      const cAge=computeAgeYears(rd.birthDate);
+      if(cAge===null||cAge<18)fail(403,'forbidden');
+     }
+     const rawBd=b?.birthDate!==undefined?str(b.birthDate,10):undefined;
+     if(rawBd){
+      const age=computeAgeYears(rawBd);
+      if(age===null)fail(400,'invalid_birthdate');
+      const minAge=user.base_role==='coach'||all("SELECT 1 FROM memberships WHERE user_id=? AND role='assistant'",user.id).length?18:16;
+      if(age<minAge)fail(400,minAge===18?'adult_18_required':'underage_require_parent');
+     }
+     const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+     const prefs=rawPrefs?JSON.parse(rawPrefs):{};
+     const isCoachOwner=user.base_role==='coach';
+     const hasAsst=all("SELECT 1 FROM memberships WHERE user_id=? AND role='assistant'",user.id).length>0;
+     const pKey=isCoachOwner?'coachProfile':hasAsst?'assistantProfile':'studentProfile';
+     const curP=prefs[pKey]&&typeof prefs[pKey]==='object'?prefs[pKey]:{};
+     if(rawBd!==undefined)curP.birthDate=rawBd;
+     if(typeof b?.shareBirthday==='boolean')curP.shareBirthday=b.shareBirthday;
+     prefs[pKey]=curP;
+     run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
+     const gRows=isCoachOwner?all('SELECT id as group_id FROM groups WHERE owner_id=?',user.id):all('SELECT DISTINCT group_id FROM memberships WHERE user_id=? AND group_id IS NOT NULL',user.id);
+     for(const gr of gRows)broadcastToGroup(gr.group_id,{kind:'profile-bday',groupId:gr.group_id,actorId:user.id,ts:Date.now()},user.id);
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance});
+    }
+    const eventIcsMatch=route.match(/^\/api\/events\/([a-zA-Z0-9_-]{1,150})\/ics$/);
+    if(eventIcsMatch&&(req.method==='GET'||req.method==='HEAD')){
+     const eid=eventIcsMatch[1];
+     const ev=get('SELECT * FROM events WHERE id=?',eid);
+     if(!ev)fail(404,'not_found');
+     const a=groupAccess(user,ev.group_id);
+     let det={};try{det=JSON.parse(ev.details||'{}')||{}}catch{}
+     const gName=a.g?.name||'StepTogether';
+     const escIcs=v=>String(v??'').replace(/\\/g,'\\\\').replace(/\r?\n/g,'\\n').replace(/;/g,'\\;').replace(/,/g,'\\,');
+     const cleanDate=String(ev.date||'').replace(/-/g,'');
+     const cleanStart=String(ev.start||'17:00').replace(':','')+'00';
+     const cleanEnd=String(ev.end||'18:00').replace(':','')+'00';
+     const nowStamp=new Date().toISOString().replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z');
+     const descParts=[`StepTogether · ${gName}`];
+     if(det.gather)descParts.push(`⌖ ${det.gather}`);
+     if(det.outfit)descParts.push(`♧ ${det.outfit}`);
+     if(det.bring)descParts.push(`＋ ${det.bring}`);
+     const icsLines=[
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//StepTogether//Dance Schedule//EN',
+      'CALSCALE:GREGORIAN',
+      'METHOD:PUBLISH',
+      'BEGIN:VEVENT',
+      `UID:${ev.id}@steptogether.onrender.com`,
+      `DTSTAMP:${nowStamp}`,
+      `DTSTART:${cleanDate}T${cleanStart}`,
+      `DTEND:${cleanDate}T${cleanEnd}`,
+      `SUMMARY:${escIcs((ev.title||'StepTogether')+(gName?' · '+gName:''))}`,
+      ...(det.place?[`LOCATION:${escIcs(det.place)}`]:[]),
+      `DESCRIPTION:${escIcs(descParts.join('\n'))}`,
+      'BEGIN:VALARM',
+      'TRIGGER:-PT60M',
+      'ACTION:DISPLAY',
+      `DESCRIPTION:${escIcs(ev.title||'StepTogether')}`,
+      'END:VALARM',
+      'END:VEVENT',
+      'END:VCALENDAR'
+     ];
+     const icsBuf=Buffer.from(icsLines.join('\r\n')+'\r\n','utf8');
+     res.writeHead(200,{
+      'Content-Type':'text/calendar; charset=utf-8',
+      'Content-Disposition':`attachment; filename="StepTogether-${cleanDate||'event'}.ics"`,
+      'Content-Length':icsBuf.length,
+      'Cache-Control':'no-store',
+      'X-Content-Type-Options':'nosniff'
+     });
+     res.end(req.method==='HEAD'?undefined:icsBuf);
+     return;
+    }
     if(route==='/api/reminder-settings'&&req.method==='PUT'){
      const b=await body(req);
      const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;

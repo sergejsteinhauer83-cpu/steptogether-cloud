@@ -1,0 +1,10 @@
+node_modules/
+data/
+test-data-*/
+.env
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.pem
+
+.assets.sha
