@@ -314,6 +314,50 @@ function formatDateLocal(d) {
   return `${y}-${m}-${day}`;
 }
 
+function parseQuietHHMM(raw, fallbackMin) {
+  const m = typeof raw === 'string' ? raw.trim().match(/^([01]\d|2[0-3]):([0-5]\d)$/) : null;
+  if (!m) return fallbackMin;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+export function isUserInQuietHours(remSettings, nowMs = Date.now()) {
+  if (!remSettings || typeof remSettings !== 'object' || !remSettings.quietHoursEnabled) return false;
+  const startMin = parseQuietHHMM(remSettings.quietStart, 22 * 60);
+  const endMin = parseQuietHHMM(remSettings.quietEnd, 7 * 60);
+  if (startMin === endMin) return false;
+  let curMin = null;
+  const tz = typeof remSettings.timeZone === 'string' ? remSettings.timeZone.trim() : '';
+  if (tz) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: tz,
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23'
+      }).formatToParts(new Date(nowMs));
+      const hh = Number(parts.find((p) => p.type === 'hour')?.value);
+      const mm = Number(parts.find((p) => p.type === 'minute')?.value);
+      if (Number.isInteger(hh) && Number.isInteger(mm)) {
+        curMin = (hh % 24) * 60 + mm;
+      }
+    } catch {}
+  }
+  if (curMin === null) {
+    const off = Number(remSettings.tzOffsetMin);
+    if (Number.isFinite(off)) {
+      const localDate = new Date(nowMs - off * 60000);
+      curMin = localDate.getUTCHours() * 60 + localDate.getUTCMinutes();
+    } else {
+      const d = new Date(nowMs);
+      curMin = d.getHours() * 60 + d.getMinutes();
+    }
+  }
+  if (startMin < endMin) {
+    return curMin >= startMin && curMin < endMin;
+  }
+  return curMin >= startMin || curMin < endMin;
+}
+
 export function initPush(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS push_config(
@@ -496,29 +540,32 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
   }
 
   function resolveUserPrefMeta(userId, fallbackLang = 'en') {
-    if (!userId) return { lang: normalizeAppLang(fallbackLang, 'en'), autoTranslate: false };
+    if (!userId) return { lang: normalizeAppLang(fallbackLang, 'en'), autoTranslate: false, reminderSettings: null };
     try {
       const raw = db.prepare('SELECT value FROM preferences WHERE user_id=?').get(userId)?.value;
       const parsed = safeJson(raw, {});
       const appLang = normalizeAppLang(parsed?.appLang, '');
       const autoTranslate = CHAT_TRANSLATION_ENABLED && Boolean(parsed?.autoTranslate);
-      return { lang: appLang || normalizeAppLang(fallbackLang, 'en'), autoTranslate };
+      const reminderSettings = parsed?.reminderSettings && typeof parsed.reminderSettings === 'object' ? parsed.reminderSettings : null;
+      return { lang: appLang || normalizeAppLang(fallbackLang, 'en'), autoTranslate, reminderSettings };
     } catch {}
-    return { lang: normalizeAppLang(fallbackLang, 'en'), autoTranslate: false };
+    return { lang: normalizeAppLang(fallbackLang, 'en'), autoTranslate: false, reminderSettings: null };
   }
   function resolveUserPrefLang(userId, fallbackLang = 'en') {
     return resolveUserPrefMeta(userId, fallbackLang).lang;
   }
 
-  async function sendToUsers(userIds, buildPayloadForLang) {
+  async function sendToUsers(userIds, buildPayloadForLang, sendOpts = {}) {
     const uniqueIds = [...new Set((userIds || []).filter(Boolean))];
-    if (!uniqueIds.length) return { sent: 0, failed: 0 };
+    if (!uniqueIds.length) return { sent: 0, failed: 0, suppressedQuiet: 0 };
     const placeholders = uniqueIds.map(() => '?').join(',');
     const subs = db
       .prepare(`SELECT endpoint,user_id,p256dh,auth,lang FROM push_subscriptions WHERE user_id IN (${placeholders})`)
       .all(...uniqueIds);
-    if (!subs.length) return { sent: 0, failed: 0 };
+    if (!subs.length) return { sent: 0, failed: 0, suppressedQuiet: 0 };
 
+    const nowCheckMs = Number.isFinite(Number(sendOpts?.nowMs)) ? Number(sendOpts.nowMs) : Date.now();
+    const bypassQuiet = Boolean(sendOpts?.bypassQuietHours);
     const metaByUser = new Map();
     for (const sub of subs) {
       if (!metaByUser.has(sub.user_id)) {
@@ -526,8 +573,20 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
       }
     }
 
+    let suppressedQuiet = 0;
+    const activeSubs = subs.filter((sub) => {
+      if (bypassQuiet) return true;
+      const meta = metaByUser.get(sub.user_id);
+      if (meta && isUserInQuietHours(meta.reminderSettings, nowCheckMs)) {
+        suppressedQuiet++;
+        return false;
+      }
+      return true;
+    });
+    if (!activeSubs.length) return { sent: 0, failed: 0, suppressedQuiet };
+
     const results = await Promise.all(
-      subs.map(async (sub) => {
+      activeSubs.map(async (sub) => {
         const meta = metaByUser.get(sub.user_id) || { lang: normalizeAppLang(sub.lang, 'en'), autoTranslate: false };
         const payload = typeof buildPayloadForLang === 'function'
           ? await buildPayloadForLang(meta.lang, sub, meta.autoTranslate)
@@ -541,7 +600,7 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
       if (ok) sent++;
       else failed++;
     }
-    return { sent, failed };
+    return { sent, failed, suppressedQuiet };
   }
 
   async function notifyGroup(groupId, excludeUserId, buildPayloadForLang) {
@@ -567,16 +626,18 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
       const subscribedSet = new Set(subs.map((r) => r.user_id));
       const groupNames = new Map(db.prepare('SELECT id,name FROM groups').all().map((g) => [g.id, g.name]));
       const prefsCache = new Map();
-      const getLeadMinutes = (uid) => {
+      const getUserSweepPrefs = (uid) => {
         if (prefsCache.has(uid)) return prefsCache.get(uid);
         const raw = db.prepare('SELECT value FROM preferences WHERE user_id=?').get(uid)?.value;
         const parsed = safeJson(raw, {});
         const validLead = (n) => Number.isInteger(n) && n >= 1 && n <= 10080;
-        const leads = Array.isArray(parsed?.reminderSettings?.leadMinutes)
-          ? [...new Set(parsed.reminderSettings.leadMinutes.map((x) => Math.trunc(Number(x))).filter(validLead))].sort((a, b) => a - b)
+        const rem = parsed?.reminderSettings && typeof parsed.reminderSettings === 'object' ? parsed.reminderSettings : null;
+        const leads = Array.isArray(rem?.leadMinutes)
+          ? [...new Set(rem.leadMinutes.map((x) => Math.trunc(Number(x))).filter(validLead))].sort((a, b) => a - b)
           : [60, 1440];
-        prefsCache.set(uid, leads);
-        return leads;
+        const info = { leads, rem };
+        prefsCache.set(uid, info);
+        return info;
       };
 
       const seenCheck = db.prepare('SELECT 1 FROM push_sent_log WHERE dedup_key=?');
@@ -596,7 +657,8 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
 
         const targets = getGroupMemberUserIds(ev.group_id).filter((uid) => subscribedSet.has(uid));
         for (const uid of targets) {
-          const leads = getLeadMinutes(uid);
+          const { leads, rem } = getUserSweepPrefs(uid);
+          if (isUserInQuietHours(rem, nowMs)) continue;
           const matched = leads.find((lead) => diffMin <= lead);
           if (!matched) continue;
           const dedupKey = `lead:${uid}:${ev.id}:${ev.date}_${ev.start}:${matched}`;
@@ -612,7 +674,7 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
               ntf: `evt|${ev.id}|${ev.group_id}|${ev.date || ''}`,
               tag: `rem-${ev.id}-${matched}`
             };
-          });
+          }, { nowMs });
           totalSent += res.sent;
           totalFailed += res.failed;
         }

@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261221e'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261221f'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -650,8 +650,8 @@ try{
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,40,'real StepTogether.apk is versionCode 40');
- assert.equal(realApkMeta.versionName,'1.1.9','real StepTogether.apk is versionName 1.1.9');
+ assert.equal(realApkMeta.versionCode,41,'real StepTogether.apk is versionCode 41');
+ assert.equal(realApkMeta.versionName,'1.2.0','real StepTogether.apk is versionName 1.2.0');
  assert.equal(realApkMeta.packageName,'app.nashascena.demo');
 
  const authSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','auth.js'),'utf8');
@@ -1579,8 +1579,8 @@ try{
  {
   const apkMetaV38=readApkVersionMeta(path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk'));
   assert.equal(apkMetaV38.available,true,'embedded StepTogether.apk present');
-  assert.equal(apkMetaV38.versionCode,40,'APK versionCode bumped to 40');
-  assert.equal(apkMetaV38.versionName,'1.1.9','APK versionName bumped to 1.1.9');
+  assert.equal(apkMetaV38.versionCode,41,'APK versionCode bumped to 41');
+  assert.equal(apkMetaV38.versionName,'1.2.0','APK versionName bumped to 1.2.0');
 
   const locCtx15={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
   locCtx15.globalThis=locCtx15;
@@ -2739,6 +2739,167 @@ try{
   }finally{
    await pfApp.close();
    rmSync(pfDir,{recursive:true,force:true});
+  }
+ }
+
+ // 23. v41 (1.2.0): QR-код приглашения, Закреплённое сообщение сверху чата, Тихие реакции + Ответ с цитатой (AES-256-GCM) и Тихие часы ночью на 31 языке
+ {
+  const {isUserInQuietHours}=await import('./web-push.mjs');
+
+  // 23.1 31-Language dictionary audit for all 14 CHAT_UX_V1 keys
+  const locCtx23={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
+  locCtx23.globalThis=locCtx23;
+  vm.runInNewContext(readFileSync('public/app/i18n.js','utf8')+'\n'+readFileSync('public/auth-locales.js','utf8')+'\nwindow.__start=START_AUTH_COPY;',locCtx23);
+  const chatUxKeys23=[
+   'qrInviteBtn','qrInviteTitle','qrInviteHint','qrPrintBtn',
+   'pinMsgBtn','unpinMsgBtn','pinnedMsgLabel','msgPinnedToast','msgUnpinnedToast',
+   'replyMsgBtn','replyingToFmt',
+   'quietHoursTitle','quietHoursHint','quietHoursRangeFmt'
+  ];
+  const langs23=Object.keys(locCtx23.window.__start);
+  assert.equal(langs23.length,31,'All 31 languages loaded in Section 23');
+  for(const lc of langs23){
+   for(const k of chatUxKeys23){
+    const v=locCtx23.window.__start[lc]?.[k];
+    assert.ok(typeof v==='string'&&v.trim().length>0,`Missing ${k} in language ${lc}`);
+   }
+   assert.ok(locCtx23.window.__start[lc].replyingToFmt.includes('{0}'),`replyingToFmt placeholder {0} in ${lc}`);
+   assert.ok(locCtx23.window.__start[lc].quietHoursRangeFmt.includes('{0}')&&locCtx23.window.__start[lc].quietHoursRangeFmt.includes('{1}'),`quietHoursRangeFmt placeholders in ${lc}`);
+  }
+
+  const uxDir=mkdtempSync(path.join(tmpdir(),'steptogether-ux41-'));
+  const uxApp=createHomeServer({directory:uxDir,port:0,ownerSecret:'UxOwner-2026!'});
+  uxApp.setPublicOrigin('https://steptogether.onrender.com');
+  const uxAddr=await uxApp.start();
+  const uxBase='http://127.0.0.1:'+uxAddr.port;
+  const uReq=async(route,{method,body,cookie}={})=>{
+   const m=method||(body?'POST':'GET');
+   const headers={};
+   if(cookie)headers.cookie=cookie;
+   if(m!=='GET'&&m!=='HEAD')headers['X-Our-Stage']='1';
+   if(body!==undefined)headers['Content-Type']='application/json';
+   const r=await fetch(`${uxBase}/api/${route}`,{method:m,headers,body:body!==undefined?JSON.stringify(body):undefined});
+   const setCookie=r.headers.getSetCookie?.()[0]?.split(';')[0]||'';
+   const json=await r.json().catch(()=>({}));
+   return{status:r.status,json,cookie:setCookie};
+  };
+  try{
+   const adm=await uReq('register',{body:{firstName:'Elena',lastName:'Trainer',email:'elena.v41@dance.de',password:'Pass1234!',birthDate:'1988-05-14',enforceAgeGate:true}});
+   assert.equal(adm.status,200);
+   const admId=(await uReq('state',{cookie:adm.cookie})).json.user.id;
+   const grp=await uReq('groups',{cookie:adm.cookie,body:{name:'Junior Stars'}});
+   assert.equal(grp.status,201);
+   const gid=grp.json.id;
+
+   // 23.2 Invite QR Codes across group invites, child phone invite, and partner invite
+   const pInv=await uReq('invites',{cookie:adm.cookie,body:{group:gid,role:'parent'}});
+   assert.equal(pInv.status,201);
+   assert.ok(typeof pInv.json.qrSvgDataUrl==='string'&&pInv.json.qrSvgDataUrl.startsWith('data:image/svg+xml;base64,'),'Parent invite includes vector SVG QR');
+   const svgMarkup=Buffer.from(pInv.json.qrSvgDataUrl.split(',')[1],'base64').toString('utf8');
+   assert.ok(svgMarkup.includes('<svg')&&svgMarkup.includes('<path'),'Decoded QR is valid vector SVG');
+
+   const sInv=await uReq('invites',{cookie:adm.cookie,body:{group:gid,role:'student'}});
+   assert.equal(sInv.status,201);
+   assert.ok(sInv.json.qrSvgDataUrl?.startsWith('data:image/svg+xml;base64,'),'Student invite includes vector SVG QR');
+
+   const pTok=new URL(pInv.json.url).searchParams.get('invite');
+   const par=await uReq('register',{body:{invite:pTok,firstName:'Olga',lastName:'Mom',birthDate:'1990-02-10',phone:'+49 176 5550101',email:'olga.v41@family.de',password:'Pass1234!',enforceAgeGate:true}});
+   assert.equal(par.status,200);
+   const parJoin=await uReq('join',{cookie:par.cookie,body:{token:pTok,child:'Lina Mom',childFirstName:'Lina',childLastName:'Mom',birthDate:'2016-09-01'}});
+   assert.equal(parJoin.status,200);
+   const parState=(await uReq('state',{cookie:par.cookie})).json;
+   const parId=parState.user.id;
+   const childId=parState.data.parentChildren[0].id;
+
+   const chInv=await uReq('child-invite',{cookie:par.cookie,body:{childId}});
+   assert.equal(chInv.status,201);
+   assert.ok(chInv.json.qrSvgDataUrl?.startsWith('data:image/svg+xml;base64,'),'Child phone invite includes vector SVG QR');
+
+   const ptInv=await uReq('partner-invite',{cookie:par.cookie,body:{}});
+   assert.equal(ptInv.status,201);
+   assert.ok(ptInv.json.qrSvgDataUrl?.startsWith('data:image/svg+xml;base64,'),'Partner invite includes vector SVG QR');
+
+   // Create a sub-chat with Olga
+   const cands=(await uReq('state',{cookie:adm.cookie})).json.data.groupChatCandidates[gid]||[];
+   const olgaSpec=cands.find(c=>c.userId===parId)?.spec;
+   assert.ok(olgaSpec,'Parent candidate spec resolved');
+   const roomRes=await uReq(`groups/${gid}/chats`,{cookie:adm.cookie,body:{title:'Общий чат группы',memberSpecs:[olgaSpec]}});
+   assert.equal(roomRes.status,201);
+   const cid=roomRes.json.chatId;
+
+   // Send important message & pin it
+   const m1=await uReq('messages',{cookie:adm.cookie,body:{id:'msg-pin-target-1',groupId:gid,chatId:cid,text:'Сбор в субботу в 08:30 у главного входа!'}});
+   assert.equal(m1.status,201);
+
+   // 23.3 Pinned Message permissions & lifecycle
+   const forbidPin=await uReq(`groups/${gid}/chats/${cid}/pin`,{cookie:par.cookie,body:{messageId:'msg-pin-target-1'}});
+   assert.equal(forbidPin.status,403,'Regular parent cannot pin in coach-created room');
+
+   const okPin=await uReq(`groups/${gid}/chats/${cid}/pin`,{cookie:adm.cookie,body:{messageId:'msg-pin-target-1'}});
+   assert.equal(okPin.status,200);
+   assert.equal(okPin.json.pinnedMessageId,'msg-pin-target-1');
+
+   const parRoomAfterPin=(await uReq('state',{cookie:par.cookie})).json.data.groupChats.find(r=>r.id===cid);
+   assert.equal(parRoomAfterPin.pinnedMessageId,'msg-pin-target-1','Parent sees pinnedMessageId at top of room');
+   assert.equal(parRoomAfterPin.canPin,false,'Parent sees canPin:false');
+
+   // 23.4 Silent Quick Reactions & AES-256-GCM Encrypted Reply with Quote
+   const badEmoji=await uReq(`groups/${gid}/messages/msg-pin-target-1/react`,{cookie:par.cookie,body:{emoji:'💀'}});
+   assert.equal(badEmoji.status,400,'Disallowed reaction emoji rejected');
+
+   const r1=await uReq(`groups/${gid}/messages/msg-pin-target-1/react`,{cookie:par.cookie,body:{emoji:'👍'}});
+   assert.equal(r1.status,200);
+   assert.deepEqual(r1.json.reactions['👍'],[parId]);
+
+   const r2=await uReq(`groups/${gid}/messages/msg-pin-target-1/react`,{cookie:adm.cookie,body:{emoji:'👍'}});
+   assert.equal(r2.status,200);
+   assert.equal(r2.json.reactions['👍'].length,2,'Both reactions counted');
+
+   // Toggle off by Olga
+   const r3=await uReq(`groups/${gid}/messages/msg-pin-target-1/react`,{cookie:par.cookie,body:{emoji:'👍'}});
+   assert.equal(r3.status,200);
+   assert.deepEqual(r3.json.reactions['👍'],[admId],'Second tap removes user reaction cleanly');
+
+   // Reply with Quote (encrypted at rest!)
+   const repRes=await uReq('messages',{cookie:par.cookie,body:{id:'msg-reply-1',groupId:gid,chatId:cid,replyToId:'msg-pin-target-1',text:'Спасибо, будем вовремя!'}});
+   assert.equal(repRes.status,201);
+   const rawDbRow=uxApp.db.prepare('SELECT value FROM annotations WHERE id=?').get('msg-reply-1');
+   assert.ok(!rawDbRow.value.includes('08:30')&&rawDbRow.value.includes('replyEnc'),'Quoted reply snippet is AES-256-GCM encrypted at rest in SQLite');
+   const admMsgs=(await uReq('state',{cookie:adm.cookie})).json.data.messages;
+   const hydratedReply=admMsgs.find(x=>x.id==='msg-reply-1');
+   assert.equal(hydratedReply?.replyTo?.id,'msg-pin-target-1');
+   assert.ok(hydratedReply?.replyTo?.text?.includes('08:30'),'Decrypted replyTo quote delivered to authorized room members');
+
+   // Deleting pinned message for everyone auto-clears room pinnedMessageId
+   const delPinned=await uReq(`groups/${gid}/messages/delete`,{cookie:adm.cookie,body:{messageIds:['msg-pin-target-1'],mode:'everyone'}});
+   assert.equal(delPinned.status,200);
+   const roomAfterDel=delPinned.json.data.groupChats.find(r=>r.id===cid);
+   assert.equal(roomAfterDel.pinnedMessageId,'','Deleting pinned message for everyone auto-unpins it');
+
+   // 23.5 Night Quiet Hours (22:00 – 07:00)
+   const saveQuiet=await uReq('reminder-settings',{cookie:par.cookie,method:'PUT',body:{
+    quietHoursEnabled:true,
+    quietStart:'22:00',
+    quietEnd:'07:00',
+    timeZone:'Europe/Berlin',
+    tzOffsetMin:-60
+   }});
+   assert.equal(saveQuiet.status,200);
+   const qSet=saveQuiet.json.data.reminderSettings;
+   assert.equal(qSet.quietHoursEnabled,true);
+   assert.equal(qSet.quietStart,'22:00');
+   assert.equal(qSet.quietEnd,'07:00');
+   assert.equal(qSet.timeZone,'Europe/Berlin');
+
+   // Berlin winter time (CET = UTC+1): 22:30 UTC = 23:30 Berlin (QUIET), 02:15 UTC = 03:15 Berlin (QUIET), 06:00 UTC = 07:00 Berlin (AWAKE), 13:00 UTC = 14:00 Berlin (AWAKE)
+   assert.equal(isUserInQuietHours(qSet,Date.parse('2026-12-21T22:30:00Z')),true,'23:30 Berlin is inside quiet hours 22:00-07:00');
+   assert.equal(isUserInQuietHours(qSet,Date.parse('2026-12-22T02:15:00Z')),true,'03:15 Berlin is inside quiet hours 22:00-07:00');
+   assert.equal(isUserInQuietHours(qSet,Date.parse('2026-12-22T06:00:00Z')),false,'07:00 Berlin is outside quiet hours 22:00-07:00');
+   assert.equal(isUserInQuietHours(qSet,Date.parse('2026-12-22T13:00:00Z')),false,'14:00 Berlin is outside quiet hours 22:00-07:00');
+   assert.equal(isUserInQuietHours({...qSet,quietHoursEnabled:false},Date.parse('2026-12-21T22:30:00Z')),false,'Disabled quiet hours never suppresses');
+  }finally{
+   await uxApp.close();
+   rmSync(uxDir,{recursive:true,force:true});
   }
  }
 

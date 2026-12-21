@@ -693,8 +693,9 @@ export function getWorkspaceState(db,user){
  }));
  const groupArchives=role==='teacher'?Object.fromEntries(groups.map(g=>[g.id,notes.filter(n=>n.kind==='archive'&&n.group_id===g.id).map(n=>{const v=json(n.value);return{id:n.id,name:v.name||'',kind:v.kind||'',archivedAt:v.archivedAt||'',photoUrl:photoUrlFor(v.photoKey)}})])):{};
  const validLead=n=>Number.isInteger(n)&&n>=1&&n<=10080;
+ const validQuietHHMM=(v,fb)=>(typeof v==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v.trim())?v.trim():fb);
  const rawRem=prefs.reminderSettings&&typeof prefs.reminderSettings==='object'?prefs.reminderSettings:{};
- const reminderSettings={notifyNewEvents:true,leadMinutes:Array.isArray(rawRem.leadMinutes)?[...new Set(rawRem.leadMinutes.map(x=>Math.trunc(Number(x))).filter(validLead))].sort((a,b)=>b-a).slice(0,12):[1440,60]};
+ const reminderSettings={notifyNewEvents:true,leadMinutes:Array.isArray(rawRem.leadMinutes)?[...new Set(rawRem.leadMinutes.map(x=>Math.trunc(Number(x))).filter(validLead))].sort((a,b)=>b-a).slice(0,12):[1440,60],quietHoursEnabled:Boolean(rawRem.quietHoursEnabled),quietStart:validQuietHHMM(rawRem.quietStart,'22:00'),quietEnd:validQuietHHMM(rawRem.quietEnd,'07:00'),timeZone:text(rawRem.timeZone,64)||'',tzOffsetMin:Number.isFinite(Number(rawRem.tzOffsetMin))?Math.max(-840,Math.min(840,Math.trunc(Number(rawRem.tzOffsetMin)))):0};
  const seenEventAlerts=prefs.seenEventAlerts&&typeof prefs.seenEventAlerts==='object'&&!Array.isArray(prefs.seenEventAlerts)?prefs.seenEventAlerts:{};
  const ownerPrefsCache=new Map();
  const getOwnerPrefs=uid=>{
@@ -819,8 +820,10 @@ export function getWorkspaceState(db,user){
   const chatPhotoUrl=chatPhotoKey?photoUrlFor(chatPhotoKey):'';
   const canEditPhoto=!isDirectBool&&Boolean(creatorId&&creatorId===user.id)&&!(linkedChildPerms&&!linkedChildPerms.allowChat);
   const canDeleteRoom=(role==='teacher'||role==='assistant'||creatorId===user.id);
+  const canPinRoom=(role==='teacher'||role==='assistant'||creatorId===user.id)&&!(linkedChildPerms&&!linkedChildPerms.allowChat);
+  const pinnedMessageId=text(val.pinnedMessageId,150);
   const memberNames=cleanSpecs.map(s=>candBySpec.get(s)?.name||'').filter(Boolean);
-  return{id:n.id,group:n.group_id,title:resolvedTitle,rawTitle:text(val.title,100),isDirect:isDirectBool,autoTitle:Boolean(val.autoTitle),photoKey:chatPhotoKey,photoUrl:chatPhotoUrl,canEditPhoto,creatorId,peerPhotoUrl,peerName,peerUserId,peerBlocked,roomPeers,canEdit:true,canDelete:canDeleteRoom,memberCount:cleanSpecs.length,memberSpecs:cleanSpecs,memberNames:canStaffView?memberNames:peerNames,createdAt:val.createdAt||'',updatedAt:val.updatedAt||val.createdAt||''};
+  return{id:n.id,group:n.group_id,title:resolvedTitle,rawTitle:text(val.title,100),isDirect:isDirectBool,autoTitle:Boolean(val.autoTitle),photoKey:chatPhotoKey,photoUrl:chatPhotoUrl,canEditPhoto,creatorId,peerPhotoUrl,peerName,peerUserId,peerBlocked,roomPeers,canEdit:true,canDelete:canDeleteRoom,canPin:canPinRoom,pinnedMessageId,memberCount:cleanSpecs.length,memberSpecs:cleanSpecs,memberNames:canStaffView?memberNames:peerNames,createdAt:val.createdAt||'',updatedAt:val.updatedAt||val.createdAt||''};
  });
  const myBlockedSet=new Set(getUserBlockedIds(db,user.id));
  const blockedUsers=[...myBlockedSet].map(uid=>({id:uid,name:getUserRow(uid)?.name||'Пользователь'}));
@@ -859,13 +862,19 @@ export function getWorkspaceState(db,user){
   if(mv.chatId)return accessibleChatRoomIds.has(mv.chatId);
   return true;
  }).map(n=>{
-  const {pollEnc,...mv}=json(n.value);
+  const {pollEnc,replyEnc,...mv}=json(n.value);
   let poll=null;
   if(typeof pollEnc==='string'&&pollEnc){
    const decPoll=json(decryptStoredText(db,pollEnc),null);
    if(decPoll)poll=hydratePollObject(db,decPoll,fullCandidatesByGroup.get(n.group_id)||[]);
   }
-  return{...mv,...(poll?{poll}:{}),title:decryptStoredText(db,mv.title),text:decryptStoredText(db,mv.text),id:n.id,group:n.group_id,authorId:n.author_id};
+  let replyTo=null;
+  if(typeof replyEnc==='string'&&replyEnc){
+   const decReply=json(decryptStoredText(db,replyEnc),null);
+   if(decReply&&decReply.id)replyTo={id:text(decReply.id,150),author:text(decReply.author,100),text:text(decReply.text,200)};
+  }
+  const cleanReactions=(mv.reactions&&typeof mv.reactions==='object'&&!Array.isArray(mv.reactions))?Object.fromEntries(Object.entries(mv.reactions).filter(([em,arr])=>['👍','❤️','👏','✓'].includes(em)&&Array.isArray(arr)&&arr.length>0).map(([em,arr])=>[em,[...new Set(arr.filter(x=>typeof x==='string'&&x))]])):{};
+  return{...mv,reactions:cleanReactions,...(poll?{poll}:{}),...(replyTo?{replyTo}:{}),title:decryptStoredText(db,mv.title),text:decryptStoredText(db,mv.text),id:n.id,group:n.group_id,authorId:n.author_id};
  });
  const visibleNoticesList=notes.filter(n=>n.kind==='notice'&&canUserSeeNotice(role,isLinkedChildAccount,json(n.value))).map(n=>{
   const nv=json(n.value);

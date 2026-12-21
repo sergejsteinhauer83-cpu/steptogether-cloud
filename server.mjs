@@ -13,7 +13,7 @@ import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {BREVO_DAILY_LIMIT,RESET_COOLDOWN_MS,buildPasswordResetEmail,computeActiveQueueEta,getCloudMailConfig,isBrevoQuotaError,nextUtcMidnightMs,readMailQuotaState,sendBrevoOrConfiguredMail,sendConfiguredMail,utcDayKey,writeMailQuotaState} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
-import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,resolveModerationReport,sanitizeStoreHttpsUrl,setAdminAdsDisabled,transferAdminOwnership} from './supabase-sync.mjs';
+import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,encodeQrSvgDataUrl,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,resolveModerationReport,sanitizeStoreHttpsUrl,setAdminAdsDisabled,transferAdminOwnership} from './supabase-sync.mjs';
 import {applyVerifiedStoreEntitlement,ensureStoreBillingDefaults,getPublicStoreBillingCatalog,getStoreBillingConfig,handleAppleServerNotificationV2,handleGoogleRtdnWebhook,restoreStorePurchasesForUser,saveStoreBillingConfig,verifyAppleStoreKitTransaction,verifyGooglePlayPurchase} from './store-billing.mjs';
 import {assertCleanChatText,ensureProfanityFilterDefaults,getProfanityFilterConfig,saveProfanityFilterConfig} from './profanity-filter.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
@@ -2096,7 +2096,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     }
     if(route==='/api/messages'&&req.method==='POST'){
      const b=await body(req,32768);
-     const gid=str(b?.groupId,150),chatId=str(b?.chatId,150);
+     const gid=str(b?.groupId,150),chatId=str(b?.chatId,150),replyToId=str(b?.replyToId,150);
      let msgText=str(b?.text,4000);
      if(!gid||!msgText)fail(400,'invalid');
      assertCleanChatText(db,msgText);
@@ -2123,6 +2123,23 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(!caps.chat)fail(403,'forbidden');
      const lcChatPerms=getLinkedChildPermissions(db,user);
      if(lcChatPerms&&!lcChatPerms.allowChat)fail(403,'forbidden');
+     let replyObj=null;
+     if(replyToId){
+      const refRow=get("SELECT id,value FROM annotations WHERE id=? AND group_id=? AND kind='message'",replyToId,gid);
+      if(refRow){
+       let refVal={};try{refVal=JSON.parse(refRow.value||'{}')||{}}catch{}
+       const sameChat=(refVal.chatId||'')===(chatId||'');
+       const hiddenForMe=Array.isArray(refVal.deletedFor)&&refVal.deletedFor.includes(user.id);
+       if(sameChat&&!hiddenForMe){
+        let refSnippet='';
+        if(refVal.pollEnc){
+         try{const dp=JSON.parse(decryptStoredText(db,refVal.pollEnc)||'null');if(dp?.question)refSnippet='📊 '+dp.question}catch{}
+        }
+        if(!refSnippet)refSnippet=decryptStoredText(db,refVal.text||'');
+        replyObj={id:refRow.id,author:str(refVal.author||refVal.from||'',100),text:str(refSnippet,160)};
+       }
+      }
+     }
      const existing=get('SELECT id,group_id,kind FROM annotations WHERE id=?',msgId);
      if(existing&&(existing.group_id!==gid||existing.kind!=='message'))fail(409,'conflict');
      const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
@@ -2133,6 +2150,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        const val={title:'',text:encryptStoredText(db,msgText),author:user.name,from:user.name,createdAt:nowIso,date:nowIso};
        if(effMsgLang)val.lang=effMsgLang;
        if(chatId)val.chatId=chatId;
+       if(replyObj)val.replyEnc=encryptStoredText(db,JSON.stringify(replyObj));
        run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',msgId,gid,user.id,JSON.stringify(val));
        if(chatId&&roomVal?.isDirect&&Array.isArray(roomVal.leftBy)&&roomVal.leftBy.length){
         roomVal={...roomVal,leftBy:[],updatedAt:nowIso};
@@ -2152,7 +2170,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(createdNew){
       const gName=a.g?.name||'';
       const senderLang=effMsgLang;
-      const liveMsg={id:msgId,group:gid,chatId:chatId||'',title:'',text:msgText,author:user.name,from:user.name,authorId:user.id,createdAt:nowIso,date:nowIso,lang:senderLang};
+      const liveMsg={id:msgId,group:gid,chatId:chatId||'',title:'',text:msgText,author:user.name,from:user.name,authorId:user.id,createdAt:nowIso,date:nowIso,lang:senderLang,reactions:{},...(replyObj?{replyTo:replyObj}:{})};
       if(chatId&&roomVal){
        const rawTargetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
        const targetUids=filterOutBlockedRecipients(user.id,rawTargetUids);
@@ -2247,7 +2265,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      return response(res,200,{ok:true,subscriptionCount:push.subscriptionCount(user.id)});
     }
     if(route==='/api/push/test'&&req.method==='POST'){
-     const resPush=await push.sendToUsers([user.id],lang=>({title:pushText(lang,'testTitle'),body:pushText(lang,'testBody'),url:'/app/',tag:'push-test'}));
+     const resPush=await push.sendToUsers([user.id],lang=>({title:pushText(lang,'testTitle'),body:pushText(lang,'testBody'),url:'/app/',tag:'push-test'}),{bypassQuietHours:true});
      return response(res,200,{ok:true,...resPush,subscriptionCount:push.subscriptionCount(user.id)});
     }
     const eventCancelMatch=route.match(/^\/api\/events\/([a-zA-Z0-9_-]{1,150})\/cancel$/);
@@ -2712,9 +2730,17 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
      const prefs=rawPrefs?JSON.parse(rawPrefs):{};
      const validLead=n=>Number.isInteger(n)&&n>=1&&n<=10080;
+     const validHHMM=v=>typeof v==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v.trim());
      const curRem=prefs.reminderSettings&&typeof prefs.reminderSettings==='object'?prefs.reminderSettings:{notifyNewEvents:true,leadMinutes:[1440,60]};
      curRem.notifyNewEvents=true;
      if(Array.isArray(b.leadMinutes))curRem.leadMinutes=[...new Set(b.leadMinutes.map(x=>Math.trunc(Number(x))).filter(validLead))].sort((a,b)=>b-a).slice(0,12);
+     if(typeof b.quietHoursEnabled==='boolean')curRem.quietHoursEnabled=b.quietHoursEnabled;
+     if(validHHMM(b.quietStart))curRem.quietStart=b.quietStart.trim();
+     else if(!validHHMM(curRem.quietStart))curRem.quietStart='22:00';
+     if(validHHMM(b.quietEnd))curRem.quietEnd=b.quietEnd.trim();
+     else if(!validHHMM(curRem.quietEnd))curRem.quietEnd='07:00';
+     if(typeof b.timeZone==='string')curRem.timeZone=str(b.timeZone,64);
+     if(b.tzOffsetMin!==undefined&&Number.isFinite(Number(b.tzOffsetMin)))curRem.tzOffsetMin=Math.max(-840,Math.min(840,Math.trunc(Number(b.tzOffsetMin))));
      prefs.reminderSettings=curRem;
      if(typeof b.dismissKey==='string'&&b.dismissKey.trim()){
       const seen=prefs.seenEventAlerts&&typeof prefs.seenEventAlerts==='object'&&!Array.isArray(prefs.seenEventAlerts)?prefs.seenEventAlerts:{};
@@ -3056,7 +3082,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(role==='assistant'){const q=getAdminQuotaStatus(db,a.g.owner_id);if(q.coachesUsed>=q.maxCoaches)fail(403,'coach_limit_reached',{quota:q})}
      if(b.rotate===true)run("UPDATE invites SET revoked=1 WHERE group_id=? AND role=? AND revoked=0 AND child_id=''",b.group,role);
      const old=role!=='assistant'&&b.rotate!==true?get("SELECT token FROM invites WHERE group_id=? AND role=? AND revoked=0 AND child_id=''",b.group,role):null;
-     const raw=old?.token||token();if(!old)run('INSERT INTO invites(hash,group_id,role,revoked,token) VALUES(?,?,?,0,?)',digest(raw),b.group,role,raw);return response(res,201,{url:origin+'/?invite='+raw,role,group:a.g.name});
+     const raw=old?.token||token();if(!old)run('INSERT INTO invites(hash,group_id,role,revoked,token) VALUES(?,?,?,0,?)',digest(raw),b.group,role,raw);const inviteUrl=origin+'/?invite='+raw;return response(res,201,{url:inviteUrl,qrSvgDataUrl:encodeQrSvgDataUrl(inviteUrl),role,group:a.g.name});
     }
     if(route==='/api/child-invite'&&req.method==='POST'){
      const b=await body(req),childId=str(b.childId,150).replace(/^child-/,''),m=get('SELECT * FROM memberships WHERE id=? AND user_id=? AND role=?',childId,user.id,'parent');if(!m)fail(403,'forbidden');
@@ -3066,7 +3092,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       if(m.id!==rootRow.id)run("UPDATE invites SET revoked=1 WHERE child_id=? AND role='student' AND revoked=0",m.id);
      }
      const old=b.rotate!==true?get("SELECT token FROM invites WHERE child_id=? AND role='student' AND revoked=0",rootRow.id):null;
-     const raw=old?.token||token();if(!old)run('INSERT INTO invites(hash,group_id,role,revoked,token,child_id) VALUES(?,?,?,0,?,?)',digest(raw),rootRow.group_id,'student',raw,rootRow.id);return response(res,201,{url:origin+'/?invite='+raw,group:get('SELECT name FROM groups WHERE id=?',rootRow.group_id).name,child:rootRow.child});
+     const raw=old?.token||token();if(!old)run('INSERT INTO invites(hash,group_id,role,revoked,token,child_id) VALUES(?,?,?,0,?,?)',digest(raw),rootRow.group_id,'student',raw,rootRow.id);const inviteUrl=origin+'/?invite='+raw;return response(res,201,{url:inviteUrl,qrSvgDataUrl:encodeQrSvgDataUrl(inviteUrl),group:get('SELECT name FROM groups WHERE id=?',rootRow.group_id).name,child:rootRow.child});
     }
     if(route==='/api/parent/child-password'&&req.method==='PUT'){
      const b=await body(req),childId=str(b.childId,150).replace(/^child-/,''),pw=b.password;
@@ -3135,7 +3161,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const old=b.rotate!==true?get("SELECT token FROM invites WHERE child_id=? AND role='parent' AND revoked=0",key):null;
      const raw=old?.token||token();
      if(!old)run('INSERT INTO invites(hash,group_id,role,revoked,token,child_id) VALUES(?,?,?,0,?,?)',digest(raw),rows[0].group_id,'parent',raw,key);
-     return response(res,201,{url:origin+'/?invite='+raw,count:rows.length});
+     const inviteUrl=origin+'/?invite='+raw;
+     return response(res,201,{url:inviteUrl,qrSvgDataUrl:encodeQrSvgDataUrl(inviteUrl),count:rows.length});
     }
     if(route==='/api/join-authenticated'&&req.method==='POST'){
      if(user.base_role==='coach')fail(403,'coach_cannot_join_as_member');
@@ -3795,6 +3822,81 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{ok:true,msg:liveMsg,...state,appearance});
     }
+    const chatPinMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/chats\/([a-zA-Z0-9_-]{1,150})\/pin$/);
+    if(chatPinMatch&&req.method==='POST'){
+     const gid=chatPinMatch[1],chatId=chatPinMatch[2],a=groupAccess(user,gid);
+     const lcPinPerms=getLinkedChildPermissions(db,user);
+     if(lcPinPerms&&!lcPinPerms.allowChat)fail(403,'forbidden');
+     const row=get("SELECT * FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",chatId,gid);
+     if(!row)fail(404,'not_found');
+     let oldVal={};try{oldVal=JSON.parse(row.value||'{}')||{}}catch{}
+     const isStaff=(a.role==='coach'||a.role==='assistant');
+     const isCreator=oldVal.createdBy===user.id||(!oldVal.createdBy&&a.role==='coach');
+     if(!isStaff&&!isCreator)fail(403,'forbidden');
+     if(!isUserInChatRoom(db,gid,a.g?.owner_id,oldVal,user)&&!isCreator&&!isStaff)fail(403,'forbidden');
+     const b=await body(req,8192);
+     const mid=str(b?.messageId,150);
+     if(mid){
+      const mRow=get("SELECT id,value FROM annotations WHERE id=? AND group_id=? AND kind='message'",mid,gid);
+      if(!mRow)fail(404,'not_found');
+      let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{}
+      if((mv.chatId||'')!==chatId)fail(400,'invalid');
+     }
+     const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
+     const nextVal={...oldVal,pinnedMessageId:mid||'',pinnedAt:mid?nowIso:'',pinnedBy:mid?user.id:'',updatedAt:nowIso};
+     run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(nextVal),chatId);
+     const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,nextVal.memberSpecs,nextVal);
+     broadcastToUsers(targetUids,{kind:'chat-pin',groupId:gid,chatId,pinnedMessageId:nextVal.pinnedMessageId,actorId:user.id,ts:nowMs});
+     const state=getWorkspaceState(db,user);
+     const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
+     return response(res,200,{...state,appearance,chatId,pinnedMessageId:nextVal.pinnedMessageId});
+    }
+    const msgReactMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/messages\/([a-zA-Z0-9_-]{1,150})\/react$/);
+    if(msgReactMatch&&req.method==='POST'){
+     const gid=msgReactMatch[1],mid=msgReactMatch[2],a=groupAccess(user,gid);
+     const lcReactPerms=getLinkedChildPermissions(db,user);
+     if(lcReactPerms&&!lcReactPerms.allowChat)fail(403,'forbidden');
+     const b=await body(req,4096);
+     const emoji=str(b?.emoji,16);
+     if(!['👍','❤️','👏','✓'].includes(emoji))fail(400,'invalid');
+     let finalReactions={},msgChatId='',roomVal=null;
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      const mRow=get("SELECT id,value FROM annotations WHERE id=? AND group_id=? AND kind='message'",mid,gid);
+      if(!mRow)fail(404,'not_found');
+      let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{}
+      if(Array.isArray(mv.deletedFor)&&mv.deletedFor.includes(user.id))fail(404,'not_found');
+      msgChatId=mv.chatId||'';
+      if(msgChatId){
+       const rRow=get("SELECT value FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",msgChatId,gid);
+       if(!rRow)fail(404,'not_found');
+       try{roomVal=JSON.parse(rRow.value||'{}')||{}}catch{roomVal={}}
+       if(!isUserInChatRoom(db,gid,a.g?.owner_id,roomVal,user))fail(403,'forbidden');
+       assertDirectRoomNotBlocked(gid,a.g?.owner_id,roomVal,user.id);
+      }
+      const reactions=(mv.reactions&&typeof mv.reactions==='object'&&!Array.isArray(mv.reactions))?{...mv.reactions}:{};
+      const curList=Array.isArray(reactions[emoji])?reactions[emoji].filter(x=>typeof x==='string'&&x):[];
+      if(curList.includes(user.id)){
+       const nextList=curList.filter(uid=>uid!==user.id);
+       if(nextList.length)reactions[emoji]=nextList;
+       else delete reactions[emoji];
+      }else{
+       reactions[emoji]=[...curList,user.id];
+      }
+      mv.reactions=reactions;
+      finalReactions=reactions;
+      run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(mv),mid);
+      db.exec('COMMIT');
+     }catch(err){db.exec('ROLLBACK');throw err}
+     const nowMs=Date.now();
+     if(msgChatId&&roomVal){
+      const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
+      broadcastToUsers(targetUids,{kind:'msg-react',groupId:gid,chatId:msgChatId,msgId:mid,reactions:finalReactions,actorId:user.id,ts:nowMs});
+     }else{
+      broadcastToGroup(gid,{kind:'msg-react',groupId:gid,chatId:'',msgId:mid,reactions:finalReactions,actorId:user.id,ts:nowMs});
+     }
+     return response(res,200,{ok:true,msgId:mid,reactions:finalReactions});
+    }
     const msgsDeleteMatch=route.match(/^\/api\/groups\/([a-zA-Z0-9_-]{1,150})\/messages\/delete$/);
     if(msgsDeleteMatch&&req.method==='POST'){
      const gid=msgsDeleteMatch[1],a=groupAccess(user,gid);
@@ -3829,6 +3931,16 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        }
        if(mode==='everyone'){
         run('DELETE FROM annotations WHERE id=?',mRow.id);
+        if(mv.chatId){
+         const pinRow=get("SELECT id,value FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",mv.chatId,gid);
+         if(pinRow){
+          let prv={};try{prv=JSON.parse(pinRow.value||'{}')||{}}catch{}
+          if(prv.pinnedMessageId===mRow.id){
+           prv.pinnedMessageId='';prv.pinnedAt='';prv.pinnedBy='';
+           run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(prv),pinRow.id);
+          }
+         }
+        }
         if(mv.mediaId)candPurgeMedia.push(mv.mediaId);
         for(const uid of roomUids)notifyUids.add(uid);
        }else{
