@@ -1780,6 +1780,138 @@ export function transferAdminOwnership(db, {
   };
 }
 
+const BUILTIN_OWNER_APP_ID = 'steptogether';
+const ALLOWED_APP_ACCENTS = new Set(['#6366f1', '#10b981', '#0ea5e9', '#f59e0b', '#ec4899', '#8b5cf6']);
+
+function sanitizeOwnerAppUrl(raw) {
+  const s = String(raw || '').trim().slice(0, 400);
+  if (!s) return '';
+  if (s.startsWith('/') && !s.startsWith('//')) return s;
+  try {
+    const u = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    return u.href;
+  } catch {
+    return '';
+  }
+}
+
+function readRawOwnerAppsList(db) {
+  const raw = getSetting(db, 'owner_apps_registry', '[]');
+  let parsed = [];
+  try { parsed = JSON.parse(raw); } catch { parsed = []; }
+  if (!Array.isArray(parsed)) return [];
+  const seen = new Set([BUILTIN_OWNER_APP_ID]);
+  const out = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+    const name = String(item.name || '').trim().slice(0, 80);
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    const accent = String(item.accentColor || '').trim().toLowerCase();
+    out.push({
+      id,
+      name,
+      subtitle: String(item.subtitle || '').trim().slice(0, 160),
+      panelUrl: sanitizeOwnerAppUrl(item.panelUrl),
+      appUrl: sanitizeOwnerAppUrl(item.appUrl),
+      iconUrl: sanitizeOwnerAppUrl(item.iconUrl),
+      accentColor: ALLOWED_APP_ACCENTS.has(accent) ? accent : '#0ea5e9',
+      createdAt: Number(item.createdAt || 0) || Date.now(),
+      updatedAt: Number(item.updatedAt || 0) || Date.now()
+    });
+    if (out.length >= 30) break;
+  }
+  return out;
+}
+
+export function getOwnerAppsRegistry(db) {
+  const customApps = readRawOwnerAppsList(db);
+  const canonicalIds = [BUILTIN_OWNER_APP_ID, ...customApps.map((a) => a.id)];
+  const desktopOrder = normalizeOwnerOrder(getSetting(db, 'owner_apps_order_desktop', ''), canonicalIds);
+  const mobileOrder = normalizeOwnerOrder(getSetting(db, 'owner_apps_order_mobile', ''), canonicalIds);
+  return {
+    apps: customApps,
+    order: {
+      desktop: desktopOrder,
+      mobile: mobileOrder
+    }
+  };
+}
+
+export function saveOwnerAppEntry(db, input = {}) {
+  const name = String(input.name || '').trim().slice(0, 80);
+  if (!name) {
+    throw Object.assign(new Error('app_name_required'), { status: 400 });
+  }
+  const list = readRawOwnerAppsList(db);
+  let targetId = String(input.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  if (targetId === BUILTIN_OWNER_APP_ID) {
+    throw Object.assign(new Error('builtin_app_protected'), { status: 400 });
+  }
+  const now = Date.now();
+  const accent = String(input.accentColor || '').trim().toLowerCase();
+  const cleanAccent = ALLOWED_APP_ACCENTS.has(accent) ? accent : '#0ea5e9';
+  const existingIdx = targetId ? list.findIndex((a) => a.id === targetId) : -1;
+  if (existingIdx >= 0) {
+    list[existingIdx] = {
+      ...list[existingIdx],
+      name,
+      subtitle: String(input.subtitle || '').trim().slice(0, 160),
+      panelUrl: sanitizeOwnerAppUrl(input.panelUrl),
+      appUrl: sanitizeOwnerAppUrl(input.appUrl),
+      iconUrl: sanitizeOwnerAppUrl(input.iconUrl),
+      accentColor: cleanAccent,
+      updatedAt: now
+    };
+  } else {
+    if (list.length >= 30) {
+      throw Object.assign(new Error('apps_limit_reached'), { status: 400 });
+    }
+    targetId = 'app_' + randomBytes(5).toString('hex');
+    list.push({
+      id: targetId,
+      name,
+      subtitle: String(input.subtitle || '').trim().slice(0, 160),
+      panelUrl: sanitizeOwnerAppUrl(input.panelUrl),
+      appUrl: sanitizeOwnerAppUrl(input.appUrl),
+      iconUrl: sanitizeOwnerAppUrl(input.iconUrl),
+      accentColor: cleanAccent,
+      createdAt: now,
+      updatedAt: now
+    });
+  }
+  setSetting(db, 'owner_apps_registry', JSON.stringify(list));
+  return { savedId: targetId, registry: getOwnerAppsRegistry(db) };
+}
+
+export function deleteOwnerAppEntry(db, rawId) {
+  const id = String(rawId || '').trim();
+  if (!id || id === BUILTIN_OWNER_APP_ID) {
+    throw Object.assign(new Error('builtin_app_protected'), { status: 400 });
+  }
+  const list = readRawOwnerAppsList(db);
+  const next = list.filter((a) => a.id !== id);
+  if (next.length === list.length) {
+    throw Object.assign(new Error('app_not_found'), { status: 404 });
+  }
+  setSetting(db, 'owner_apps_registry', JSON.stringify(next));
+  const canonicalIds = [BUILTIN_OWNER_APP_ID, ...next.map((a) => a.id)];
+  setSetting(db, 'owner_apps_order_desktop', JSON.stringify(normalizeOwnerOrder(getSetting(db, 'owner_apps_order_desktop', ''), canonicalIds)));
+  setSetting(db, 'owner_apps_order_mobile', JSON.stringify(normalizeOwnerOrder(getSetting(db, 'owner_apps_order_mobile', ''), canonicalIds)));
+  return getOwnerAppsRegistry(db);
+}
+
+export function saveOwnerAppsOrder(db, { device = 'desktop', appOrder = [] } = {}) {
+  const customApps = readRawOwnerAppsList(db);
+  const canonicalIds = [BUILTIN_OWNER_APP_ID, ...customApps.map((a) => a.id)];
+  const cleanOrder = normalizeOwnerOrder(appOrder, canonicalIds);
+  const key = device === 'mobile' ? 'owner_apps_order_mobile' : 'owner_apps_order_desktop';
+  setSetting(db, key, JSON.stringify(cleanOrder));
+  return getOwnerAppsRegistry(db);
+}
+
 export function getPublicSubscriptionPlan(db) {
   const daysRaw = Number(getSetting(db, 'default_trial_days', '14'));
   const qCfg = getQuotaConfig(db);
@@ -2217,6 +2349,7 @@ export function getOwnerDashboardData(db) {
       };
     })(),
     ownerBroadcast: getOwnerAdminBroadcast(db),
+    ownerApps: getOwnerAppsRegistry(db),
     legalAds,
     moderationReports,
     addonOrders: enrichedOrders,

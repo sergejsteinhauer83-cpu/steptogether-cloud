@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261221k'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261221l'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -3260,7 +3260,7 @@ try{
    // Verify 2-column paired UI hooks in owner.html & owner.js
    const ownerHtml27=readFileSync('public/owner.html','utf8');
    const ownerJs27=readFileSync('public/owner.js','utf8');
-   assert.ok(ownerHtml27.includes('.admin-pair-row')&&ownerHtml27.includes('.admin-right-orders-col')&&ownerHtml27.includes('owner.js?v=20261221k'),'2-column paired CSS & cache version present in owner.html');
+   assert.ok(ownerHtml27.includes('.admin-pair-row')&&ownerHtml27.includes('.admin-right-orders-col')&&ownerHtml27.includes('owner.js?v=20261221l'),'2-column paired CSS & cache version present in owner.html');
    assert.ok(ownerJs27.includes('data-clear-cancelled-orders')&&ownerJs27.includes('data-order-act="delete"')&&ownerJs27.includes('renderAdminBillingSummary')&&ownerJs27.includes('С какого числа:'),'2-column paired UI, delete buttons & subscription dates wired in owner.js');
 
    // 28. Variant 5 («Executive Pro») Owner Panel + 5 Separate Live Health Checks (Google Play & Apple Separate) + Dual Tariffs (12 € Annual / 15 € Monthly) + Mobile/Desktop Left Sidebar Up/Down Reordering + Admin Broadcast
@@ -3352,6 +3352,51 @@ try{
 
    assert.ok(ownerHtml27.includes('.ow-shell')&&ownerHtml27.includes('.ow-sidebar')&&ownerHtml27.includes('.ow-mobile-topbar')&&ownerHtml27.includes('.ow-health-bar')&&ownerHtml27.includes('.exec-thead')&&ownerHtml27.includes('body.is-light-owner'),'Variant 5 Executive Pro CSS classes & Light/Dark theme present in owner.html');
    assert.ok(ownerJs27.includes('Касса Google Play:')&&ownerJs27.includes('Касса Apple:')&&ownerJs27.includes('NAV_SVGS')&&ownerJs27.includes('▲ Вверх')&&ownerJs27.includes('▼ Вниз')&&ownerJs27.includes('btnToggleMobileSidebar')&&ownerJs27.includes('btnToggleReorderMob')&&ownerJs27.includes('monthlyPriceLabel'),'Variant 5 separate Google Play & Apple pills, SVG badges, mobile/desktop up-down sidebar reordering & dual tariffs wired in owner.js');
+
+   // 29. Unified Multi-App Master Owner Hub («Пульт Владельца — Мои приложения»: App Shortcuts Launcher, Multi-App Cloud Registry, Independent Mobile/Desktop App Order & Built-in StepTogether Protection)
+   const dashApps0=(await bReq('owner/dashboard',{cookie:owLogin.cookie})).json;
+   assert.ok(dashApps0.ownerApps&&Array.isArray(dashApps0.ownerApps.apps),'ownerApps registry exposed by /api/owner/dashboard');
+   assert.deepEqual(dashApps0.ownerApps.order.desktop,['steptogether'],'Default desktop app shortcut order starts with steptogether');
+   assert.deepEqual(dashApps0.ownerApps.order.mobile,['steptogether'],'Default mobile app shortcut order starts with steptogether');
+
+   // Protect built-in StepTogether shortcut from accidental deletion or overwrite
+   const forbidDelSt=await bReq('owner/apps',{cookie:owLogin.cookie,body:{action:'delete',id:'steptogether'}});
+   assert.equal(forbidDelSt.status,400,'Built-in StepTogether app shortcut cannot be deleted');
+   assert.equal(forbidDelSt.json.error,'builtin_app_protected');
+
+   // Register a 2nd independent app shortcut in Unified Owner Panel
+   const addApp2=await bReq('owner/apps',{cookie:owLogin.cookie,body:{
+    action:'save',
+    name:'NextApp Studio',
+    subtitle:'Второе приложение владельца',
+    panelUrl:'https://nextapp.onrender.com/owner',
+    appUrl:'https://nextapp.onrender.com/',
+    accentColor:'#10b981'
+   }});
+   assert.equal(addApp2.status,200,'Second app shortcut registered in Unified Owner Hub');
+   const app2Id=addApp2.json.savedId;
+   assert.ok(app2Id&&app2Id.startsWith('app_'),'Generated unique app shortcut ID');
+   assert.equal(addApp2.json.ownerApps.apps.length,1);
+   assert.equal(addApp2.json.ownerApps.apps[0].name,'NextApp Studio');
+   assert.deepEqual(addApp2.json.ownerApps.order.desktop,['steptogether',app2Id]);
+
+   // Independent mobile vs desktop reordering of App Shortcuts on Master Hub screen
+   const mobAppOrd=await bReq('owner/apps',{cookie:owLogin.cookie,body:{action:'reorder',device:'mobile',appOrder:[app2Id,'steptogether']}});
+   assert.equal(mobAppOrd.status,200);
+   assert.deepEqual(mobAppOrd.json.ownerApps.order.mobile,[app2Id,'steptogether'],'Mobile app shortcuts reordered independently');
+   assert.deepEqual(mobAppOrd.json.ownerApps.order.desktop,['steptogether',app2Id],'Desktop app shortcuts order untouched by mobile');
+
+   // Update & delete custom app shortcut cleanly while StepTogether data stays 100% isolated and intact
+   const updApp2=await bReq('owner/apps',{cookie:owLogin.cookie,body:{action:'save',id:app2Id,name:'NextApp Pro 2',subtitle:'Обновлённое описание',accentColor:'#6366f1'}});
+   assert.equal(updApp2.status,200);
+   assert.equal(updApp2.json.ownerApps.apps[0].name,'NextApp Pro 2');
+   const delApp2=await bReq('owner/apps',{cookie:owLogin.cookie,body:{action:'delete',id:app2Id}});
+   assert.equal(delApp2.status,200);
+   assert.equal(delApp2.json.ownerApps.apps.length,0,'Custom app shortcut deleted cleanly');
+   assert.deepEqual(delApp2.json.ownerApps.order.desktop,['steptogether']);
+
+   assert.ok(ownerHtml27.includes('<title>Пульт Владельца</title>')&&ownerHtml27.includes('.ow-hub-wrap')&&ownerHtml27.includes('.ow-apps-grid')&&ownerHtml27.includes('.ow-app-card')&&ownerHtml27.includes('.ow-back-apps-btn'),'Unified Multi-App Hub CSS & universal title present in owner.html');
+   assert.ok(ownerJs27.includes('ownerMasterAppsHub')&&ownerJs27.includes('data-open-owner-app="steptogether"')&&ownerJs27.includes('← Все приложения')&&ownerJs27.includes('btnBackToAppsHub')&&ownerJs27.includes('btnBackToAppsHubMob')&&ownerJs27.includes('openOwnerAppsHub'),'Unified Multi-App Hub launcher, StepTogether shortcut & All Apps switcher wired in owner.js');
   }finally{
    await bdApp.close();
    rmSync(bdDir,{recursive:true,force:true});

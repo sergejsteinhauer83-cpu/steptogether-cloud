@@ -13,7 +13,7 @@ import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {BREVO_DAILY_LIMIT,RESET_COOLDOWN_MS,buildPasswordResetEmail,computeActiveQueueEta,getCloudMailConfig,isBrevoQuotaError,nextUtcMidnightMs,readMailQuotaState,sendBrevoOrConfiguredMail,sendConfiguredMail,utcDayKey,writeMailQuotaState} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
-import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,clearCancelledAddonOrders,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,deleteAddonOrder,encodeQrSvgDataUrl,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerAdminBroadcast,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,recordOwnerManualSubscriptionMeta,resolveModerationReport,sanitizeStoreHttpsUrl,saveOwnerAdminBroadcast,setAdminAdsDisabled,transferAdminOwnership} from './supabase-sync.mjs';
+import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,clearCancelledAddonOrders,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,deleteAddonOrder,deleteOwnerAppEntry,encodeQrSvgDataUrl,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerAdminBroadcast,getOwnerAppsRegistry,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,recordOwnerManualSubscriptionMeta,resolveModerationReport,sanitizeStoreHttpsUrl,saveOwnerAdminBroadcast,saveOwnerAppEntry,saveOwnerAppsOrder,setAdminAdsDisabled,transferAdminOwnership} from './supabase-sync.mjs';
 import {applyVerifiedStoreEntitlement,ensureStoreBillingDefaults,getPublicStoreBillingCatalog,getStoreBillingConfig,handleAppleServerNotificationV2,handleGoogleRtdnWebhook,restoreStorePurchasesForUser,saveStoreBillingConfig,verifyAppleStoreKitTransaction,verifyGooglePlayPurchase} from './store-billing.mjs';
 import {assertCleanChatText,ensureProfanityFilterDefaults,getProfanityFilterConfig,saveProfanityFilterConfig} from './profanity-filter.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
@@ -1338,6 +1338,32 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const adminUids=all("SELECT id FROM users WHERE base_role='coach'").map(r=>r.id);
      if(adminUids.length)broadcastToUsers(adminUids,{kind:'owner-broadcast',broadcast:savedBc,ts:Date.now()});
      return response(res,200,{ok:true,ownerBroadcast:savedBc});
+    }
+    if(route==='/api/owner/apps'&&req.method==='POST'){
+     const b=await body(req,16384);
+     const act=str(b?.action,30)||'save';
+     if(act==='reorder'){
+      const dev=b?.device==='mobile'?'mobile':'desktop';
+      const ownerApps=saveOwnerAppsOrder(db,{device:dev,appOrder:Array.isArray(b?.appOrder)?b.appOrder:[]});
+      await cloudSync.flush();
+      return response(res,200,{ok:true,device:dev,ownerApps});
+     }
+     if(act==='delete'){
+      const ownerApps=deleteOwnerAppEntry(db,str(b?.id,64));
+      await cloudSync.flush();
+      return response(res,200,{ok:true,ownerApps});
+     }
+     const {savedId,registry}=saveOwnerAppEntry(db,{
+      id:str(b?.id,64),
+      name:str(b?.name,80),
+      subtitle:str(b?.subtitle,160),
+      panelUrl:str(b?.panelUrl,400),
+      appUrl:str(b?.appUrl,400),
+      iconUrl:str(b?.iconUrl,400),
+      accentColor:str(b?.accentColor,20)
+     });
+     await cloudSync.flush();
+     return response(res,200,{ok:true,savedId,ownerApps:registry});
     }
     if(route==='/api/owner/release-channel'&&req.method==='POST'){
      const b=await body(req);
