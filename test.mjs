@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261221j'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261221k'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -1608,7 +1608,7 @@ try{
   assert.ok(appJs.includes('exportPersonalCloudBackup')&&appJs.includes('importPersonalCloudBackup'),'Settings -> Security includes Personal Cloud Backup row');
   const ownerHtml15=await (await fetch(base+'/owner')).text();
   const ownerJs15=await (await fetch(base+'/owner.js')).text();
-  assert.ok(ownerHtml15.includes('tiles-grid-2x3')&&ownerJs15.includes('tiles-grid-2x3')&&ownerJs15.includes('saveOwnerSettingsPatch')&&ownerJs15.includes('Память облака (1 ГБ)'),'Owner Panel 2x3 tiles grid and safe partial settings merge present');
+  assert.ok(ownerHtml15.includes('ow-sidebar')&&ownerJs15.includes('ow-sidebar')&&ownerJs15.includes('saveOwnerSettingsPatch')&&ownerJs15.includes('Память облака (1 ГБ)'),'Owner Panel Variant 5 sidebar and safe partial settings merge present');
 
   // Offline replay test: stale version fails normally (409), succeeds with offlineReplay:true without losing concurrent messages
   const staleCoachVer=(await request('state',{cookie:login.cookie})).json.version;
@@ -3260,8 +3260,98 @@ try{
    // Verify 2-column paired UI hooks in owner.html & owner.js
    const ownerHtml27=readFileSync('public/owner.html','utf8');
    const ownerJs27=readFileSync('public/owner.js','utf8');
-   assert.ok(ownerHtml27.includes('.admin-pair-row')&&ownerHtml27.includes('.admin-right-orders-col')&&ownerHtml27.includes('owner.js?v=20261221j'),'2-column paired CSS & cache version present in owner.html');
+   assert.ok(ownerHtml27.includes('.admin-pair-row')&&ownerHtml27.includes('.admin-right-orders-col')&&ownerHtml27.includes('owner.js?v=20261221k'),'2-column paired CSS & cache version present in owner.html');
    assert.ok(ownerJs27.includes('data-clear-cancelled-orders')&&ownerJs27.includes('data-order-act="delete"')&&ownerJs27.includes('renderAdminBillingSummary')&&ownerJs27.includes('С какого числа:'),'2-column paired UI, delete buttons & subscription dates wired in owner.js');
+
+   // 28. Variant 5 («Executive Pro») Owner Panel + 5 Separate Live Health Checks (Google Play & Apple Separate) + Dual Tariffs (12 € Annual / 15 € Monthly) + Mobile/Desktop Left Sidebar Up/Down Reordering + Admin Broadcast
+   const dashHealth28=(await bReq('owner/dashboard',{cookie:owLogin.cookie})).json;
+   assert.ok(dashHealth28.systemHealth,'systemHealth object returned by /api/owner/dashboard');
+   for(const svcKey of ['render','supabase','brevo','googlePlay','appleStore']){
+    assert.ok(dashHealth28.systemHealth[svcKey],'systemHealth.'+svcKey+' exists separately');
+    assert.equal(dashHealth28.systemHealth[svcKey].ok,true,'systemHealth.'+svcKey+'.ok is true');
+    assert.equal(dashHealth28.systemHealth[svcKey].statusText,'ОК','systemHealth.'+svcKey+'.statusText is ОК');
+   }
+
+   const saveDual28=await bReq('owner/settings',{cookie:owLogin.cookie,body:{
+    defaultTrialDays:14,
+    priceLabel:'12 € / месяц',
+    monthlyPriceLabel:'15 € / месяц',
+    storeFeePercent:'15',
+    defaultMaxSlots:4,
+    extraSlotPrice:'5,00',
+    extraSlotPeriod:'month',
+    ibanHolder:'Sergej Steinhauer',
+    ibanNumber:'DE89370400440532013000',
+    ibanBic:'COBADEFFXXX'
+   }});
+   assert.equal(saveDual28.status,200,'Dual tariffs 12 € / 15 € saved');
+   const pubPlan28=(await bReq('subscription-plan')).json;
+   assert.equal(pubPlan28.annualPriceLabel,'12 € / месяц','Public plan exposes 12 € annual rate');
+   assert.equal(pubPlan28.monthlyPriceLabel,'15 € / месяц','Public plan exposes 15 € monthly rate');
+
+   const startAnnual28=Date.now()-86400000;
+   const expAnnual28=Date.now()+364*86400000;
+   const gpAnnualPayload28=JSON.stringify({
+    orderId:'GPA.2026-1212-0000-11111',
+    packageName:'app.steptogether.dance',
+    productId:'steptogether_admin_annual',
+    purchaseTime:startAnnual28,
+    expiryTimeMillis:expAnnual28,
+    purchaseState:0,
+    purchaseToken:'gp_annual_12eur_tok_2026_xyz98765',
+    autoRenewing:true
+   });
+   const gpAnnualSig28=cryptoSign('RSA-SHA256',Buffer.from(gpAnnualPayload28,'utf8'),gpKeys27.privateKey).toString('base64');
+   const verAnnual28=await bReq('billing/verify-google',{cookie:adm.cookie,body:{purchaseData:gpAnnualPayload28,signature:gpAnnualSig28}});
+   assert.equal(verAnnual28.status,200,'Annual Google Play base plan verified');
+
+   const dashAnnual28=(await bReq('owner/dashboard',{cookie:owLogin.cookie})).json;
+   const admAnnualRow=dashAnnual28.coaches.find(c=>c.id===admRowBefore.id);
+   assert.equal(admAnnualRow.billingInfo.planCycle,'year','Annual purchase marked planCycle=year');
+   assert.equal(admAnnualRow.billingInfo.planLabel,'Годовой','Annual purchase marked Годовой');
+   assert.equal(admAnnualRow.billingInfo.monthlyGrossCents,1200,'Annual plan billed at 12,00 € / month');
+   assert.equal(admAnnualRow.billingInfo.monthlyNetCents,1020,'Annual plan net after 15% store fee = 10,20 € / month');
+   const admStateAnnual28=(await bReq('state',{cookie:adm.cookie})).json;
+   assert.equal(admStateAnnual28.coachSubscription.planCycle,'year','Administrator sees active Годовой тариф in their app');
+   assert.equal(admStateAnnual28.coachSubscription.annualPriceLabel,'12 € / месяц');
+   assert.equal(admStateAnnual28.coachSubscription.monthlyPriceLabel,'15 € / месяц');
+
+   const expMonth28=Date.now()+30*86400000;
+   const gpMonthPayload28=JSON.stringify({
+    orderId:'GPA.2026-1515-0000-22222',
+    packageName:'app.steptogether.dance',
+    productId:'steptogether_admin_monthly',
+    purchaseTime:startAnnual28,
+    expiryTimeMillis:expMonth28,
+    purchaseState:0,
+    purchaseToken:'gp_month_15eur_tok_2026_abc54321',
+    autoRenewing:true
+   });
+   const gpMonthSig28=cryptoSign('RSA-SHA256',Buffer.from(gpMonthPayload28,'utf8'),gpKeys27.privateKey).toString('base64');
+   const verMonth28=await bReq('billing/verify-google',{cookie:adm.cookie,body:{purchaseData:gpMonthPayload28,signature:gpMonthSig28}});
+   assert.equal(verMonth28.status,200,'1-Month Google Play base plan verified');
+
+   const dashMonth28=(await bReq('owner/dashboard',{cookie:owLogin.cookie})).json;
+   const admMonthRow=dashMonth28.coaches.find(c=>c.id===admRowBefore.id);
+   assert.equal(admMonthRow.billingInfo.planCycle,'month','1-Month purchase marked planCycle=month');
+   assert.equal(admMonthRow.billingInfo.planLabel,'На месяц','1-Month purchase marked На месяц');
+   assert.equal(admMonthRow.billingInfo.monthlyGrossCents,1500,'1-Month plan billed at 15,00 €');
+   assert.equal(admMonthRow.billingInfo.monthlyNetCents,1275,'1-Month plan net after 15% store fee = 12,75 €');
+   const admStateMonth28=(await bReq('state',{cookie:adm.cookie})).json;
+   assert.equal(admStateMonth28.coachSubscription.planCycle,'month','Administrator sees active Тариф на 1 месяц in their app');
+
+   const pubBc28=await bReq('owner/admin-broadcast',{cookie:owLogin.cookie,body:{title:'Обновление клуба',text:'Доступны новые тарифы 12 € и 15 €!',active:true}});
+   assert.equal(pubBc28.status,200);
+   assert.equal(pubBc28.json.ownerBroadcast.active,true);
+   const admStateWithBc=(await bReq('state',{cookie:adm.cookie})).json;
+   assert.equal(admStateWithBc.coachSubscription.ownerBroadcast?.active,true,'Active Owner broadcast delivered to Administrator');
+   assert.equal(admStateWithBc.coachSubscription.ownerBroadcast?.title,'Обновление клуба');
+   const offBc28=await bReq('owner/admin-broadcast',{cookie:owLogin.cookie,body:{title:'Обновление клуба',text:'Доступны новые тарифы 12 € и 15 €!',active:false}});
+   assert.equal(offBc28.status,200);
+   assert.equal(offBc28.json.ownerBroadcast.active,false,'Owner broadcast cleanly disabled');
+
+   assert.ok(ownerHtml27.includes('.ow-shell')&&ownerHtml27.includes('.ow-sidebar')&&ownerHtml27.includes('.ow-mobile-topbar')&&ownerHtml27.includes('.ow-health-bar')&&ownerHtml27.includes('.exec-thead')&&ownerHtml27.includes('body.is-light-owner'),'Variant 5 Executive Pro CSS classes & Light/Dark theme present in owner.html');
+   assert.ok(ownerJs27.includes('Касса Google Play:')&&ownerJs27.includes('Касса Apple:')&&ownerJs27.includes('NAV_SVGS')&&ownerJs27.includes('▲ Вверх')&&ownerJs27.includes('▼ Вниз')&&ownerJs27.includes('btnToggleMobileSidebar')&&ownerJs27.includes('btnToggleReorderMob')&&ownerJs27.includes('monthlyPriceLabel'),'Variant 5 separate Google Play & Apple pills, SVG badges, mobile/desktop up-down sidebar reordering & dual tariffs wired in owner.js');
   }finally{
    await bdApp.close();
    rmSync(bdDir,{recursive:true,force:true});

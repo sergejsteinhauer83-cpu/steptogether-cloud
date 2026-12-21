@@ -65,6 +65,8 @@ export function ensureStoreBillingDefaults(db) {
     ['iap_google_package', 'app.nashascena.demo'],
     ['iap_google_admin_base_id', 'steptogether_admin_monthly'],
     ['iap_google_admin_tier_prefix', 'steptogether_admin_tier_'],
+    ['iap_google_admin_annual_base_id', 'steptogether_admin_annual'],
+    ['iap_google_admin_annual_tier_prefix', 'steptogether_admin_annual_tier_'],
     ['iap_google_adfree_id', 'steptogether_adfree_yearly'],
     ['iap_google_pubkey_b64', ''],
     ['iap_google_sa_enc', ''],
@@ -72,6 +74,8 @@ export function ensureStoreBillingDefaults(db) {
     ['iap_apple_bundle_id', 'com.steptogether.app'],
     ['iap_apple_admin_base_id', 'com.steptogether.admin.tier0'],
     ['iap_apple_admin_tier_prefix', 'com.steptogether.admin.tier'],
+    ['iap_apple_admin_annual_base_id', 'com.steptogether.admin.annual.tier0'],
+    ['iap_apple_admin_annual_tier_prefix', 'com.steptogether.admin.annual.tier'],
     ['iap_apple_adfree_id', 'com.steptogether.adfree.yearly'],
     ['iap_apple_issuer_id', ''],
     ['iap_apple_key_id', ''],
@@ -89,6 +93,8 @@ export function getStoreBillingConfig(db, { decryptFn = null, includeSecrets = f
   const googlePackage = String(getSetting(db, 'iap_google_package', '') || getSetting(db, 'android_package_name', 'app.nashascena.demo') || 'app.nashascena.demo').trim().slice(0, 140);
   const googleAdminBaseId = String(getSetting(db, 'iap_google_admin_base_id', 'steptogether_admin_monthly') || 'steptogether_admin_monthly').trim().slice(0, 140);
   const googleAdminTierPrefix = String(getSetting(db, 'iap_google_admin_tier_prefix', 'steptogether_admin_tier_') || 'steptogether_admin_tier_').trim().slice(0, 120);
+  const googleAdminAnnualBaseId = String(getSetting(db, 'iap_google_admin_annual_base_id', 'steptogether_admin_annual') || 'steptogether_admin_annual').trim().slice(0, 140);
+  const googleAdminAnnualTierPrefix = String(getSetting(db, 'iap_google_admin_annual_tier_prefix', 'steptogether_admin_annual_tier_') || 'steptogether_admin_annual_tier_').trim().slice(0, 120);
   const googleAdFreeId = String(getSetting(db, 'iap_google_adfree_id', 'steptogether_adfree_yearly') || 'steptogether_adfree_yearly').trim().slice(0, 140);
   const googlePubKeyB64 = String(getSetting(db, 'iap_google_pubkey_b64', '') || '').trim();
   const googleSaEnc = String(getSetting(db, 'iap_google_sa_enc', '') || '').trim();
@@ -101,6 +107,8 @@ export function getStoreBillingConfig(db, { decryptFn = null, includeSecrets = f
   const appleBundleId = String(getSetting(db, 'iap_apple_bundle_id', 'com.steptogether.app') || 'com.steptogether.app').trim().slice(0, 140);
   const appleAdminBaseId = String(getSetting(db, 'iap_apple_admin_base_id', 'com.steptogether.admin.tier0') || 'com.steptogether.admin.tier0').trim().slice(0, 140);
   const appleAdminTierPrefix = String(getSetting(db, 'iap_apple_admin_tier_prefix', 'com.steptogether.admin.tier') || 'com.steptogether.admin.tier').trim().slice(0, 120);
+  const appleAdminAnnualBaseId = String(getSetting(db, 'iap_apple_admin_annual_base_id', 'com.steptogether.admin.annual.tier0') || 'com.steptogether.admin.annual.tier0').trim().slice(0, 140);
+  const appleAdminAnnualTierPrefix = String(getSetting(db, 'iap_apple_admin_annual_tier_prefix', 'com.steptogether.admin.annual.tier') || 'com.steptogether.admin.annual.tier').trim().slice(0, 120);
   const appleAdFreeId = String(getSetting(db, 'iap_apple_adfree_id', 'com.steptogether.adfree.yearly') || 'com.steptogether.adfree.yearly').trim().slice(0, 140);
   const appleIssuerId = String(getSetting(db, 'iap_apple_issuer_id', '') || '').trim().slice(0, 100);
   const appleKeyId = String(getSetting(db, 'iap_apple_key_id', '') || '').trim().slice(0, 40);
@@ -140,6 +148,8 @@ export function getStoreBillingConfig(db, { decryptFn = null, includeSecrets = f
     googlePackage,
     googleAdminBaseId,
     googleAdminTierPrefix,
+    googleAdminAnnualBaseId,
+    googleAdminAnnualTierPrefix,
     googleAdFreeId,
     hasGooglePubKey: Boolean(googlePubKeyB64),
     googlePubKeyPreview: googlePubKeyB64 ? `${googlePubKeyB64.slice(0, 18)}…${googlePubKeyB64.slice(-10)}` : '',
@@ -149,6 +159,8 @@ export function getStoreBillingConfig(db, { decryptFn = null, includeSecrets = f
     appleBundleId,
     appleAdminBaseId,
     appleAdminTierPrefix,
+    appleAdminAnnualBaseId,
+    appleAdminAnnualTierPrefix,
     appleAdFreeId,
     appleIssuerId,
     appleKeyId,
@@ -170,8 +182,10 @@ export function getPublicStoreBillingCatalog(db, user = null) {
   const cfg = getStoreBillingConfig(db);
   const qCfg = getQuotaConfig(db);
   const laCfg = getLegalAndAdsConfig(db);
-  const priceLabel = getSetting(db, 'price_label', '9,99 € / месяц');
+  const priceLabel = getSetting(db, 'price_label', '12 € / месяц');
+  const monthlyPriceLabel = getSetting(db, 'monthly_price_label', '15 € / месяц');
   const baseCents = parseFlexiblePriceCents(priceLabel);
+  const monthlyBaseCents = parseFlexiblePriceCents(monthlyPriceLabel) || baseCents;
   const stepCents = qCfg.extraSlotCents;
 
   const adminRec = user && user.base_role === 'coach' ? getAdminQuotaRecord(db, user.id) : null;
@@ -180,7 +194,8 @@ export function getPublicStoreBillingCatalog(db, user = null) {
   const tiers = [];
   for (let t = 0; t <= 10; t++) {
     const addedSlots = t * QUOTA_EXPANSION_STEP;
-    const totalMonthlyCents = baseCents > 0 ? baseCents + (t * stepCents) : 0;
+    const totalAnnualMonthlyCents = baseCents > 0 ? baseCents + (t * stepCents) : 0;
+    const totalFlexMonthlyCents = monthlyBaseCents > 0 ? monthlyBaseCents + (t * stepCents) : 0;
     tiers.push({
       tier: t,
       extraPackages: t,
@@ -188,9 +203,13 @@ export function getPublicStoreBillingCatalog(db, user = null) {
       maxGroups: qCfg.baseMaxGroups + addedSlots,
       maxCoaches: qCfg.baseMaxCoaches + addedSlots,
       googleProductId: t === 0 ? cfg.googleAdminBaseId : `${cfg.googleAdminTierPrefix}${t}`,
+      googleAnnualProductId: t === 0 ? cfg.googleAdminAnnualBaseId : `${cfg.googleAdminAnnualTierPrefix}${t}`,
       appleProductId: t === 0 ? cfg.appleAdminBaseId : `${cfg.appleAdminTierPrefix}${t}`,
-      monthlyCents: totalMonthlyCents,
-      monthlyFormatted: totalMonthlyCents > 0 ? `${formatEuroCents(totalMonthlyCents)}` : priceLabel
+      appleAnnualProductId: t === 0 ? cfg.appleAdminAnnualBaseId : `${cfg.appleAdminAnnualTierPrefix}${t}`,
+      monthlyCents: totalAnnualMonthlyCents,
+      monthlyFormatted: totalAnnualMonthlyCents > 0 ? `${formatEuroCents(totalAnnualMonthlyCents)}` : priceLabel,
+      flexMonthlyCents: totalFlexMonthlyCents,
+      flexMonthlyFormatted: totalFlexMonthlyCents > 0 ? `${formatEuroCents(totalFlexMonthlyCents)}` : monthlyPriceLabel
     });
   }
 
@@ -203,9 +222,13 @@ export function getPublicStoreBillingCatalog(db, user = null) {
     googlePackage: cfg.googlePackage,
     appleBundleId: cfg.appleBundleId,
     currentStoreTier,
+    currentPlanCycle: String(adminRec?.planCycle || ''),
     currentStorePlatform: String(adminRec?.storePlatform || ''),
     adminBasePriceLabel: priceLabel,
+    adminAnnualPriceLabel: priceLabel,
+    adminMonthlyPriceLabel: monthlyPriceLabel,
     adminBaseCents: baseCents,
+    adminMonthlyBaseCents: monthlyBaseCents,
     adminStepCents: stepCents,
     adminStepFormatted: formatEuroCents(stepCents),
     adminBillingPeriod: 'month',
@@ -216,11 +239,15 @@ export function getPublicStoreBillingCatalog(db, user = null) {
       google: {
         adminBase: cfg.googleAdminBaseId,
         adminTierPrefix: cfg.googleAdminTierPrefix,
+        adminAnnualBase: cfg.googleAdminAnnualBaseId,
+        adminAnnualTierPrefix: cfg.googleAdminAnnualTierPrefix,
         adFreeYear: cfg.googleAdFreeId
       },
       apple: {
         adminBase: cfg.appleAdminBaseId,
         adminTierPrefix: cfg.appleAdminTierPrefix,
+        adminAnnualBase: cfg.appleAdminAnnualBaseId,
+        adminAnnualTierPrefix: cfg.appleAdminAnnualTierPrefix,
         adFreeYear: cfg.appleAdFreeId
       }
     },
@@ -248,6 +275,12 @@ export function saveStoreBillingConfig(db, b, { encryptFn }) {
   }
   if (b.googleAdminTierPrefix !== undefined) {
     setSetting(db, 'iap_google_admin_tier_prefix', strClean(b.googleAdminTierPrefix, 120) || 'steptogether_admin_tier_');
+  }
+  if (b.googleAdminAnnualBaseId !== undefined) {
+    setSetting(db, 'iap_google_admin_annual_base_id', strClean(b.googleAdminAnnualBaseId, 140) || 'steptogether_admin_annual');
+  }
+  if (b.googleAdminAnnualTierPrefix !== undefined) {
+    setSetting(db, 'iap_google_admin_annual_tier_prefix', strClean(b.googleAdminAnnualTierPrefix, 120) || 'steptogether_admin_annual_tier_');
   }
   if (b.googleAdFreeId !== undefined) {
     setSetting(db, 'iap_google_adfree_id', strClean(b.googleAdFreeId, 140) || 'steptogether_adfree_yearly');
@@ -283,6 +316,12 @@ export function saveStoreBillingConfig(db, b, { encryptFn }) {
   }
   if (b.appleAdminTierPrefix !== undefined) {
     setSetting(db, 'iap_apple_admin_tier_prefix', strClean(b.appleAdminTierPrefix, 120) || 'com.steptogether.admin.tier');
+  }
+  if (b.appleAdminAnnualBaseId !== undefined) {
+    setSetting(db, 'iap_apple_admin_annual_base_id', strClean(b.appleAdminAnnualBaseId, 140) || 'com.steptogether.admin.annual.tier0');
+  }
+  if (b.appleAdminAnnualTierPrefix !== undefined) {
+    setSetting(db, 'iap_apple_admin_annual_tier_prefix', strClean(b.appleAdminAnnualTierPrefix, 120) || 'com.steptogether.admin.annual.tier');
   }
   if (b.appleAdFreeId !== undefined) {
     setSetting(db, 'iap_apple_adfree_id', strClean(b.appleAdFreeId, 140) || 'com.steptogether.adfree.yearly');
@@ -333,6 +372,10 @@ export function resolveStoreProduct(cfg, platform, productId, basePlanOrTierHint
   const adFreeId = isApple ? cfg.appleAdFreeId : cfg.googleAdFreeId;
   const adminBaseId = isApple ? cfg.appleAdminBaseId : cfg.googleAdminBaseId;
   const tierPrefix = isApple ? cfg.appleAdminTierPrefix : cfg.googleAdminTierPrefix;
+  const adminAnnualBaseId = isApple ? cfg.appleAdminAnnualBaseId : cfg.googleAdminAnnualBaseId;
+  const annualTierPrefix = isApple ? cfg.appleAdminAnnualTierPrefix : cfg.googleAdminAnnualTierPrefix;
+  const hintStr = String(basePlanOrTierHint || '').trim();
+  const isAnnualHint = /(?:annual|yearly|year|12m|installment)/i.test(hintStr);
 
   if (pid === adFreeId) {
     return {
@@ -340,15 +383,49 @@ export function resolveStoreProduct(cfg, platform, productId, basePlanOrTierHint
       platform,
       productId: pid,
       period: 'year',
+      planCycle: 'year',
       defaultDays: 365,
       tier: 0,
       extraSlots: 0
     };
   }
 
+  if (pid === adminAnnualBaseId) {
+    let tier = 0;
+    const hintMatch = hintStr.match(/tier[-_]?(\d{1,2})$/i);
+    if (hintMatch) tier = Math.max(0, Math.min(MAX_ADMIN_TIER, Number(hintMatch[1])));
+    return {
+      kind: 'admin_sub',
+      platform,
+      productId: pid,
+      period: 'year',
+      planCycle: 'year',
+      defaultDays: isApple ? 365 : 31,
+      tier,
+      extraSlots: tier * QUOTA_EXPANSION_STEP
+    };
+  }
+
+  if (annualTierPrefix && pid.startsWith(annualTierPrefix)) {
+    const suffix = pid.slice(annualTierPrefix.length).replace(/^[-_]/, '');
+    if (/^\d{1,2}$/.test(suffix)) {
+      const tier = Math.max(0, Math.min(MAX_ADMIN_TIER, Number(suffix)));
+      return {
+        kind: 'admin_sub',
+        platform,
+        productId: pid,
+        period: 'year',
+        planCycle: 'year',
+        defaultDays: isApple ? 365 : 31,
+        tier,
+        extraSlots: tier * QUOTA_EXPANSION_STEP
+      };
+    }
+  }
+
   if (pid === adminBaseId) {
     let tier = 0;
-    const hintMatch = String(basePlanOrTierHint || '').match(/tier[-_]?(\d{1,2})$/i);
+    const hintMatch = hintStr.match(/tier[-_]?(\d{1,2})$/i);
     if (hintMatch) {
       tier = Math.max(0, Math.min(MAX_ADMIN_TIER, Number(hintMatch[1])));
     }
@@ -356,8 +433,9 @@ export function resolveStoreProduct(cfg, platform, productId, basePlanOrTierHint
       kind: 'admin_sub',
       platform,
       productId: pid,
-      period: 'month',
-      defaultDays: 31,
+      period: isAnnualHint ? 'year' : 'month',
+      planCycle: isAnnualHint ? 'year' : 'month',
+      defaultDays: isAnnualHint && isApple ? 365 : 31,
       tier,
       extraSlots: tier * QUOTA_EXPANSION_STEP
     };
@@ -371,8 +449,9 @@ export function resolveStoreProduct(cfg, platform, productId, basePlanOrTierHint
         kind: 'admin_sub',
         platform,
         productId: pid,
-        period: 'month',
-        defaultDays: 31,
+        period: isAnnualHint ? 'year' : 'month',
+        planCycle: isAnnualHint ? 'year' : 'month',
+        defaultDays: isAnnualHint && isApple ? 365 : 31,
         tier,
         extraSlots: tier * QUOTA_EXPANSION_STEP
       };
@@ -783,9 +862,10 @@ export function applyVerifiedStoreEntitlement(db, user, verified, { allowRebindS
     const nextStatus = curSub?.status === 'lifetime' ? 'lifetime' : 'active';
     const nextExpires = nextStatus === 'lifetime' ? null : expiresAtMs;
     const storeLabel = verified.platform === 'apple' ? 'Apple App Store' : 'Google Play';
+    const cycleWord = resolved.planCycle === 'year' ? 'Годовой тариф' : 'Тариф на 1 месяц';
     const tierNote = resolved.tier > 0
-      ? `${storeLabel} · База + ${resolved.tier} пак. (+${resolved.extraSlots}/+${resolved.extraSlots})`
-      : `${storeLabel} · Базовая ежемесячная`;
+      ? `${storeLabel} · ${cycleWord} + ${resolved.tier} пак. (+${resolved.extraSlots}/+${resolved.extraSlots})`
+      : `${storeLabel} · ${cycleWord}`;
 
     db.prepare(`
       INSERT INTO coach_subscriptions(user_id, status, expires_at, note, updated_at)
@@ -814,6 +894,7 @@ export function applyVerifiedStoreEntitlement(db, user, verified, { allowRebindS
       storeTier: resolved.tier,
       storePlatform: verified.platform,
       storeProductId: resolved.productId,
+      planCycle: resolved.planCycle || 'month',
       storeStartedAt: effectiveStartedAt,
       storeLastPaidAt: lastPaidAtMs,
       storeExpiresAt: expiresAtMs,
@@ -832,6 +913,7 @@ export function applyVerifiedStoreEntitlement(db, user, verified, { allowRebindS
       kind: 'admin_sub',
       platform: verified.platform,
       productId: resolved.productId,
+      planCycle: resolved.planCycle || 'month',
       tier: resolved.tier,
       extraSlots: nextStoreSlots,
       startedAtMs: effectiveStartedAt,
@@ -849,6 +931,7 @@ export function applyVerifiedStoreEntitlement(db, user, verified, { allowRebindS
       kind: 'admin_sub',
       platform: verified.platform,
       productId: resolved.productId,
+      planCycle: resolved.planCycle || 'month',
       tier: resolved.tier,
       addedSlots: nextStoreSlots,
       startedAtMs: effectiveStartedAt,

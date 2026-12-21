@@ -133,7 +133,8 @@ export function getAppDistributionConfig(db) {
 export function ensureDefaultSettings(db) {
   const defaults = [
     ['default_trial_days', '14'],
-    ['price_label', '9,99 € / месяц'],
+    ['price_label', '12 € / месяц'],
+    ['monthly_price_label', '15 € / месяц'],
     ['payment_contact', 'Для активации или продления подписки администратора свяжитесь с владельцем платформы StepTogether.'],
     ['default_max_groups', '4'],
     ['default_max_coaches', '3'],
@@ -210,6 +211,8 @@ export function createSupabaseSync(db, {
 } = {}) {
   const enabled = Boolean(supabaseUrl && supabaseKey);
   let flushing = false;
+  let lastSyncError = '';
+  let lastSyncedAt = 0;
 
   async function bootstrap() {
     if (!enabled) {
@@ -260,7 +263,14 @@ export function createSupabaseSync(db, {
 
     installSyncTriggers(db);
     ensureDefaultSettings(db);
+    if (!getSetting(db, 'dual_tariff_seeded_20261221k', '')) {
+      setSetting(db, 'price_label', '12 € / месяц');
+      setSetting(db, 'monthly_price_label', '15 € / месяц');
+      setSetting(db, 'monthly_price_custom', '1');
+      setSetting(db, 'dual_tariff_seeded_20261221k', '1');
+    }
     await flush();
+    lastSyncedAt = Date.now();
     return { enabled: true };
   }
 
@@ -337,11 +347,28 @@ export function createSupabaseSync(db, {
       }
 
       db.prepare('DELETE FROM dirty_sync WHERE seq <= ?').run(maxSeq);
+      lastSyncError = '';
+      lastSyncedAt = Date.now();
     } catch (err) {
+      lastSyncError = String(err?.message || 'sync_error').slice(0, 180);
       console.error('Supabase sync retry scheduled:', err.message);
     } finally {
       flushing = false;
     }
+  }
+
+  function getHealth() {
+    let pendingCount = 0;
+    try {
+      pendingCount = Number(db.prepare('SELECT count(*) AS n FROM dirty_sync').get()?.n || 0);
+    } catch {}
+    return {
+      ok: !lastSyncError,
+      enabled,
+      pendingCount,
+      lastSyncedAt,
+      lastError: lastSyncError
+    };
   }
 
   async function uploadMedia(storageName, mime, buf) {
@@ -389,7 +416,7 @@ export function createSupabaseSync(db, {
     }
   }
 
-  return { enabled, bootstrap, flush, uploadMedia, downloadMedia, deleteMedia };
+  return { enabled, getHealth, bootstrap, flush, uploadMedia, downloadMedia, deleteMedia };
 }
 
 export function getSetting(db, key, fallback = '') {
@@ -1010,6 +1037,7 @@ export function getAdminQuotaRecord(db, adminId) {
     storeTier: 0,
     storePlatform: '',
     storeProductId: '',
+    planCycle: '',
     storeStartedAt: 0,
     storeLastPaidAt: 0,
     storeExpiresAt: 0,
@@ -1033,6 +1061,7 @@ export function getAdminQuotaRecord(db, adminId) {
       storeTier: Math.max(0, Math.trunc(Number(parsed?.storeTier || 0))),
       storePlatform: String(parsed?.storePlatform || '').slice(0, 20),
       storeProductId: String(parsed?.storeProductId || '').slice(0, 140),
+      planCycle: String(parsed?.planCycle || '').slice(0, 20),
       storeStartedAt: Number(parsed?.storeStartedAt || 0),
       storeLastPaidAt: Number(parsed?.storeLastPaidAt || 0),
       storeExpiresAt: Number(parsed?.storeExpiresAt || 0),
@@ -1058,6 +1087,7 @@ export function saveAdminQuotaRecord(db, adminId, rec) {
     storeTier: Math.max(0, Math.trunc(Number(rec?.storeTier || 0))),
     storePlatform: String(rec?.storePlatform || '').slice(0, 20),
     storeProductId: String(rec?.storeProductId || '').slice(0, 140),
+    planCycle: String(rec?.planCycle || '').slice(0, 20),
     storeStartedAt: Number(rec?.storeStartedAt || 0),
     storeLastPaidAt: Number(rec?.storeLastPaidAt || 0),
     storeExpiresAt: Number(rec?.storeExpiresAt || 0),
@@ -1351,11 +1381,45 @@ export function recordOwnerManualSubscriptionMeta(db, adminId, action, now = Dat
   if (action === 'month' || action === 'year' || action === 'lifetime') {
     rec.firstPaidAt = rec.firstPaidAt > 0 ? rec.firstPaidAt : now;
     rec.lastPaidAt = now;
+    rec.planCycle = action === 'year' ? 'year' : action === 'lifetime' ? 'lifetime' : 'month';
     if (!rec.storePlatform || Number(rec.storeExpiresAt || 0) <= now) {
       rec.paidSource = 'owner';
     }
     saveAdminQuotaRecord(db, adminId, rec);
   }
+}
+
+export function getOwnerAdminBroadcast(db) {
+  const raw = getSetting(db, 'owner_admin_broadcast', '');
+  if (!raw) return { id: '', title: '', text: '', active: false, updatedAt: 0 };
+  try {
+    const p = JSON.parse(raw);
+    return {
+      id: String(p?.id || ''),
+      title: String(p?.title || '').slice(0, 140),
+      text: String(p?.text || '').slice(0, 600),
+      active: Boolean(p?.active && (p?.text || p?.title)),
+      updatedAt: Number(p?.updatedAt || 0)
+    };
+  } catch {
+    return { id: '', title: '', text: '', active: false, updatedAt: 0 };
+  }
+}
+
+export function saveOwnerAdminBroadcast(db, { title = '', text = '', active = true } = {}) {
+  const cleanTitle = String(title || '').trim().slice(0, 140);
+  const cleanText = String(text || '').trim().slice(0, 600);
+  const isAct = Boolean(active && (cleanTitle || cleanText));
+  const now = Date.now();
+  const rec = {
+    id: isAct ? ('obc-' + now.toString(36)) : '',
+    title: cleanTitle,
+    text: cleanText,
+    active: isAct,
+    updatedAt: now
+  };
+  setSetting(db, 'owner_admin_broadcast', JSON.stringify(rec));
+  return rec;
 }
 
 export function fulfillAddonOrder(db, code, source = 'webhook') {
@@ -1657,6 +1721,7 @@ export function transferAdminOwnership(db, {
         storeTier: mergedStoreTier,
         storePlatform: srcQuota.storePlatform || dstQuota.storePlatform || '',
         storeProductId: srcQuota.storeProductId || dstQuota.storeProductId || '',
+        planCycle: srcQuota.planCycle || dstQuota.planCycle || '',
         storeStartedAt: Number(srcQuota.storeStartedAt || dstQuota.storeStartedAt || 0),
         storeLastPaidAt: Math.max(Number(srcQuota.storeLastPaidAt || 0), Number(dstQuota.storeLastPaidAt || 0)),
         storeExpiresAt: Math.max(Number(srcQuota.storeExpiresAt || 0), Number(dstQuota.storeExpiresAt || 0)),
@@ -1718,9 +1783,13 @@ export function transferAdminOwnership(db, {
 export function getPublicSubscriptionPlan(db) {
   const daysRaw = Number(getSetting(db, 'default_trial_days', '14'));
   const qCfg = getQuotaConfig(db);
+  const annualPriceLabel = getSetting(db, 'price_label', '12 € / месяц');
+  const monthlyPriceLabel = getSetting(db, 'monthly_price_label', '15 € / месяц');
   return {
     trialDays: Number.isFinite(daysRaw) && daysRaw >= 0 ? daysRaw : 14,
-    priceLabel: getSetting(db, 'price_label', '9,99 € / месяц'),
+    priceLabel: annualPriceLabel,
+    annualPriceLabel,
+    monthlyPriceLabel,
     baseMaxGroups: qCfg.baseMaxGroups,
     baseMaxCoaches: qCfg.baseMaxCoaches
   };
@@ -1736,18 +1805,41 @@ export function evaluateCoachSubscription(db, user) {
     sub = db.prepare('SELECT * FROM coach_subscriptions WHERE user_id = ?').get(user.id);
   }
   const now = Date.now();
-  const priceLabel = getSetting(db, 'price_label', '9,99 € / месяц');
+  const annualPriceLabel = getSetting(db, 'price_label', '12 € / месяц');
+  const monthlyPriceLabel = getSetting(db, 'monthly_price_label', '15 € / месяц');
   const paymentContact = getSetting(db, 'payment_contact', '');
+  const qRec = getAdminQuotaRecord(db, user.id);
+  const ownerBroadcast = getOwnerAdminBroadcast(db);
+  const startedAt = Number(qRec.storeStartedAt || qRec.firstPaidAt || sub.updated_at || user.created_at || 0);
+  let planCycle = 'trial';
   if (sub.status === 'lifetime') {
-    return { allowed: true, status: 'lifetime', expiresAt: null, daysLeft: null, priceLabel, paymentContact };
+    planCycle = 'lifetime';
+  } else if (sub.status === 'active') {
+    if (qRec.planCycle === 'year' || qRec.planCycle === 'month') {
+      planCycle = qRec.planCycle;
+    } else if (sub.expires_at && startedAt && (sub.expires_at - startedAt) > 65 * 86400000) {
+      planCycle = 'year';
+    } else {
+      planCycle = 'month';
+    }
+  }
+  const activePriceLabel = planCycle === 'month' ? monthlyPriceLabel : annualPriceLabel;
+
+  if (sub.status === 'lifetime') {
+    return { allowed: true, status: 'lifetime', planCycle: 'lifetime', startedAt, expiresAt: null, daysLeft: null, priceLabel: annualPriceLabel, annualPriceLabel, monthlyPriceLabel, activePriceLabel, paymentContact, ownerBroadcast };
   }
   if (sub.status === 'blocked') {
     return {
       allowed: false,
       status: 'blocked',
+      planCycle: 'none',
+      startedAt,
       expiresAt: sub.expires_at,
       daysLeft: 0,
-      priceLabel,
+      priceLabel: annualPriceLabel,
+      annualPriceLabel,
+      monthlyPriceLabel,
+      activePriceLabel,
       paymentContact
     };
   }
@@ -1755,14 +1847,19 @@ export function evaluateCoachSubscription(db, user) {
     return {
       allowed: false,
       status: 'expired',
+      planCycle: qRec.planCycle || 'none',
+      startedAt,
       expiresAt: sub.expires_at,
       daysLeft: 0,
-      priceLabel,
+      priceLabel: annualPriceLabel,
+      annualPriceLabel,
+      monthlyPriceLabel,
+      activePriceLabel,
       paymentContact
     };
   }
   const daysLeft = sub.expires_at ? Math.max(1, Math.ceil((sub.expires_at - now) / 86400000)) : null;
-  return { allowed: true, status: sub.status, expiresAt: sub.expires_at, daysLeft, priceLabel, paymentContact };
+  return { allowed: true, status: sub.status, planCycle, startedAt, expiresAt: sub.expires_at, daysLeft, priceLabel: annualPriceLabel, annualPriceLabel, monthlyPriceLabel, activePriceLabel, paymentContact, ownerBroadcast };
 }
 
 export function recordDownload(db, kind, userAgent = '') {
@@ -1773,8 +1870,10 @@ export function recordDownload(db, kind, userAgent = '') {
 export function getOwnerDashboardData(db) {
   const now = Date.now();
   const qCfg = getQuotaConfig(db);
-  const priceLabelVal = getSetting(db, 'price_label', '9,99 € / месяц');
+  const priceLabelVal = getSetting(db, 'price_label', '12 € / месяц');
+  const monthlyPriceLabelVal = getSetting(db, 'monthly_price_label', '15 € / месяц');
   const basePriceCents = parseFlexiblePriceCents(priceLabelVal);
+  const monthlyBaseCents = parseFlexiblePriceCents(monthlyPriceLabelVal) || basePriceCents;
   const allOrders = listAllAddonOrders(db);
 
   // Index active store bindings by userId for instant real-time lookup
@@ -1862,16 +1961,40 @@ export function getOwnerDashboardData(db) {
       : false;
 
     const feePct = (source === 'google' || source === 'apple') ? qCfg.storeFeePercent : 0;
+    let planCycle = 'trial';
+    let planLabel = 'Пробный (0 €)';
+    if (effectiveStatus === 'lifetime') {
+      planCycle = 'lifetime';
+      planLabel = 'Бессрочный';
+    } else if (effectiveStatus === 'active') {
+      const explicitCycle = qRec.planCycle || bind?.planCycle || '';
+      if (explicitCycle === 'year' || explicitCycle === 'month') {
+        planCycle = explicitCycle;
+      } else if (expiresAt && startedAt && (expiresAt - startedAt) > 65 * 86400000) {
+        planCycle = 'year';
+      } else {
+        planCycle = 'month';
+      }
+      planLabel = planCycle === 'year' ? 'Годовой' : 'На месяц';
+    } else if (effectiveStatus === 'trial') {
+      planCycle = 'trial';
+      planLabel = 'Пробный (0 €)';
+    } else {
+      planCycle = 'none';
+      planLabel = effectiveStatus === 'blocked' ? 'Отключён' : 'Срок истёк';
+    }
+
+    const planBaseCents = planCycle === 'month' ? monthlyBaseCents : basePriceCents;
     let monthlyGrossCents = 0;
     let monthlyNetCents = 0;
     if (effectiveStatus === 'active') {
       if (source === 'google' || source === 'apple') {
-        monthlyGrossCents = basePriceCents + (storeTier * qCfg.extraSlotCents);
+        monthlyGrossCents = planBaseCents + (storeTier * qCfg.extraSlotCents);
         const feeCents = Math.round(monthlyGrossCents * (feePct / 100));
         monthlyNetCents = Math.max(0, monthlyGrossCents - feeCents);
       } else {
         const pkgAdd = qCfg.extraSlotPeriod === 'month' ? (extraPackages * qCfg.extraSlotCents) : 0;
-        monthlyGrossCents = basePriceCents + pkgAdd;
+        monthlyGrossCents = planBaseCents + pkgAdd;
         monthlyNetCents = monthlyGrossCents;
       }
     }
@@ -1882,9 +2005,10 @@ export function getOwnerDashboardData(db) {
         ? `Бессрочный доступ + ${extraPackages} доп. пак. (${qStatus.maxGroups} гр. / ${qStatus.maxCoaches} Coach)`
         : `Бессрочный базовый доступ (${qCfg.baseMaxGroups} гр. / ${qCfg.baseMaxCoaches} Coach)`;
     } else if (effectiveStatus === 'active') {
+      const cycleTitle = planCycle === 'year' ? 'Годовой тариф' : 'Тариф На 1 месяц';
       purchasedSummary = extraPackages > 0
-        ? `База (${qCfg.baseMaxGroups} гр./${qCfg.baseMaxCoaches} Coach) + ${extraPackages} доп. пак. (+${extraSlots}/+${extraSlots})`
-        : `Базовая подписка (${qCfg.baseMaxGroups} гр. и ${qCfg.baseMaxCoaches} Coach)`;
+        ? `${cycleTitle} (${qCfg.baseMaxGroups} гр./${qCfg.baseMaxCoaches} Coach) + ${extraPackages} доп. пак. (+${extraSlots}/+${extraSlots})`
+        : `${cycleTitle} (${qCfg.baseMaxGroups} гр. и ${qCfg.baseMaxCoaches} Coach)`;
     } else if (effectiveStatus === 'trial') {
       purchasedSummary = extraPackages > 0
         ? `Пробный период + ${extraPackages} доп. пак. (+${extraSlots}/+${extraSlots})`
@@ -1898,6 +2022,10 @@ export function getOwnerDashboardData(db) {
     const billingInfo = {
       source,
       sourceLabel,
+      planCycle,
+      planLabel,
+      planBaseCents,
+      planBaseFormatted: formatEuroCents(planBaseCents) || (planCycle === 'month' ? monthlyPriceLabelVal : priceLabelVal),
       productId: qRec.storeProductId || bind?.productId || '',
       storeTier,
       extraPackages,
@@ -1974,9 +2102,15 @@ export function getOwnerDashboardData(db) {
 
   const distCfg = getAppDistributionConfig(db);
   const paidCoachesCount = coaches.filter(c => c.status === 'active' || c.status === 'lifetime').length;
+  const annualCoachesCount = coaches.filter(c => c.status === 'active' && c.billingInfo?.planCycle === 'year').length;
+  const monthlyCoachesCount = coaches.filter(c => c.status === 'active' && c.billingInfo?.planCycle === 'month').length;
   const trialCoachesCount = coaches.filter(c => c.status === 'trial').length;
   const inactiveCoachesCount = coaches.filter(c => c.status === 'expired' || c.status === 'blocked').length;
-  const baseSubGrossCents = paidCoachesCount * basePriceCents;
+  const baseSubGrossCents = coaches.reduce((sum, c) => {
+    if (c.status === 'active') return sum + Math.max(0, Number(c.billingInfo?.planBaseCents ?? basePriceCents));
+    if (c.status === 'lifetime') return sum + basePriceCents;
+    return sum;
+  }, 0);
   const baseSubFeeCents = Math.round(baseSubGrossCents * (qCfg.storeFeePercent / 100));
   const baseSubNetCents = Math.max(0, baseSubGrossCents - baseSubFeeCents);
   const totalExtraSlots = coaches.reduce((acc, c) => acc + Math.max(0, Number(c.extraSlots || 0)), 0);
@@ -2010,9 +2144,12 @@ export function getOwnerDashboardData(db) {
       totalDownloads: apkDownloads + pwaInstalls,
       totalCoaches: coaches.length,
       paidCoaches: paidCoachesCount,
+      annualCoaches: annualCoachesCount,
+      monthlyCoaches: monthlyCoachesCount,
       trialCoaches: trialCoachesCount,
       inactiveCoaches: inactiveCoachesCount,
       basePriceCents,
+      monthlyBaseCents,
       storeFeePercent: qCfg.storeFeePercent,
       baseSubGrossCents,
       baseSubFeeCents,
@@ -2044,6 +2181,8 @@ export function getOwnerDashboardData(db) {
     settings: {
       defaultTrialDays: getSetting(db, 'default_trial_days', '14'),
       priceLabel: priceLabelVal,
+      annualPriceLabel: priceLabelVal,
+      monthlyPriceLabel: monthlyPriceLabelVal,
       storeFeePercent: String(qCfg.storeFeePercent),
       extraSlotPeriod: qCfg.extraSlotPeriod,
       paymentContact: getSetting(db, 'payment_contact', ''),
@@ -2077,6 +2216,7 @@ export function getOwnerDashboardData(db) {
         mobile: { statOrder: mStat, tileOrder: mTile }
       };
     })(),
+    ownerBroadcast: getOwnerAdminBroadcast(db),
     legalAds,
     moderationReports,
     addonOrders: enrichedOrders,

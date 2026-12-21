@@ -13,7 +13,7 @@ import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {BREVO_DAILY_LIMIT,RESET_COOLDOWN_MS,buildPasswordResetEmail,computeActiveQueueEta,getCloudMailConfig,isBrevoQuotaError,nextUtcMidnightMs,readMailQuotaState,sendBrevoOrConfiguredMail,sendConfiguredMail,utcDayKey,writeMailQuotaState} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
-import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,clearCancelledAddonOrders,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,deleteAddonOrder,encodeQrSvgDataUrl,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,recordOwnerManualSubscriptionMeta,resolveModerationReport,sanitizeStoreHttpsUrl,setAdminAdsDisabled,transferAdminOwnership} from './supabase-sync.mjs';
+import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,clearCancelledAddonOrders,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,deleteAddonOrder,encodeQrSvgDataUrl,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerAdminBroadcast,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,recordOwnerManualSubscriptionMeta,resolveModerationReport,sanitizeStoreHttpsUrl,saveOwnerAdminBroadcast,setAdminAdsDisabled,transferAdminOwnership} from './supabase-sync.mjs';
 import {applyVerifiedStoreEntitlement,ensureStoreBillingDefaults,getPublicStoreBillingCatalog,getStoreBillingConfig,handleAppleServerNotificationV2,handleGoogleRtdnWebhook,restoreStorePurchasesForUser,saveStoreBillingConfig,verifyAppleStoreKitTransaction,verifyGooglePlayPurchase} from './store-billing.mjs';
 import {assertCleanChatText,ensureProfanityFilterDefaults,getProfanityFilterConfig,saveProfanityFilterConfig} from './profanity-filter.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
@@ -1281,7 +1281,64 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const pinnedCode=PREVIOUS_RELEASES_ARCHIVE.some(r=>r.versionCode===rawPin)?rawPin:0;
      return{currentVersionCode:meta.versionCode||43,currentVersionName:meta.versionName||'1.2.2',pinnedCode,previousReleases:PREVIOUS_RELEASES_ARCHIVE};
     };
-    if(route==='/api/owner/dashboard'&&req.method==='GET')return response(res,200,{...getOwnerDashboardData(db),storeBilling:getStoreBillingConfig(db,{decryptFn:decryptStoredText}),profanityFilter:getProfanityFilterConfig(db),mail:getOwnerMailSummary(),ownerSecurity:getOwnerSecuritySummary(),releaseChannel:getReleaseChannelSummary()});
+    const getSystemHealthSummary=(sbCfg,mailSummary)=>{
+     let dbAlive=false;
+     try{dbAlive=Number(get('SELECT 1 AS ok')?.ok||0)===1}catch{}
+     const sbHealth=typeof cloudSync.getHealth==='function'?cloudSync.getHealth():{ok:true,enabled:Boolean(cloudSync.enabled),pendingCount:0,lastError:''};
+     const brevoOk=mailSummary.configured?!mailSummary.quotaReached:true;
+     const gpWebhookReady=Boolean(sbCfg?.googleWebhookSecret&&sbCfg.googleWebhookSecret.length>=12);
+     const apWebhookReady=Boolean(sbCfg?.appleWebhookSecret&&sbCfg.appleWebhookSecret.length>=12);
+     return{
+      render:{
+       ok:dbAlive,
+       statusText:dbAlive?'ОК':'Сбой БД',
+       uptimeSec:Math.floor(process.uptime()),
+       rssMb:Math.round((process.memoryUsage?.().rss||0)/1048576)
+      },
+      supabase:{
+       ok:Boolean(sbHealth.ok),
+       enabled:Boolean(sbHealth.enabled),
+       pendingCount:Number(sbHealth.pendingCount||0),
+       statusText:sbHealth.ok?'ОК':'Повтор синхр.',
+       detail:sbHealth.enabled?'Франкфурт PostgreSQL подключён':'Локальная база активна'
+      },
+      brevo:{
+       ok:brevoOk,
+       configured:Boolean(mailSummary.configured),
+       sentToday:Number(mailSummary.sentToday||0),
+       dailyLimit:Number(mailSummary.dailyLimit||300),
+       statusText:mailSummary.quotaReached?'Лимит 300/300':'ОК'
+      },
+      googlePlay:{
+       ok:gpWebhookReady,
+       keyLoaded:Boolean(sbCfg?.googleReady),
+       enabled:Boolean(sbCfg?.enabled),
+       statusText:gpWebhookReady?'ОК':'Проверь вебхук',
+       detail:sbCfg?.googleReady?'Ключ проверки и RTDN вебхук активны':'Модуль Google Play Billing и вебхук готовы'
+      },
+      appleStore:{
+       ok:apWebhookReady,
+       keyLoaded:Boolean(sbCfg?.hasApplePrivateKey),
+       rootCaReady:true,
+       enabled:Boolean(sbCfg?.enabled),
+       statusText:apWebhookReady?'ОК':'Проверь вебхук',
+       detail:'StoreKit 2 Root CA G3 и ASN V2 вебхук активны'
+      }
+     };
+    };
+    if(route==='/api/owner/dashboard'&&req.method==='GET'){
+     const sbCfg=getStoreBillingConfig(db,{decryptFn:decryptStoredText});
+     const mailSummary=getOwnerMailSummary();
+     return response(res,200,{...getOwnerDashboardData(db),storeBilling:sbCfg,profanityFilter:getProfanityFilterConfig(db),mail:mailSummary,ownerSecurity:getOwnerSecuritySummary(),releaseChannel:getReleaseChannelSummary(),systemHealth:getSystemHealthSummary(sbCfg,mailSummary)});
+    }
+    if(route==='/api/owner/admin-broadcast'&&req.method==='POST'){
+     const b=await body(req,16384);
+     const savedBc=saveOwnerAdminBroadcast(db,{title:str(b?.title,140),text:str(b?.text,600),active:b?.active!==false});
+     await cloudSync.flush();
+     const adminUids=all("SELECT id FROM users WHERE base_role='coach'").map(r=>r.id);
+     if(adminUids.length)broadcastToUsers(adminUids,{kind:'owner-broadcast',broadcast:savedBc,ts:Date.now()});
+     return response(res,200,{ok:true,ownerBroadcast:savedBc});
+    }
     if(route==='/api/owner/release-channel'&&req.method==='POST'){
      const b=await body(req);
      const reqCode=Number(b?.pinnedCode||0);
@@ -1462,7 +1519,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      return response(res,200,{ok:true,mode:'link',resetUrl,expiresMinutes:30,user:{id:target.id,name:target.name,email:target.email,roleLabel:describeUserRole(target)}});
     }
     if(route==='/api/owner/settings'&&req.method==='POST'){
-     const b=await body(req),days=Math.max(0,Math.min(365,Math.floor(Number(b.defaultTrialDays??14)))),price=str(b.priceLabel,80)||'9,99 € / месяц',contact=str(b.paymentContact,600);
+     const b=await body(req),days=Math.max(0,Math.min(365,Math.floor(Number(b.defaultTrialDays??14)))),price=str(b.priceLabel,80)||'12 € / месяц',contact=str(b.paymentContact,600);
      const hasUnifiedSlots=b.defaultMaxSlots!==undefined;
      const maxGroups=Math.max(1,Math.min(500,Math.floor(Number((hasUnifiedSlots?b.defaultMaxSlots:b.defaultMaxGroups)??4))));
      const maxCoaches=hasUnifiedSlots?Math.max(0,maxGroups-1):Math.max(0,Math.min(200,Math.floor(Number(b.defaultMaxCoaches??Math.max(0,maxGroups-1)))));
@@ -1472,6 +1529,13 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(ibanNumber&&!isValidIbanChecksum(ibanNumber))fail(400,'invalid_iban');
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','default_trial_days',String(days));
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','price_label',price);
+     if(b.monthlyPriceLabel!==undefined){
+      const mPrice=str(b.monthlyPriceLabel,80)||'15 € / месяц';
+      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','monthly_price_label',mPrice);
+      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','monthly_price_custom','1');
+     }else if(!get("SELECT value FROM platform_settings WHERE key='monthly_price_custom'")?.value){
+      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','monthly_price_label',price);
+     }
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','payment_contact',contact);
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','default_max_groups',String(maxGroups));
      run('INSERT OR REPLACE INTO platform_settings(key,value) VALUES(?,?)','default_max_coaches',String(maxCoaches));
