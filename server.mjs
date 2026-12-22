@@ -103,6 +103,7 @@ const assets={
  '/owner-releases/v11/owner.js':'owner-releases/v11/owner.js',
  '/owner-releases/v10/owner.js':'owner-releases/v10/owner.js'
 };
+const WEB_BUILD_VERSION='20261222g';
 const OWNER_PANEL_CURRENT_RELEASE={versionCode:13,versionName:'1.3.0',date:'22.12.2026'};
 const OWNER_PANEL_PREVIOUS_RELEASES=[
  {versionCode:12,versionName:'1.2.9',date:'21.12.2026',title:'Единый центр «Мои приложения»'},
@@ -1033,7 +1034,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     const meta=readApkVersionMeta(downloadAPK);
     const rawPin=Number(get("SELECT value FROM platform_settings WHERE key='owner_pinned_release_code'")?.value||0);
     const ownerPinnedReleaseCode=PREVIOUS_RELEASES_ARCHIVE.some(r=>r.versionCode===rawPin)?rawPin:0;
-    return response(res,200,{ok:true,available:meta.available,versionCode:meta.versionCode,versionName:meta.versionName,packageName:meta.packageName||dist.androidPackage,size:meta.size,updatedAt:meta.updatedAt,apkUrl:meta.available?'/download/StepTogether.apk':'',googlePlayUrl:dist.googlePlayUrl||'',appleStoreUrl:dist.appleStoreUrl||'',macStoreUrl:dist.macStoreUrl||'',previousReleases:PREVIOUS_RELEASES_ARCHIVE,ownerPinnedReleaseCode});
+    return response(res,200,{ok:true,webBuild:WEB_BUILD_VERSION,available:meta.available,versionCode:meta.versionCode,versionName:meta.versionName,packageName:meta.packageName||dist.androidPackage,size:meta.size,updatedAt:meta.updatedAt,apkUrl:meta.available?'/download/StepTogether.apk':'',googlePlayUrl:dist.googlePlayUrl||'',appleStoreUrl:dist.appleStoreUrl||'',macStoreUrl:dist.macStoreUrl||'',previousReleases:PREVIOUS_RELEASES_ARCHIVE,ownerPinnedReleaseCode});
    }
    if(route==='/api/subscription-plan'&&req.method==='GET')return response(res,200,getPublicSubscriptionPlan(db));
    if(route==='/api/legal-info'&&req.method==='GET'){
@@ -2426,7 +2427,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       return response(res,200,{...state,data:filteredData,appLang:effLang,autoTranslate,appearance,coachSubscription});
      }
      const translations=autoTranslate&&effLang&&state?.data?await buildStateTranslationsMap(db,state.data,effLang,user.id):{};
-     return response(res,200,{...state,appLang:effLang,autoTranslate,translations,appearance,coachSubscription});
+     return response(res,200,{...state,webBuild:WEB_BUILD_VERSION,appLang:effLang,autoTranslate,translations,appearance,coachSubscription});
     }
     if(route==='/api/messages'&&req.method==='POST'){
      const b=await body(req,32768);
