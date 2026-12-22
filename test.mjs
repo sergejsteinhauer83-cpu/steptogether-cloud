@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261222i'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261222j'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -3630,8 +3630,8 @@ try{
     fetch(base+'/app/server.css').then(r=>r.text())
    ]);
    assert.ok(bridgeSrc36.includes('ST_CLIENT_WEB_BUILD')&&bridgeSrc36.includes('maybeHotReloadNewWebBuild')&&bridgeSrc36.includes("meta.kind==='chat-receipt'")&&bridgeSrc36.includes('isChatMsgPendingSend'),'Section 36a: bridge.js implements automatic webBuild JS hot-reload and live SSE chat-receipt handling');
-   assert.ok(appSrc36.includes('renderOwnMsgDeliveryStatusHtml')&&appSrc36.includes('SVG_MSG_TICK_SINGLE')&&appSrc36.includes('SVG_MSG_TICK_DOUBLE')&&appSrc36.includes('ST_MSG_TICK_LABELS'),'Section 36b: app.js renders vector single/double checkmarks across 31 languages');
-   assert.ok(srvCss36.includes('.msg-delivery-ticks.is-read')&&srvCss36.includes('#15803d')&&srvCss36.includes('#4ade80'),'Section 36c: server.css styles high-contrast green read checkmarks across light, green, and dark themes');
+   assert.ok(appSrc36.includes('renderOwnMsgDeliveryStatusHtml')&&appSrc36.includes('msg-bubble-foot')&&appSrc36.includes('width="10" height="8"')&&appSrc36.includes('width="13" height="8"')&&appSrc36.includes('ST_MSG_TICK_LABELS'),'Section 36b: app.js renders compact bottom-right vector single/double checkmarks across 31 languages');
+   assert.ok(srvCss36.includes('.msg-bubble-foot')&&srvCss36.includes('.msg-delivery-ticks.is-delivered')&&srvCss36.includes('background: none !important')&&srvCss36.includes('border: 0 !important')&&srvCss36.includes('#15803d')&&srvCss36.includes('#22c55e'),'Section 36c: server.css places compact borderless grey/green checkmarks strictly in bottom-right corner across all 11 themes');
 
    const coach36=await request('register',{body:{name:'Coach Tick 36',email:'coach36@tick.test',password:'StageDance123!'}});
    assert.equal(coach36.status,200,'Section 36d: coach registered');

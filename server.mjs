@@ -103,7 +103,7 @@ const assets={
  '/owner-releases/v11/owner.js':'owner-releases/v11/owner.js',
  '/owner-releases/v10/owner.js':'owner-releases/v10/owner.js'
 };
-const WEB_BUILD_VERSION='20261222i';
+const WEB_BUILD_VERSION='20261222j';
 const OWNER_PANEL_CURRENT_RELEASE={versionCode:13,versionName:'1.3.0',date:'22.12.2026'};
 const OWNER_PANEL_PREVIOUS_RELEASES=[
  {versionCode:12,versionName:'1.2.9',date:'21.12.2026',title:'Единый центр «Мои приложения»'},
