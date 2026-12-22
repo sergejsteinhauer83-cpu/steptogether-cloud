@@ -1030,6 +1030,19 @@ export function getQuotaConfig(db) {
   };
 }
 
+function sanitizeOwnerGiftNotice(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim().slice(0, 64);
+  if (!id) return null;
+  return {
+    id,
+    days: Math.max(1, Math.min(365, Math.trunc(Number(raw.days || 30)))),
+    expiresAt: Math.max(0, Number(raw.expiresAt || 0)),
+    note: String(raw.note || '').trim().slice(0, 400),
+    createdAt: Math.max(0, Number(raw.createdAt || 0))
+  };
+}
+
 export function getAdminQuotaRecord(db, adminId) {
   const fallback = {
     extraGroups: 0,
@@ -1045,6 +1058,9 @@ export function getAdminQuotaRecord(db, adminId) {
     firstPaidAt: 0,
     lastPaidAt: 0,
     paidSource: '',
+    giftedMonthsCount: 0,
+    lastGiftedAt: 0,
+    lastGiftNotice: null,
     lastUnlockedAt: 0,
     lastUnlockedKind: '',
     lastUnlockedMax: 0,
@@ -1069,6 +1085,9 @@ export function getAdminQuotaRecord(db, adminId) {
       firstPaidAt: Number(parsed?.firstPaidAt || 0),
       lastPaidAt: Number(parsed?.lastPaidAt || 0),
       paidSource: String(parsed?.paidSource || '').slice(0, 30),
+      giftedMonthsCount: Math.max(0, Math.trunc(Number(parsed?.giftedMonthsCount || 0))),
+      lastGiftedAt: Number(parsed?.lastGiftedAt || 0),
+      lastGiftNotice: sanitizeOwnerGiftNotice(parsed?.lastGiftNotice),
       lastUnlockedAt: Number(parsed?.lastUnlockedAt || 0),
       lastUnlockedKind: String(parsed?.lastUnlockedKind || ''),
       lastUnlockedMax: Number(parsed?.lastUnlockedMax || 0),
@@ -1095,6 +1114,9 @@ export function saveAdminQuotaRecord(db, adminId, rec) {
     firstPaidAt: Number(rec?.firstPaidAt || 0),
     lastPaidAt: Number(rec?.lastPaidAt || 0),
     paidSource: String(rec?.paidSource || '').slice(0, 30),
+    giftedMonthsCount: Math.max(0, Math.trunc(Number(rec?.giftedMonthsCount || 0))),
+    lastGiftedAt: Number(rec?.lastGiftedAt || 0),
+    lastGiftNotice: sanitizeOwnerGiftNotice(rec?.lastGiftNotice),
     lastUnlockedAt: Number(rec?.lastUnlockedAt || 0),
     lastUnlockedKind: String(rec?.lastUnlockedKind || ''),
     lastUnlockedMax: Number(rec?.lastUnlockedMax || 0),
@@ -1387,6 +1409,148 @@ export function recordOwnerManualSubscriptionMeta(db, adminId, action, now = Dat
     }
     saveAdminQuotaRecord(db, adminId, rec);
   }
+}
+
+export function giftAdminFreeMonth(db, {
+  mode = 'single',
+  userId = '',
+  days = 30,
+  note = '',
+  now = Date.now()
+} = {}) {
+  const cleanMode = ['single', 'loyal_1yr', 'all_active'].includes(mode) ? mode : 'single';
+  const cleanDays = Math.max(1, Math.min(365, Math.trunc(Number(days || 30))));
+  const cleanNote = String(note || '').trim().slice(0, 400);
+  const targetUid = String(userId || '').trim();
+
+  const bindByUser = new Map();
+  const bindRows = db.prepare("SELECT key, value FROM platform_settings WHERE key LIKE 'iap_bind:%'").all();
+  for (const r of bindRows) {
+    try {
+      const b = JSON.parse(r.value);
+      if (b && b.userId && b.kind === 'admin_sub') {
+        const prev = bindByUser.get(b.userId);
+        if (!prev || Number(b.expiresAtMs || 0) >= Number(prev.bind.expiresAtMs || 0)) {
+          bindByUser.set(b.userId, { key: r.key, bind: b });
+        }
+      }
+    } catch {}
+  }
+
+  const allCoaches = db.prepare(`
+    SELECT u.id, u.email, u.name, u.created_at,
+           s.status, s.expires_at, s.note, s.updated_at
+    FROM users u
+    LEFT JOIN coach_subscriptions s ON s.user_id = u.id
+    WHERE u.base_role = 'coach'
+    ORDER BY u.created_at ASC
+  `).all();
+
+  let matched = [];
+  if (cleanMode === 'single') {
+    const one = allCoaches.find((c) => c.id === targetUid);
+    if (!one) throw Object.assign(new Error('not_found'), { status: 404 });
+    if (one.status === 'lifetime') throw Object.assign(new Error('already_lifetime'), { status: 400 });
+    matched = [one];
+  } else if (cleanMode === 'loyal_1yr') {
+    matched = allCoaches.filter((c) => {
+      if (c.status === 'blocked' || c.status === 'lifetime') return false;
+      const qRec = getAdminQuotaRecord(db, c.id);
+      const bindEntry = bindByUser.get(c.id);
+      const anchors = [
+        Number(c.created_at || 0),
+        Number(qRec.storeStartedAt || 0),
+        Number(bindEntry?.bind?.startedAtMs || 0),
+        Number(qRec.firstPaidAt || 0)
+      ].filter((ts) => ts > 0);
+      if (!anchors.length) return false;
+      const earliest = Math.min(...anchors);
+      return (now - earliest) >= 365 * 86400000;
+    });
+  } else {
+    matched = allCoaches.filter((c) => {
+      if (c.status === 'blocked' || c.status === 'lifetime') return false;
+      if (!c.status) return true; // freshly created coach eligible for trial
+      if (c.expires_at && Number(c.expires_at) <= now) return false;
+      return c.status === 'active' || c.status === 'trial';
+    });
+  }
+
+  const recipients = [];
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const c of matched) {
+      let curSub = db.prepare('SELECT * FROM coach_subscriptions WHERE user_id = ?').get(c.id);
+      if (!curSub) {
+        createInitialCoachSubscription(db, c.id);
+        curSub = db.prepare('SELECT * FROM coach_subscriptions WHERE user_id = ?').get(c.id);
+      }
+      if (curSub?.status === 'lifetime') continue;
+      const qRec = getAdminQuotaRecord(db, c.id);
+      const bindEntry = bindByUser.get(c.id) || null;
+      const prevExpiresAt = Math.max(Number(curSub?.expires_at || 0), Number(qRec.storeExpiresAt || 0));
+      const baseMs = prevExpiresAt > now ? prevExpiresAt : now;
+      const newExpiresAt = baseMs + cleanDays * 86400000;
+      const giftId = `gift-${now.toString(36)}-${randomBytes(3).toString('hex')}`;
+      const giftNotice = {
+        id: giftId,
+        days: cleanDays,
+        expiresAt: newExpiresAt,
+        note: cleanNote,
+        createdAt: now
+      };
+      const subNote = `🎁 Подарок +${cleanDays} дн.${cleanNote ? ' · ' + cleanNote : ''}`.slice(0, 220);
+      db.prepare('INSERT OR REPLACE INTO coach_subscriptions(user_id, status, expires_at, note, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .run(c.id, 'active', newExpiresAt, subNote, now);
+
+      qRec.giftedMonthsCount = Math.max(0, Number(qRec.giftedMonthsCount || 0)) + 1;
+      qRec.lastGiftedAt = now;
+      if (!qRec.firstPaidAt) qRec.firstPaidAt = Number(c.created_at || 0) || now;
+      if (!qRec.planCycle) qRec.planCycle = 'month';
+      if (!qRec.paidSource) qRec.paidSource = 'owner';
+      const prevStoreExpiryMs = Number(qRec.storeExpiresAt || bindEntry?.bind?.expiresAtMs || 0);
+      if (prevStoreExpiryMs > 0) {
+        qRec.storeExpiresAt = Math.max(prevStoreExpiryMs, newExpiresAt);
+      }
+      qRec.lastGiftNotice = giftNotice;
+      saveAdminQuotaRecord(db, c.id, qRec);
+
+      if (bindEntry?.bind) {
+        const updatedBind = {
+          ...bindEntry.bind,
+          expiresAtMs: Math.max(Number(bindEntry.bind.expiresAtMs || 0), newExpiresAt),
+          updatedAt: now
+        };
+        setSetting(db, bindEntry.key, JSON.stringify(updatedBind));
+      }
+
+      recipients.push({
+        userId: c.id,
+        name: c.name,
+        email: c.email,
+        prevExpiresAt,
+        newExpiresAt,
+        giftedMonthsCount: qRec.giftedMonthsCount,
+        giftNotice,
+        storePlatform: qRec.storePlatform || bindEntry?.bind?.platform || '',
+        storeProductId: qRec.storeProductId || bindEntry?.bind?.productId || '',
+        purchaseToken: bindEntry?.bind?.purchaseToken || '',
+        prevStoreExpiryMs
+      });
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  return {
+    ok: true,
+    mode: cleanMode,
+    days: cleanDays,
+    giftedCount: recipients.length,
+    recipients
+  };
 }
 
 export function getOwnerAdminBroadcast(db) {
@@ -1729,6 +1893,9 @@ export function transferAdminOwnership(db, {
         firstPaidAt: mergedFirstPaid,
         lastPaidAt: Math.max(Number(srcQuota.lastPaidAt || 0), Number(dstQuota.lastPaidAt || 0)),
         paidSource: srcQuota.paidSource || dstQuota.paidSource || '',
+        giftedMonthsCount: Math.max(0, Number(dstQuota.giftedMonthsCount || 0) + Number(srcQuota.giftedMonthsCount || 0)),
+        lastGiftedAt: Math.max(Number(srcQuota.lastGiftedAt || 0), Number(dstQuota.lastGiftedAt || 0)),
+        lastGiftNotice: srcQuota.lastGiftNotice || dstQuota.lastGiftNotice || null,
         lastUnlockedAt: srcQuota.lastUnlockedAt || dstQuota.lastUnlockedAt || now
       });
     }
@@ -1942,6 +2109,7 @@ export function evaluateCoachSubscription(db, user) {
   const paymentContact = getSetting(db, 'payment_contact', '');
   const qRec = getAdminQuotaRecord(db, user.id);
   const ownerBroadcast = getOwnerAdminBroadcast(db);
+  const ownerGiftNotice = qRec.lastGiftNotice || null;
   const startedAt = Number(qRec.storeStartedAt || qRec.firstPaidAt || sub.updated_at || user.created_at || 0);
   let planCycle = 'trial';
   if (sub.status === 'lifetime') {
@@ -1958,7 +2126,7 @@ export function evaluateCoachSubscription(db, user) {
   const activePriceLabel = planCycle === 'month' ? monthlyPriceLabel : annualPriceLabel;
 
   if (sub.status === 'lifetime') {
-    return { allowed: true, status: 'lifetime', planCycle: 'lifetime', startedAt, expiresAt: null, daysLeft: null, priceLabel: annualPriceLabel, annualPriceLabel, monthlyPriceLabel, activePriceLabel, paymentContact, ownerBroadcast };
+    return { allowed: true, status: 'lifetime', planCycle: 'lifetime', startedAt, expiresAt: null, daysLeft: null, priceLabel: annualPriceLabel, annualPriceLabel, monthlyPriceLabel, activePriceLabel, paymentContact, ownerBroadcast, ownerGiftNotice };
   }
   if (sub.status === 'blocked') {
     return {
@@ -1991,7 +2159,7 @@ export function evaluateCoachSubscription(db, user) {
     };
   }
   const daysLeft = sub.expires_at ? Math.max(1, Math.ceil((sub.expires_at - now) / 86400000)) : null;
-  return { allowed: true, status: sub.status, planCycle, startedAt, expiresAt: sub.expires_at, daysLeft, priceLabel: annualPriceLabel, annualPriceLabel, monthlyPriceLabel, activePriceLabel, paymentContact, ownerBroadcast };
+  return { allowed: true, status: sub.status, planCycle, startedAt, expiresAt: sub.expires_at, daysLeft, priceLabel: annualPriceLabel, annualPriceLabel, monthlyPriceLabel, activePriceLabel, paymentContact, ownerBroadcast, ownerGiftNotice };
 }
 
 export function recordDownload(db, kind, userAgent = '') {
@@ -2176,11 +2344,27 @@ export function getOwnerDashboardData(db) {
       totalOrdersPaidFormatted: formatEuroCents(totalOrdersPaidCents) || '0 €'
     };
 
+    const tenureAnchors = [
+      Number(c.created_at || 0),
+      Number(startedAt || 0),
+      Number(qRec.firstPaidAt || 0)
+    ].filter((ts) => ts > 0);
+    const tenureStartAt = tenureAnchors.length ? Math.min(...tenureAnchors) : now;
+    const tenureDays = Math.max(0, Math.floor((now - tenureStartAt) / 86400000));
+    const isOneYearMember = tenureDays >= 365;
+    const giftedMonthsCount = Math.max(0, Number(qRec.giftedMonthsCount || 0));
+    const lastGiftedAt = Number(qRec.lastGiftedAt || 0);
+
     return {
       id: c.id,
       email: c.email,
       name: c.name,
       createdAt: c.created_at || 0,
+      tenureStartAt,
+      tenureDays,
+      isOneYearMember,
+      giftedMonthsCount,
+      lastGiftedAt,
       status: effectiveStatus,
       expiresAt: c.expires_at || null,
       note: c.note || '',
@@ -2280,6 +2464,9 @@ export function getOwnerDashboardData(db) {
       monthlyCoaches: monthlyCoachesCount,
       trialCoaches: trialCoachesCount,
       inactiveCoaches: inactiveCoachesCount,
+      oneYearCoaches: coaches.filter((c) => c.isOneYearMember && c.status !== 'blocked' && c.status !== 'lifetime').length,
+      giftEligibleActiveCoaches: coaches.filter((c) => c.status === 'active' || c.status === 'trial').length,
+      totalGiftedMonths: coaches.reduce((sum, c) => sum + Number(c.giftedMonthsCount || 0), 0),
       basePriceCents,
       monthlyBaseCents,
       storeFeePercent: qCfg.storeFeePercent,

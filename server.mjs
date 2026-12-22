@@ -13,8 +13,8 @@ import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {BREVO_DAILY_LIMIT,RESET_COOLDOWN_MS,buildPasswordResetEmail,computeActiveQueueEta,getCloudMailConfig,isBrevoQuotaError,nextUtcMidnightMs,readMailQuotaState,sendBrevoOrConfiguredMail,sendConfiguredMail,utcDayKey,writeMailQuotaState} from './registration-mail.mjs';
 import {ensureAssetsUnpacked} from './unpack-assets.mjs';
-import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,clearCancelledAddonOrders,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,deleteAddonOrder,deleteOwnerAppEntry,encodeQrSvgDataUrl,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerAdminBroadcast,getOwnerAppsRegistry,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,recordOwnerManualSubscriptionMeta,resolveModerationReport,sanitizeStoreHttpsUrl,saveOwnerAdminBroadcast,saveOwnerAppEntry,saveOwnerAppsOrder,setAdminAdsDisabled,transferAdminOwnership} from './supabase-sync.mjs';
-import {applyVerifiedStoreEntitlement,ensureStoreBillingDefaults,getPublicStoreBillingCatalog,getStoreBillingConfig,handleAppleServerNotificationV2,handleGoogleRtdnWebhook,restoreStorePurchasesForUser,saveStoreBillingConfig,verifyAppleStoreKitTransaction,verifyGooglePlayPurchase} from './store-billing.mjs';
+import {DEFAULT_OWNER_EMAIL,DEFAULT_OWNER_STAT_ORDER,DEFAULT_OWNER_TILE_ORDER,adjustAdminQuotaManual,cancelAddonOrder,claimAddonOrderSent,clearCancelledAddonOrders,createInitialCoachSubscription,createModerationReport,createOrReuseAddonOrder,createSupabaseSync,deleteAddonOrder,deleteOwnerAppEntry,encodeQrSvgDataUrl,evaluateCoachSubscription,fulfillAddonOrder,getAddonOrderForUser,getAdminQuotaStatus,getAppDistributionConfig,getLegalAndAdsConfig,getOwnerAdminBroadcast,getOwnerAppsRegistry,getOwnerDashboardData,getPublicSubscriptionPlan,getQuotaConfig,getUserAdFreeRecord,grantUserAdFreeDays,giftAdminFreeMonth,initCloudSchema,isAdminAdsDisabled,isExistingAssistantOfOwner,isValidIbanChecksum,normalizeExtraSlotPeriod,normalizeIban,normalizeOwnerOrder,processIncomingBankTransactions,recordAdEvent,recordDownload,recordOwnerManualSubscriptionMeta,resolveModerationReport,sanitizeStoreHttpsUrl,saveOwnerAdminBroadcast,saveOwnerAppEntry,saveOwnerAppsOrder,setAdminAdsDisabled,transferAdminOwnership} from './supabase-sync.mjs';
+import {applyVerifiedStoreEntitlement,deferGooglePlaySubscriptionDays,ensureStoreBillingDefaults,getPublicStoreBillingCatalog,getStoreBillingConfig,handleAppleServerNotificationV2,handleGoogleRtdnWebhook,restoreStorePurchasesForUser,saveStoreBillingConfig,verifyAppleStoreKitTransaction,verifyGooglePlayPurchase} from './store-billing.mjs';
 import {assertCleanChatText,ensureProfanityFilterDefaults,getProfanityFilterConfig,saveProfanityFilterConfig} from './profanity-filter.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url)),scrypt=promisify(derive);
 const digest=v=>createHash('sha256').update(v).digest('hex'),id=()=>randomUUID(),token=()=>randomBytes(32).toString('base64url');
@@ -97,8 +97,18 @@ const assets={
  '/releases/manifest.json':'releases/manifest.json',
  '/releases/v42/app.js':'releases/v42/app.js','/releases/v42/bridge.js':'releases/v42/bridge.js','/releases/v42/themes.js':'releases/v42/themes.js','/releases/v42/server.css':'releases/v42/server.css','/releases/v42/i18n.js':'releases/v42/i18n.js','/releases/v42/auth-locales.js':'releases/v42/auth-locales.js',
  '/releases/v41/app.js':'releases/v41/app.js','/releases/v41/bridge.js':'releases/v41/bridge.js','/releases/v41/themes.js':'releases/v41/themes.js','/releases/v41/server.css':'releases/v41/server.css','/releases/v41/i18n.js':'releases/v41/i18n.js','/releases/v41/auth-locales.js':'releases/v41/auth-locales.js',
- '/releases/v40/app.js':'releases/v40/app.js','/releases/v40/bridge.js':'releases/v40/bridge.js','/releases/v40/themes.js':'releases/v40/themes.js','/releases/v40/server.css':'releases/v40/server.css','/releases/v40/i18n.js':'releases/v40/i18n.js','/releases/v40/auth-locales.js':'releases/v40/auth-locales.js'
+ '/releases/v40/app.js':'releases/v40/app.js','/releases/v40/bridge.js':'releases/v40/bridge.js','/releases/v40/themes.js':'releases/v40/themes.js','/releases/v40/server.css':'releases/v40/server.css','/releases/v40/i18n.js':'releases/v40/i18n.js','/releases/v40/auth-locales.js':'releases/v40/auth-locales.js',
+ '/owner-releases/manifest.json':'owner-releases/manifest.json',
+ '/owner-releases/v12/owner.js':'owner-releases/v12/owner.js',
+ '/owner-releases/v11/owner.js':'owner-releases/v11/owner.js',
+ '/owner-releases/v10/owner.js':'owner-releases/v10/owner.js'
 };
+const OWNER_PANEL_CURRENT_RELEASE={versionCode:13,versionName:'1.3.0',date:'22.12.2026'};
+const OWNER_PANEL_PREVIOUS_RELEASES=[
+ {versionCode:12,versionName:'1.2.9',date:'21.12.2026',title:'Единый центр «Мои приложения»'},
+ {versionCode:11,versionName:'1.2.8',date:'21.12.2026',title:'Вариант 5 Executive Pro и 5 систем'},
+ {versionCode:10,versionName:'1.2.7',date:'21.12.2026',title:'Двухколоночный пульт заявок'}
+];
 const contentTypes={'.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8',
  '.html':'text/html; charset=utf-8','.png':'image/png','.webmanifest':'application/manifest+json; charset=utf-8'};
 class Failure extends Error{constructor(status,code,extra=null){super(code);this.status=status;this.extra=extra}}
@@ -898,10 +908,72 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
   if(!groupId||!sseClients.size)return;
   broadcastToUsers(push.getGroupMemberUserIds(groupId),payload,excludeUserId);
  }
+ function formatDateForUserLang(ms,rawLang){
+  const n=Number(ms||0);
+  if(!Number.isFinite(n)||n<=0)return '';
+  const tl=normalizeAppLang(rawLang,'ru');
+  try{
+   return new Intl.DateTimeFormat(tl,{day:'2-digit',month:'2-digit',year:'numeric'}).format(new Date(n));
+  }catch{
+   const d=new Date(n);
+   return `${String(d.getDate()).padStart(2,'0')}.${String(d.getMonth()+1).padStart(2,'0')}.${d.getFullYear()}`;
+  }
+ }
+ async function localizeOwnerBroadcastForLang(bc,rawLang){
+  if(!bc||(!bc.title&&!bc.text))return bc;
+  const tl=normalizeAppLang(rawLang,'ru');
+  if(!bc.active)return{...bc,lang:tl};
+  if(tl==='ru')return{...bc,rawTitle:bc.title,rawText:bc.text,lang:'ru'};
+  const [trTitle,trText]=await Promise.all([
+   bc.title?translateText(db,bc.title,tl,{sourceLang:'ru',forceTranslate:true}):'',
+   bc.text?translateText(db,bc.text,tl,{sourceLang:'ru',forceTranslate:true}):''
+  ]);
+  return{
+   ...bc,
+   rawTitle:bc.title,
+   rawText:bc.text,
+   title:trTitle||bc.title,
+   text:trText||bc.text,
+   lang:tl
+  };
+ }
+ async function localizeOwnerGiftNoticeForLang(gn,rawLang){
+  if(!gn||!gn.id)return null;
+  const tl=normalizeAppLang(rawLang,'ru');
+  const dateStr=formatDateForUserLang(gn.expiresAt,tl);
+  const title=pushText(tl,'ownerGiftTitle');
+  const bodyTxt=pushText(tl,'ownerGiftBodyFmt').replace('{0}',dateStr);
+  const rawNote=String(gn.note||'').trim();
+  const trNote=rawNote?(tl==='ru'?rawNote:(await translateText(db,rawNote,tl,{sourceLang:'ru',forceTranslate:true})||rawNote)):'';
+  return{
+   ...gn,
+   rawNote,
+   title,
+   body:bodyTxt,
+   note:trNote,
+   expiresFormatted:dateStr,
+   lang:tl
+  };
+ }
+ async function localizeCoachSubscriptionForLang(coachSub,rawLang){
+  if(!coachSub)return coachSub;
+  const tl=normalizeAppLang(rawLang,'ru');
+  const [ownerBroadcast,ownerGiftNotice]=await Promise.all([
+   coachSub.ownerBroadcast?localizeOwnerBroadcastForLang(coachSub.ownerBroadcast,tl):coachSub.ownerBroadcast,
+   coachSub.ownerGiftNotice?localizeOwnerGiftNoticeForLang(coachSub.ownerGiftNotice,tl):null
+  ]);
+  return{...coachSub,ownerBroadcast,ownerGiftNotice};
+ }
  function notifyQuotaUnlocked(info){
   if(!info?.userId||info.alreadyPaid||info.unlocked===false)return;
   if(info.kind==='adfree'){
    broadcastToUsers([info.userId],{kind:'adfree-unlocked',untilMs:info.untilMs||0,ts:Date.now()});
+   push.sendToUsers([info.userId],lang=>({
+    title:'✓ '+pushText(lang,'adFreeUnlockedTitle'),
+    body:pushText(lang,'adFreeUnlockedBodyFmt').replace('{0}',formatDateForUserLang(info.untilMs,lang)),
+    url:'/app/',
+    tag:'adfree-'+Date.now()
+   })).catch(()=>{});
    return;
   }
   const isGroup=info.kind!=='coach';
@@ -1281,6 +1353,22 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const pinnedCode=PREVIOUS_RELEASES_ARCHIVE.some(r=>r.versionCode===rawPin)?rawPin:0;
      return{currentVersionCode:meta.versionCode||43,currentVersionName:meta.versionName||'1.2.2',pinnedCode,previousReleases:PREVIOUS_RELEASES_ARCHIVE};
     };
+    const getOwnerPanelReleaseSummary=()=>{
+     const ownerApkMeta=readApkVersionMeta(ownerApkCandidate);
+     const rawPin=Number(get("SELECT value FROM platform_settings WHERE key='owner_panel_pinned_code'")?.value||0);
+     const pinnedOwnerCode=OWNER_PANEL_PREVIOUS_RELEASES.some(r=>r.versionCode===rawPin)?rawPin:0;
+     return{
+      currentVersionCode:OWNER_PANEL_CURRENT_RELEASE.versionCode,
+      currentVersionName:OWNER_PANEL_CURRENT_RELEASE.versionName,
+      currentDate:OWNER_PANEL_CURRENT_RELEASE.date,
+      pinnedOwnerCode,
+      previousReleases:OWNER_PANEL_PREVIOUS_RELEASES,
+      ownerApkAvailable:ownerApkMeta.available,
+      ownerApkVersionCode:ownerApkMeta.versionCode||1,
+      ownerApkVersionName:ownerApkMeta.versionName||'1.0.0',
+      ownerApkSize:ownerApkMeta.size||0
+     };
+    };
     const getSystemHealthSummary=(sbCfg,mailSummary)=>{
      let dbAlive=false;
      try{dbAlive=Number(get('SELECT 1 AS ok')?.ok||0)===1}catch{}
@@ -1329,15 +1417,114 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     if(route==='/api/owner/dashboard'&&req.method==='GET'){
      const sbCfg=getStoreBillingConfig(db,{decryptFn:decryptStoredText});
      const mailSummary=getOwnerMailSummary();
-     return response(res,200,{...getOwnerDashboardData(db),storeBilling:sbCfg,profanityFilter:getProfanityFilterConfig(db),mail:mailSummary,ownerSecurity:getOwnerSecuritySummary(),releaseChannel:getReleaseChannelSummary(),systemHealth:getSystemHealthSummary(sbCfg,mailSummary)});
+     return response(res,200,{...getOwnerDashboardData(db),storeBilling:sbCfg,profanityFilter:getProfanityFilterConfig(db),mail:mailSummary,ownerSecurity:getOwnerSecuritySummary(),releaseChannel:getReleaseChannelSummary(),ownerPanelRelease:getOwnerPanelReleaseSummary(),systemHealth:getSystemHealthSummary(sbCfg,mailSummary)});
+    }
+    if(route==='/api/owner/panel-version'&&req.method==='GET'){
+     return response(res,200,{ok:true,ownerPanelRelease:getOwnerPanelReleaseSummary()});
+    }
+    if(route==='/api/owner/owner-release-channel'&&req.method==='POST'){
+     const b=await body(req);
+     const reqCode=Number(b?.pinnedOwnerCode||0);
+     const cleanCode=OWNER_PANEL_PREVIOUS_RELEASES.some(r=>r.versionCode===reqCode)?reqCode:0;
+     run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('owner_panel_pinned_code',?)",String(cleanCode));
+     await cloudSync.flush();
+     return response(res,200,{ok:true,ownerPanelRelease:getOwnerPanelReleaseSummary()});
     }
     if(route==='/api/owner/admin-broadcast'&&req.method==='POST'){
      const b=await body(req,16384);
      const savedBc=saveOwnerAdminBroadcast(db,{title:str(b?.title,140),text:str(b?.text,600),active:b?.active!==false});
      await cloudSync.flush();
      const adminUids=all("SELECT id FROM users WHERE base_role='coach'").map(r=>r.id);
-     if(adminUids.length)broadcastToUsers(adminUids,{kind:'owner-broadcast',broadcast:savedBc,ts:Date.now()});
+     if(adminUids.length){
+      const locByLang=new Map();
+      const getLocBc=async(rawL)=>{
+       const tl=normalizeAppLang(rawL,'ru');
+       if(!locByLang.has(tl))locByLang.set(tl,await localizeOwnerBroadcastForLang(savedBc,tl));
+       return locByLang.get(tl);
+      };
+      if(sseClients.size){
+       const adminSet=new Set(adminUids);
+       for(const c of sseClients){
+        if(!adminSet.has(c.userId))continue;
+        const cl=c.lang||getUserAppLang(c.userId)||'ru';
+        const locBc=await getLocBc(cl);
+        const frame=`event: sync\ndata: ${JSON.stringify({kind:'owner-broadcast',broadcast:locBc,ts:Date.now()})}\n${SSE_PAD}\n\n`;
+        try{c.res.write(frame)}catch{sseClients.delete(c)}
+       }
+      }
+      if(savedBc.active){
+       const uidsByLang=new Map();
+       for(const uid of adminUids){
+        const ul=normalizeAppLang(getUserAppLang(uid),'ru');
+        if(!uidsByLang.has(ul))uidsByLang.set(ul,[]);
+        uidsByLang.get(ul).push(uid);
+       }
+       for(const [ul,uids] of uidsByLang.entries()){
+        const locBc=await getLocBc(ul);
+        await push.sendToUsers(uids,lang=>{
+         const effL=normalizeAppLang(lang,ul);
+         return{
+          title:'★ '+(locBc.title||pushText(effL,'ownerBroadcastTitle')),
+          body:locBc.text||pushText(effL,'ownerBroadcastTitle'),
+          url:'/app/',
+          tag:'obc-'+(savedBc.id||Date.now())
+         };
+        }).catch(()=>{});
+       }
+      }
+     }
      return response(res,200,{ok:true,ownerBroadcast:savedBc});
+    }
+    if(route==='/api/owner/gift-month'&&req.method==='POST'){
+     const b=await body(req,16384);
+     const mode=str(b?.mode,30)||'single';
+     const userId=str(b?.userId,100);
+     const note=str(b?.note,400);
+     const days=Math.max(1,Math.min(365,Math.trunc(Number(b?.days||30))));
+     const giftRes=giftAdminFreeMonth(db,{mode,userId,days,note});
+     let googleDeferredCount=0;
+     for(const r of giftRes.recipients){
+      if(r.storePlatform==='google'&&r.purchaseToken&&r.storeProductId){
+       const def=await deferGooglePlaySubscriptionDays(db,{
+        productId:r.storeProductId,
+        purchaseToken:r.purchaseToken,
+        currentExpiryMs:r.prevStoreExpiryMs||r.prevExpiresAt,
+        addDays:days
+       },{decryptFn:decryptStoredText});
+       if(def.deferredInGoogle)googleDeferredCount+=1;
+       r.googleDeferred=Boolean(def.deferredInGoogle);
+      }
+     }
+     await cloudSync.flush();
+     const noteByLang=new Map();
+     for(const r of giftRes.recipients){
+      const recLang=normalizeAppLang(getUserAppLang(r.userId),'ru');
+      let locGift=await localizeOwnerGiftNoticeForLang(r.giftNotice,recLang);
+      if(note&&!noteByLang.has(recLang))noteByLang.set(recLang,locGift.note||'');
+      if(sseClients.size){
+       for(const c of sseClients){
+        if(c.userId!==r.userId)continue;
+        const cl=normalizeAppLang(c.lang||recLang,'ru');
+        const cGift=cl===recLang?locGift:(await localizeOwnerGiftNoticeForLang(r.giftNotice,cl));
+        const frame=`event: sync\ndata: ${JSON.stringify({kind:'owner-gift',giftNotice:cGift,expiresAt:r.newExpiresAt,ts:Date.now()})}\n${SSE_PAD}\n\n`;
+        try{c.res.write(frame)}catch{sseClients.delete(c)}
+       }
+      }
+      await push.sendToUsers([r.userId],lang=>{
+       const effL=normalizeAppLang(lang,recLang);
+       const dStr=formatDateForUserLang(r.newExpiresAt,effL);
+       const pTitle='🎁 '+pushText(effL,'ownerGiftTitle');
+       const baseBody=pushText(effL,'ownerGiftBodyFmt').replace('{0}',dStr);
+       const notePart=(effL===recLang?locGift?.note:noteByLang.get(effL))||'';
+       return{
+        title:pTitle,
+        body:notePart?`${baseBody} — ${notePart}`:baseBody,
+        url:'/app/',
+        tag:'gift-'+(r.giftNotice?.id||Date.now())
+       };
+      }).catch(()=>{});
+     }
+     return response(res,200,{...giftRes,googleDeferredCount});
     }
     if(route==='/api/owner/apps'&&req.method==='POST'){
      const b=await body(req,16384);
@@ -1716,18 +1903,33 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const b=await body(req),uid=str(b.userId,100),action=str(b.action,30);
      if(!get("SELECT id FROM users WHERE id=? AND base_role='coach'",uid))fail(404,'not_found');
      const cur=get('SELECT * FROM coach_subscriptions WHERE user_id=?',uid),now=Date.now(),baseTime=cur?.expires_at&&cur.expires_at>now?cur.expires_at:now;
+     let nextExpMs=0;
      if(action==='month'){
-      run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'active',baseTime+30*86400*1000,'Оплачено (+30 дн.)',now);
+      nextExpMs=baseTime+30*86400*1000;
+      run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'active',nextExpMs,'Оплачено (+30 дн.)',now);
       recordOwnerManualSubscriptionMeta(db,uid,'month',now);
      }else if(action==='year'){
-      run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'active',baseTime+365*86400*1000,'Оплачено (+1 год)',now);
+      nextExpMs=baseTime+365*86400*1000;
+      run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'active',nextExpMs,'Оплачено (+1 год)',now);
       recordOwnerManualSubscriptionMeta(db,uid,'year',now);
      }else if(action==='lifetime'){
       run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'lifetime',null,'Бессрочный доступ',now);
       recordOwnerManualSubscriptionMeta(db,uid,'lifetime',now);
      }else if(action==='block')run('INSERT OR REPLACE INTO coach_subscriptions(user_id,status,expires_at,note,updated_at) VALUES(?,?,?,?,?)',uid,'blocked',now,'Отключён владельцем',now);
      else fail(400,'invalid');
-     await cloudSync.flush();return response(res,200,{ok:true});
+     await cloudSync.flush();
+     broadcastToUsers([uid],{kind:'state',ts:now});
+     if(action==='month'||action==='year'||action==='lifetime'){
+      await push.sendToUsers([uid],lang=>({
+       title:'✓ '+pushText(lang,'ownerSubExtendedTitle'),
+       body:action==='lifetime'
+        ?pushText(lang,'ownerSubLifetimeBody')
+        :pushText(lang,'ownerSubExtendedBodyFmt').replace('{0}',formatDateForUserLang(nextExpMs,lang)),
+       url:'/app/',
+       tag:'sub-'+action+'-'+now
+      })).catch(()=>{});
+     }
+     return response(res,200,{ok:true});
     }
     if(route==='/api/owner/transfer-admin'&&req.method==='POST'){
      const b=await body(req,8192);
@@ -2113,7 +2315,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      });
     }
     if(route==='/api/billing/catalog'&&req.method==='GET'){
-     const coachSubscription=user.base_role==='coach'?evaluateCoachSubscription(db,user):null;
+     const effL=normalizeAppLang(url.searchParams.get('lang')||req.headers['x-app-lang'],'')||getUserAppLang(user.id)||'ru';
+     const coachSubscription=user.base_role==='coach'?await localizeCoachSubscriptionForLang(evaluateCoachSubscription(db,user),effL):null;
      return response(res,200,{ok:true,storeBilling:getPublicStoreBillingCatalog(db,user),coachSubscription});
     }
     if(route==='/api/billing/verify-google'&&req.method==='POST'){
@@ -2130,7 +2333,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      broadcastToUsers([user.id],{kind:'state',ts:Date.now()});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
-     const coachSubscription=user.base_role==='coach'?evaluateCoachSubscription(db,user):null;
+     const coachSubscription=user.base_role==='coach'?await localizeCoachSubscriptionForLang(evaluateCoachSubscription(db,user),getUserAppLang(user.id)||'ru'):null;
      return response(res,200,{...applied,coachSubscription,state:{...state,appearance,coachSubscription}});
     }
     if(route==='/api/billing/verify-apple'&&req.method==='POST'){
@@ -2147,7 +2350,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      broadcastToUsers([user.id],{kind:'state',ts:Date.now()});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
-     const coachSubscription=user.base_role==='coach'?evaluateCoachSubscription(db,user):null;
+     const coachSubscription=user.base_role==='coach'?await localizeCoachSubscriptionForLang(evaluateCoachSubscription(db,user),getUserAppLang(user.id)||'ru'):null;
      return response(res,200,{...applied,coachSubscription,state:{...state,appearance,coachSubscription}});
     }
     if(route==='/api/billing/restore'&&req.method==='POST'){
@@ -2157,7 +2360,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      broadcastToUsers([user.id],{kind:'state',ts:Date.now()});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
-     const coachSubscription=user.base_role==='coach'?evaluateCoachSubscription(db,user):null;
+     const coachSubscription=user.base_role==='coach'?await localizeCoachSubscriptionForLang(evaluateCoachSubscription(db,user),getUserAppLang(user.id)||'ru'):null;
      return response(res,200,{...out,coachSubscription,state:{...state,appearance,coachSubscription}});
     }
     requireCoachPaid(user);
@@ -2201,7 +2404,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const tl=normalizeAppLang(b?.targetLang,'');
      if(!tl||!Array.isArray(b?.texts)||b.texts.length>120)fail(400,'invalid');
      const cleanTexts=b.texts.map(x=>typeof x==='string'?x.slice(0,4000):'');
-     const translations=await translateBatch(db,cleanTexts,tl);
+     const translations=await translateBatch(db,cleanTexts,tl,{forceTranslate:b?.ownerTranslate===true});
      return response(res,200,{ok:true,targetLang:tl,translations});
     }
     if(route==='/api/state'&&req.method==='GET'){
@@ -2212,7 +2415,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const state=getWorkspaceState(db,user);
      if(state?.data)state.data.autoTranslateMessages=autoTranslate;
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
-     const coachSubscription=user.base_role==='coach'?evaluateCoachSubscription(db,user):null;
+     const rawCoachSub=user.base_role==='coach'?evaluateCoachSubscription(db,user):null;
+     const coachSubscription=rawCoachSub?await localizeCoachSubscriptionForLang(rawCoachSub,effLang||'ru'):null;
      const ua=String(req.headers['user-agent']||'');
      if(ua.includes('SyncJob')&&state?.data){
       const myId=user.id,myName=user.name;

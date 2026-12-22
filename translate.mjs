@@ -92,6 +92,49 @@ const PHRASE_TABLE = {
     bg: 'Общ чат', hu: 'Általános csevegés', el: 'Γενική συνομιλία', hr: 'Opći chat', sl: 'Splošni klepet',
     sr: 'Општи чет', bs: 'Opći chat', sq: 'Biseda e përgjithshme', mk: 'Општ разговор', tr: 'Genel sohbet', is: 'Almennt spjall'
   },
+  ownerThankYouGift: {
+    en: 'Thank you for being with us! Enjoy 1 free month!',
+    ru: 'Спасибо, что вы с нами! Дарю вам 1 месяц бесплатно!',
+    de: 'Danke, dass du bei uns bist! Wir schenken dir 1 Monat kostenlos!',
+    fr: 'Merci d’être avec nous ! Profitez d’un mois gratuit !',
+    es: '¡Gracias por estar con nosotros! ¡Disfruta de 1 mes gratis!',
+    it: 'Grazie per essere con noi! Ti regaliamo 1 mese gratis!',
+    pl: 'Dziękujemy, że jesteś z nami! Dajemy Ci 1 miesiąc gratis!',
+    uk: 'Дякуємо, що ви з нами! Даруємо вам 1 місяць безкоштовно!',
+    cs: 'Děkujeme, že jste s námi! Darujeme vám 1 měsíc zdarma!',
+    sk: 'Ďakujeme, že ste s nami! Darujeme vám 1 mesiac zadarmo!',
+    pt: 'Obrigado por estar connosco! Oferecemos 1 mês grátis!',
+    nl: 'Bedankt dat je bij ons bent! Je krijgt 1 maand gratis!',
+    da: 'Tak fordi du er hos os! Du får 1 måned gratis!',
+    sv: 'Tack för att du är med oss! Du får 1 månad gratis!',
+    nb: 'Takk for at du er med oss! Du får 1 måned gratis!',
+    fi: 'Kiitos, että olet kanssamme! Saat 1 kuukauden ilmaiseksi!',
+    et: 'Aitäh, et oled meiega! Kingime sulle 1 tasuta kuu!',
+    lv: 'Paldies, ka esat ar mums! Dāvinām jums 1 mēnesi bez maksas!',
+    lt: 'Ačiū, kad esate su mumis! Dovanojame jums 1 nemokamą mėnesį!',
+    ro: 'Vă mulțumim că sunteți alături de noi! Vă oferim 1 lună gratuit!',
+    bg: 'Благодарим ви, че сте с нас! Подаряваме ви 1 месец безплатно!',
+    hu: 'Köszönjük, hogy velünk vagy! 1 ingyenes hónapot ajándékozunk!',
+    el: 'Ευχαριστούμε που είστε μαζί μας! Σας κάνουμε δώρο 1 μήνα δωρεάν!',
+    hr: 'Hvala što ste s nama! Poklanjamo vam 1 mjesec besplatno!',
+    sl: 'Hvala, ker ste z nami! Podarjamo vam 1 mesec brezplačno!',
+    sr: 'Хвала што сте са нама! Поклањамо вам 1 месец бесплатно!',
+    bs: 'Hvala što ste s nama! Poklanjamo vam 1 mjesec besplatno!',
+    sq: 'Faleminderit që jeni me ne! Ju dhurojmë 1 muaj falas!',
+    mk: 'Ви благодариме што сте со нас! Ви подаруваме 1 месец бесплатно!',
+    tr: 'Bizimle olduğunuz için teşekkürler! Size 1 ay ücretsiz hediye ediyoruz!',
+    is: 'Takk fyrir að vera með okkur! Við gefum þér 1 mánuð ókeypis!'
+  },
+  ownerPlatformUpdate: {
+    en: 'Platform update', ru: 'Обновление платформы', de: 'Plattform-Update', fr: 'Mise à jour de la plateforme',
+    es: 'Actualización de la plataforma', it: 'Aggiornamento della piattaforma', pl: 'Aktualizacja platformy',
+    uk: 'Оновлення платформи', cs: 'Aktualizace platformy', sk: 'Aktualizácia platformy', pt: 'Atualização da plataforma',
+    nl: 'Platform-update', da: 'Platformopdatering', sv: 'Plattformsuppdatering', nb: 'Plattformoppdatering',
+    fi: 'Alustan päivitys', et: 'Platvormi uuendus', lv: 'Platformas atjauninājums', lt: 'Platformos atnaujinimas',
+    ro: 'Actualizare platformă', bg: 'Обновление на платформата', hu: 'Platformfrissítés', el: 'Ενημέρωση πλατφόρμας',
+    hr: 'Ažuriranje platforme', sl: 'Posodobitev platforme', sr: 'Ажурирање платформе', bs: 'Ažuriranje platforme',
+    sq: 'Përditësim i platformës', mk: 'Ажурирање на платформата', tr: 'Platform güncellemesi', is: 'Uppfærsla á kerfi'
+  },
   atTime: {
     en: 'at', ru: 'в', de: 'um', fr: 'à', es: 'a las',
     it: 'alle', pl: 'o', uk: 'о', cs: 'v', sk: 'o',
@@ -121,7 +164,12 @@ const EXTRA_ALIASES = [
   ['занятие сегодня', 'todayTraining'],
   ['занятие отменено', 'trainingCancelled'],
   ['тренировки не будет', 'trainingCancelled'],
-  ['репетиция завтра', 'tomorrowRehearsal']
+  ['репетиция завтра', 'tomorrowRehearsal'],
+  ['спасибо что вы с нами', 'ownerThankYouGift'],
+  ['дарю вам 1 месяц бесплатно', 'ownerThankYouGift'],
+  ['подарок 1 месяц бесплатно', 'ownerThankYouGift'],
+  ['обновление приложения', 'ownerPlatformUpdate'],
+  ['важное объявление', 'ownerPlatformUpdate']
 ];
 for (const [alias, concept] of EXTRA_ALIASES) {
   REVERSE_LOOKUP.set(alias, concept);
@@ -194,8 +242,8 @@ function needsTranslation(text) {
   return /\p{L}/u.test(s);
 }
 
-export async function translateText(db, rawText, targetLang, { sourceLang = '', allowNetwork = true } = {}) {
-  if (!CHAT_TRANSLATION_ENABLED) return typeof rawText === 'string' ? rawText : '';
+export async function translateText(db, rawText, targetLang, { sourceLang = '', allowNetwork = true, forceTranslate = false } = {}) {
+  if (!CHAT_TRANSLATION_ENABLED && !forceTranslate) return typeof rawText === 'string' ? rawText : '';
   const tl = normalizeAppLang(targetLang);
   if (!tl || typeof rawText !== 'string') return rawText;
   const trimmed = rawText.trim();
@@ -265,7 +313,7 @@ export async function translateText(db, rawText, targetLang, { sourceLang = '', 
 }
 
 export async function translateBatch(db, items, targetLang, opts = {}) {
-  if (!CHAT_TRANSLATION_ENABLED) return Array.isArray(items) ? items.map((x) => (typeof x === 'string' ? x : x?.text || '')) : [];
+  if (!CHAT_TRANSLATION_ENABLED && !opts?.forceTranslate) return Array.isArray(items) ? items.map((x) => (typeof x === 'string' ? x : x?.text || '')) : [];
   const tl = normalizeAppLang(targetLang);
   if (!tl || !Array.isArray(items) || !items.length) return items.map((x) => (typeof x === 'string' ? x : x?.text || ''));
   const unique = new Map();

@@ -1227,3 +1227,47 @@ export async function handleGoogleRtdnWebhook(db, payload, { decryptFn }) {
   });
   return { ok: true, notificationType: nCode, userId: user.id, applied };
 }
+
+export async function deferGooglePlaySubscriptionDays(db, {
+  packageName = '',
+  productId = '',
+  purchaseToken = '',
+  currentExpiryMs = 0,
+  addDays = 30
+} = {}, { decryptFn } = {}) {
+  const cleanDays = Math.max(1, Math.min(365, Math.trunc(Number(addDays || 30))));
+  const baseExpiryMs = Math.max(Date.now(), Number(currentExpiryMs || 0));
+  const desiredExpiryMs = baseExpiryMs + cleanDays * 86400000;
+  const cfg = getStoreBillingConfig(db, { decryptFn, includeSecrets: true });
+  const pid = String(productId || '').trim();
+  const tok = String(purchaseToken || '').trim();
+  if (!cfg.googleServiceAccountJson || !pid || !tok || Number(currentExpiryMs || 0) <= 0) {
+    return { ok: true, deferredInGoogle: false, newExpiryMs: desiredExpiryMs };
+  }
+  try {
+    const accessToken = await fetchGoogleAccessToken(cfg.googleServiceAccountJson);
+    const pkg = encodeURIComponent(String(packageName || cfg.googlePackage).trim());
+    const url = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${pkg}/purchases/subscriptions/${encodeURIComponent(pid)}/tokens/${encodeURIComponent(tok)}:defer`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        deferralInfo: {
+          expectedExpiryTimeMillis: String(Math.trunc(Number(currentExpiryMs))),
+          desiredExpiryTimeMillis: String(Math.trunc(desiredExpiryMs))
+        }
+      })
+    });
+    if (!res.ok) {
+      return { ok: true, deferredInGoogle: false, newExpiryMs: desiredExpiryMs, upstreamStatus: res.status };
+    }
+    const data = await res.json().catch(() => ({}));
+    const newMs = Number(data?.newExpiryTimeMillis || desiredExpiryMs);
+    return { ok: true, deferredInGoogle: true, newExpiryMs: Number.isFinite(newMs) && newMs > 0 ? newMs : desiredExpiryMs };
+  } catch {
+    return { ok: true, deferredInGoogle: false, newExpiryMs: desiredExpiryMs };
+  }
+}

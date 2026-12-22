@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261221l'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261222a'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -3260,7 +3260,7 @@ try{
    // Verify 2-column paired UI hooks in owner.html & owner.js
    const ownerHtml27=readFileSync('public/owner.html','utf8');
    const ownerJs27=readFileSync('public/owner.js','utf8');
-   assert.ok(ownerHtml27.includes('.admin-pair-row')&&ownerHtml27.includes('.admin-right-orders-col')&&ownerHtml27.includes('owner.js?v=20261221l'),'2-column paired CSS & cache version present in owner.html');
+   assert.ok(ownerHtml27.includes('.admin-pair-row')&&ownerHtml27.includes('.admin-right-orders-col')&&ownerHtml27.includes('owner.js?v=20261222a'),'2-column paired CSS & cache version present in owner.html');
    assert.ok(ownerJs27.includes('data-clear-cancelled-orders')&&ownerJs27.includes('data-order-act="delete"')&&ownerJs27.includes('renderAdminBillingSummary')&&ownerJs27.includes('С какого числа:'),'2-column paired UI, delete buttons & subscription dates wired in owner.js');
 
    // 28. Variant 5 («Executive Pro») Owner Panel + 5 Separate Live Health Checks (Google Play & Apple Separate) + Dual Tariffs (12 € Annual / 15 € Monthly) + Mobile/Desktop Left Sidebar Up/Down Reordering + Admin Broadcast
@@ -3397,6 +3397,140 @@ try{
 
    assert.ok(ownerHtml27.includes('<title>Пульт Владельца</title>')&&ownerHtml27.includes('.ow-hub-wrap')&&ownerHtml27.includes('.ow-apps-grid')&&ownerHtml27.includes('.ow-app-card')&&ownerHtml27.includes('.ow-back-apps-btn'),'Unified Multi-App Hub CSS & universal title present in owner.html');
    assert.ok(ownerJs27.includes('ownerMasterAppsHub')&&ownerJs27.includes('data-open-owner-app="steptogether"')&&ownerJs27.includes('← Все приложения')&&ownerJs27.includes('btnBackToAppsHub')&&ownerJs27.includes('btnBackToAppsHubMob')&&ownerJs27.includes('openOwnerAppsHub'),'Unified Multi-App Hub launcher, StepTogether shortcut & All Apps switcher wired in owner.js');
+
+   // 30. Responsive Multi-Line Frame Containment, Owner Panel 3-Version Self-Rollback Archive, Gift +1 Free Month (Single / 1+ Year Loyal / All Active) & 31-Language Outgoing Owner Localization
+   // 30a. Responsive CSS frame containment & multi-line baseline alignment assertions
+   assert.ok(ownerHtml27.includes('white-space: normal')&&ownerHtml27.includes('overflow-wrap: anywhere')&&ownerHtml27.includes('.ow-status-grid')&&ownerHtml27.includes('.settings-grid > div')&&ownerHtml27.includes('margin-top: auto'),'Responsive multi-line button/badge wrapping & baseline-aligned settings-grid present in owner.html');
+   assert.ok(ownerJs27.includes('ownerPanelSelfUpdateCard')&&ownerJs27.includes('btnCheckOwnerPanelUpdate')&&ownerJs27.includes('btnToggleOwnerOldBuilds')&&ownerJs27.includes('btnOpenGiftMonthSidebar')&&ownerJs27.includes('btnToggleBulkGiftPanel')&&ownerJs27.includes('data-open-gift-single'),'Owner Panel self-update/3-version archive & individual/bulk Gift Month UI wired in owner.js');
+
+   // 30b. Owner Panel 3-version self-rollback archive endpoints & static files
+   const panelVer30=await bReq('owner/panel-version',{cookie:owLogin.cookie});
+   assert.equal(panelVer30.status,200,'GET /api/owner/panel-version returns 200');
+   assert.equal(panelVer30.json.ownerPanelRelease.currentVersionCode,13,'Owner Panel currentVersionCode is 13');
+   assert.equal(panelVer30.json.ownerPanelRelease.currentVersionName,'1.3.0','Owner Panel currentVersionName is 1.3.0');
+   assert.equal(panelVer30.json.ownerPanelRelease.previousReleases.length,3,'Owner Panel exposes 3 previous releases (#12, #11, #10)');
+   for(const archPath of ['/owner-releases/manifest.json','/owner-releases/v12/owner.js','/owner-releases/v11/owner.js','/owner-releases/v10/owner.js']){
+    const arRes=await fetch(`${bdBase}${archPath}`);
+    assert.equal(arRes.status,200,`Archived Owner Panel asset ${archPath} served cleanly`);
+    const arTxt=await arRes.text();
+    assert.ok(arTxt.length>50,`Archived asset ${archPath} has non-empty content`);
+   }
+   const pinOw12=await bReq('owner/owner-release-channel',{cookie:owLogin.cookie,body:{pinnedOwnerCode:12}});
+   assert.equal(pinOw12.status,200);
+   assert.equal(pinOw12.json.ownerPanelRelease.pinnedOwnerCode,12,'Owner Panel pinned to archived build #12');
+   const pinOwReset=await bReq('owner/owner-release-channel',{cookie:owLogin.cookie,body:{pinnedOwnerCode:0}});
+   assert.equal(pinOwReset.status,200);
+   assert.equal(pinOwReset.json.ownerPanelRelease.pinnedOwnerCode,0,'Owner Panel restored to latest build #13');
+
+   // 30c. Gift +1 Free Month (single, loyal_1yr 365+ days, all_active) + 31-language localization of Owner broadcasts & gifts
+   const bRegister30=(firstName,lastName,email)=>bReq('register',{body:{firstName,lastName,email,password:'Pass1234!',birthDate:'1986-05-14',enforceAgeGate:true}});
+   const admDe=await bRegister30('Klaus','Weber','klaus.de.30@example.com');
+   await bReq('lang',{cookie:admDe.cookie,body:{lang:'de'}});
+   const admPl=await bRegister30('Anna','Kowalska','anna.pl.30@example.com');
+   await bReq('lang',{cookie:admPl.cookie,body:{lang:'pl'}});
+   const admTr=await bRegister30('Emre','Yilmaz','emre.tr.30@example.com');
+   await bReq('lang',{cookie:admTr.cookie,body:{lang:'tr'}});
+   await bReq('lang',{cookie:adm.cookie,body:{lang:'en'}});
+
+   // Backdate Klaus Weber's created_at to 400 days ago so he qualifies as a 1+ year loyal administrator (365+ days)
+   const klausUid=bdApp.db.prepare('SELECT id FROM users WHERE email=?').get('klaus.de.30@example.com').id;
+   const annaUid=bdApp.db.prepare('SELECT id FROM users WHERE email=?').get('anna.pl.30@example.com').id;
+   const emreUid=bdApp.db.prepare('SELECT id FROM users WHERE email=?').get('emre.tr.30@example.com').id;
+   bdApp.db.prepare('UPDATE users SET created_at=? WHERE id=?').run(Date.now()-400*86400000,klausUid);
+
+   const dashBeforeGift=(await bReq('owner/dashboard',{cookie:owLogin.cookie})).json;
+   const klausBefore=dashBeforeGift.coaches.find(c=>c.id===klausUid);
+   const annaBefore=dashBeforeGift.coaches.find(c=>c.id===annaUid);
+   assert.equal(klausBefore.isOneYearMember,true,'Klaus (400 days) marked isOneYearMember=true');
+   assert.ok(klausBefore.tenureDays>=399,'Klaus tenureDays >= 399');
+   assert.equal(annaBefore.isOneYearMember,false,'Anna (new signup) marked isOneYearMember=false');
+   assert.equal(dashBeforeGift.stats.oneYearCoaches,1,'stats.oneYearCoaches counts 1+ year loyal admins');
+
+   // 1) Individual gift (+30 days) to Anna (Polish language)
+   const annaPrevExp=Number(annaBefore.expiresAt||Date.now());
+   const singleGiftRes=await bReq('owner/gift-month',{cookie:owLogin.cookie,body:{
+    mode:'single',
+    userId:annaUid,
+    days:30,
+    note:'Спасибо, что вы с нами! Дарю вам 1 месяц бесплатно!'
+   }});
+   assert.equal(singleGiftRes.status,200,'Single admin gift-month succeeded');
+   assert.equal(singleGiftRes.json.giftedCount,1);
+   const annaNewExp=singleGiftRes.json.recipients[0].newExpiresAt;
+   assert.ok(Math.abs((annaNewExp-annaPrevExp)-30*86400000)<5000,'Single gift added exact +30 days to Anna');
+
+   // 2) Loyal 1+ year bulk gift (+30 days) -> must ONLY gift Klaus (400 days), NOT Anna/Emre
+   const klausPrevExp=Number(klausBefore.expiresAt||Date.now());
+   const loyalGiftRes=await bReq('owner/gift-month',{cookie:owLogin.cookie,body:{
+    mode:'loyal_1yr',
+    days:30,
+    note:'Спасибо, что вы с нами! Дарю вам 1 месяц бесплатно!'
+   }});
+   assert.equal(loyalGiftRes.status,200,'Loyal 1+ year bulk gift succeeded');
+   assert.equal(loyalGiftRes.json.giftedCount,1,'Only 1+ year loyal admin received loyal_1yr gift');
+   assert.equal(loyalGiftRes.json.recipients[0].userId,klausUid,'Klaus received the 1+ year gift');
+   assert.ok(Math.abs((loyalGiftRes.json.recipients[0].newExpiresAt-klausPrevExp)-30*86400000)<5000,'Klaus expiry extended by +30 days');
+
+   // 3) All active admins bulk gift (+30 days) -> gifts all active & trial admins (including Google Play subscriber adm!)
+   const admBeforeAllGift=(await bReq('owner/dashboard',{cookie:owLogin.cookie})).json.coaches.find(c=>c.id===admRowBefore.id);
+   const allGiftRes=await bReq('owner/gift-month',{cookie:owLogin.cookie,body:{
+    mode:'all_active',
+    days:30,
+    note:'Спасибо, что вы с нами! Дарю вам 1 месяц бесплатно!'
+   }});
+   assert.equal(allGiftRes.status,200,'All active bulk gift succeeded');
+   assert.ok(allGiftRes.json.giftedCount>=4,'All active & trial admins received +30 free days');
+   const dashAfterAllGift=(await bReq('owner/dashboard',{cookie:owLogin.cookie})).json;
+   const admAfterAllGift=dashAfterAllGift.coaches.find(c=>c.id===admRowBefore.id);
+   assert.ok(Math.abs((admAfterAllGift.expiresAt-admBeforeAllGift.expiresAt)-30*86400000)<5000,'Google Play admin subscription also extended by +30 days');
+   assert.equal(dashAfterAllGift.coaches.find(c=>c.id===klausUid).giftedMonthsCount,2,'Klaus giftedMonthsCount incremented to 2');
+
+   // 4) Publish Russian Owner Broadcast & verify every Admin receives BOTH Broadcast AND Gift Notice in THEIR selected language!
+   const bcLocRes=await bReq('owner/admin-broadcast',{cookie:owLogin.cookie,body:{
+    title:'Обновление платформы',
+    text:'Спасибо, что вы с нами! Дарю вам 1 месяц бесплатно!',
+    active:true
+   }});
+   assert.equal(bcLocRes.status,200);
+
+   const stDe=(await bReq('state',{cookie:admDe.cookie})).json;
+   assert.equal(stDe.coachSubscription.ownerBroadcast.lang,'de');
+   assert.equal(stDe.coachSubscription.ownerBroadcast.title,'Plattform-Update','German admin receives Owner broadcast title in German');
+   assert.ok(stDe.coachSubscription.ownerBroadcast.text.includes('Danke'),'German admin receives Owner broadcast text in German');
+   assert.equal(stDe.coachSubscription.ownerGiftNotice.title,'Geschenk: +1 Monat kostenlos!','German admin receives Gift title in German');
+   assert.ok(stDe.coachSubscription.ownerGiftNotice.body.includes('30 kostenlose Tage'),'German admin receives Gift body in German');
+   assert.ok(stDe.coachSubscription.ownerGiftNotice.note.includes('Danke'),'German admin receives Gift note in German');
+
+   const stPl=(await bReq('state',{cookie:admPl.cookie})).json;
+   assert.equal(stPl.coachSubscription.ownerBroadcast.title,'Aktualizacja platformy','Polish admin receives Owner broadcast title in Polish');
+   assert.equal(stPl.coachSubscription.ownerGiftNotice.title,'Prezent: +1 miesiąc gratis!','Polish admin receives Gift title in Polish');
+   assert.ok(stPl.coachSubscription.ownerGiftNotice.note.includes('Dziękujemy'),'Polish admin receives Gift note in Polish');
+
+   const stTr=(await bReq('state',{cookie:admTr.cookie})).json;
+   assert.equal(stTr.coachSubscription.ownerBroadcast.title,'Platform güncellemesi','Turkish admin receives Owner broadcast title in Turkish');
+   assert.equal(stTr.coachSubscription.ownerGiftNotice.title,'Hediye: +1 ay ücretsiz!','Turkish admin receives Gift title in Turkish');
+   assert.ok(stTr.coachSubscription.ownerGiftNotice.note.includes('teşekkürler'),'Turkish admin receives Gift note in Turkish');
+
+   const stEn=(await bReq('state',{cookie:adm.cookie})).json;
+   assert.equal(stEn.coachSubscription.ownerBroadcast.title,'Platform update','English admin receives Owner broadcast title in English');
+   assert.equal(stEn.coachSubscription.ownerGiftNotice.title,'Gift: +1 free month!','English admin receives Gift title in English');
+   assert.ok(stEn.coachSubscription.ownerGiftNotice.note.includes('Thank you'),'English admin receives Gift note in English');
+
+   // Live language switch via ?lang=ru returns Russian copy immediately
+   const stRuSwitch=(await bReq('state?lang=ru',{cookie:adm.cookie})).json;
+   assert.equal(stRuSwitch.coachSubscription.ownerBroadcast.title,'Обновление платформы','Switching app language to Russian localizes broadcast into Russian');
+   assert.equal(stRuSwitch.coachSubscription.ownerGiftNotice.title,'Подарок: +1 месяц бесплатно!','Switching app language to Russian localizes gift into Russian');
+
+   // Verify all 31 languages in web-push pushText have non-empty localized copy for every Owner notification key
+   const {pushText:verifyPushText}=await import('./web-push.mjs');
+   const {SUPPORTED_APP_LANGS:verifyLangs31}=await import('./translate.mjs');
+   assert.equal(verifyLangs31.size,31,'Exactly 31 supported app languages');
+   for(const lc of verifyLangs31){
+    for(const pKey of ['ownerBroadcastTitle','ownerGiftTitle','ownerGiftBodyFmt','adFreeUnlockedTitle','adFreeUnlockedBodyFmt','ownerSubExtendedTitle','ownerSubExtendedBodyFmt','ownerSubLifetimeBody']){
+     const val=verifyPushText(lc,pKey);
+     assert.ok(typeof val==='string'&&val.length>3&&val!==pKey,`pushText(${lc}, ${pKey}) localized across all 31 languages`);
+    }
+   }
   }finally{
    await bdApp.close();
    rmSync(bdDir,{recursive:true,force:true});
