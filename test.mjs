@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261222g'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261222h'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -3578,6 +3578,50 @@ try{
   assert.ok(srvCss33.includes('html body > aside > a.brand')&&srvCss33.includes('html body > aside > a.brand #brandName')&&srvCss33.includes('html body .shell > header > .mobile-brand')&&srvCss33.includes('html body .shell > header > .crumb')&&srvCss33.includes('html.is-native-android body .shell > header > .crumb'),'Section 34a: Mobile & native Android left rail shows icon-only StepTogether logo while top header hides duplicate brand & Group/Page breadcrumb');
   assert.equal(fmtSticker33('[ST_STICKER:bday:de]','ru'),'🎂 ALLES GUTE!','Section 34b: Club sticker preserves sender language (German stays German for Russian viewer, zero unwanted auto-translation)');
   assert.equal(fmtSticker33('[ST_STICKER:bday:ru]','de'),'🎂 С ДНЁМ РОЖДЕНИЯ!','Section 34c: Club sticker preserves sender language (Russian stays Russian for German viewer)');
+  {
+   // Section 35: Background Push VAPID Persistence After Bootstrap, 401/403 Stale Push Auto-Cleanup, Admin Sub-Chat Preservation, SyncJob Sticker Preview & Client 502/503 Resilience
+   const {createPushService,getOrCreateVapidKeys}=await import('./web-push.mjs');
+   const {DatabaseSync:DbSync35}=await import('node:sqlite');
+   const {generateKeyPairSync:genEc35,randomBytes:rb35}=await import('node:crypto');
+   const memDb35=new DbSync35(':memory:');
+   memDb35.exec(`
+    CREATE TABLE users(id TEXT PRIMARY KEY,email TEXT,name TEXT);
+    CREATE TABLE preferences(user_id TEXT PRIMARY KEY,value TEXT NOT NULL DEFAULT '{}');
+    CREATE TABLE push_config(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+    CREATE TABLE push_subscriptions(endpoint TEXT PRIMARY KEY,user_id TEXT NOT NULL,p256dh TEXT NOT NULL,auth TEXT NOT NULL,lang TEXT NOT NULL DEFAULT 'ru',user_agent TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL);
+    CREATE TABLE push_sent_log(dedup_key TEXT PRIMARY KEY,sent_at INTEGER NOT NULL);
+    INSERT INTO users VALUES('u35','u35@test.de','User 35');
+   `);
+   let lastAuthHdr35='',nextPushStatus35=201;
+   const pushSvc35=createPushService(memDb35,{
+    sender:async(_ep,opts)=>{lastAuthHdr35=String(opts?.headers?.Authorization||'');return{status:nextPushStatus35,ok:nextPushStatus35>=200&&nextPushStatus35<300}}
+   });
+   const freshDbForBootstrap=new DbSync35(':memory:');
+   freshDbForBootstrap.exec('CREATE TABLE push_config(key TEXT PRIMARY KEY,value TEXT NOT NULL);');
+   const canonicalVapid=getOrCreateVapidKeys(freshDbForBootstrap);
+   memDb35.prepare('INSERT OR REPLACE INTO push_config(key,value) VALUES(?,?)').run('vapid',JSON.stringify(canonicalVapid));
+   assert.equal(pushSvc35.getPublicKey(),canonicalVapid.publicKey,'Section 35a: push.getPublicKey() dynamically adopts post-bootstrap Supabase VAPID key');
+   const {publicKey:uaPubObj}=genEc35('ec',{namedCurve:'prime256v1'});
+   const uaJwk=uaPubObj.export({format:'jwk'});
+   const padB=(b)=>b.length===32?b:b.length>32?b.subarray(b.length-32):Buffer.concat([Buffer.alloc(32-b.length),b]);
+   const p256dh35=Buffer.concat([Buffer.from([0x04]),padB(Buffer.from(uaJwk.x,'base64url')),padB(Buffer.from(uaJwk.y,'base64url'))]).toString('base64url');
+   const auth35=rb35(16).toString('base64url');
+   pushSvc35.saveSubscription('u35',{endpoint:'https://fcm.googleapis.com/fcm/send/test-35',keys:{p256dh:p256dh35,auth:auth35},lang:'ru'});
+   const sendOk35=await pushSvc35.sendToUsers(['u35'],()=>({title:'Test',body:'Hello'}));
+   assert.equal(sendOk35.sent,1,'Section 35b: push delivered with post-bootstrap VAPID key');
+   assert.ok(lastAuthHdr35.includes(`k=${canonicalVapid.publicKey}`),'Section 35b: VAPID Authorization header signed with canonical post-bootstrap key');
+   nextPushStatus35=403;
+   const send403=await pushSvc35.sendToUsers(['u35'],()=>({title:'Test',body:'Mismatch'}));
+   assert.equal(send403.failed,1,'Section 35c: 403 VAPID mismatch reported as failed');
+   assert.equal(pushSvc35.subscriptionCount('u35'),0,'Section 35c: 403 stale subscription automatically deleted so client self-heals');
+   memDb35.close();
+   freshDbForBootstrap.close();
+
+   const bridgeSrc35=await (await fetch(base+'/app/bridge.js')).text();
+   assert.ok(bridgeSrc35.includes('uint8ToUrlB64')&&bridgeSrc35.includes('curServerKey!==info.publicKey'),'Section 35d: bridge.js auto-detects and heals stale browser VAPID subscriptions');
+   assert.ok(bridgeSrc35.includes('error.isTransientNet=true')&&bridgeSrc35.includes('if(err.isTransientNet)return true'),'Section 35e: bridge.js classifies non-JSON 502/503/504 responses as transient network errors for outbox safety');
+   assert.ok(bridgeSrc35.includes('es.onopen=')&&bridgeSrc35.includes('missingRoom'),'Section 35f: bridge.js syncs immediately on SSE stream reconnect and inserts missing new chat rooms instantly');
+  }
  }
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
 }finally{await app.close()}

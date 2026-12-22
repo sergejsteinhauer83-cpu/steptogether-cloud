@@ -1,4 +1,5 @@
 import {randomBytes, randomUUID} from 'node:crypto';
+import {getOrCreateVapidKeys} from './web-push.mjs';
 
 const TABLES = [
   { local: 'platform_settings', remote: 'st_platform_settings', pk: 'key', cols: ['key', 'value'] },
@@ -217,6 +218,7 @@ export function createSupabaseSync(db, {
   async function bootstrap() {
     if (!enabled) {
       ensureDefaultSettings(db);
+      getOrCreateVapidKeys(db);
       installSyncTriggers(db);
       db.exec('DELETE FROM dirty_sync');
       return { enabled: false };
@@ -263,6 +265,11 @@ export function createSupabaseSync(db, {
 
     installSyncTriggers(db);
     ensureDefaultSettings(db);
+    const remoteHadVapid = fetched.some(({ t, rows }) => t.local === 'push_config' && rows.some((r) => r?.key === 'vapid'));
+    getOrCreateVapidKeys(db);
+    if (!remoteHadVapid) {
+      db.prepare("INSERT INTO dirty_sync(tbl, op, pk) VALUES ('push_config', 'upsert', 'vapid')").run();
+    }
     if (!getSetting(db, 'dual_tariff_seeded_20261221k', '')) {
       setSetting(db, 'price_label', '12 € / месяц');
       setSetting(db, 'monthly_price_label', '15 € / месяц');
@@ -274,87 +281,105 @@ export function createSupabaseSync(db, {
     return { enabled: true };
   }
 
+  let activeFlushPromise = null;
+  let flushAgain = false;
+
+  async function runSingleFlushPass() {
+    const entries = db.prepare('SELECT seq, tbl, op, pk FROM dirty_sync ORDER BY seq ASC LIMIT 500').all();
+    if (!entries.length) return;
+    if (entries.length === 500) flushAgain = true;
+    const maxSeq = entries[entries.length - 1].seq;
+
+    const latest = new Map();
+    for (const e of entries) {
+      latest.set(`${e.tbl}:${e.pk}`, e);
+    }
+
+    const upsertsByTable = new Map();
+    const deletes = [];
+    for (const e of latest.values()) {
+      const meta = TABLE_MAP.get(e.tbl);
+      if (!meta) continue;
+      if (e.op === 'delete') {
+        deletes.push({ meta, pk: e.pk });
+      } else {
+        const row = db.prepare(`SELECT * FROM ${meta.local} WHERE "${meta.pk}" = ?`).get(e.pk);
+        if (row) {
+          if (!upsertsByTable.has(meta.local)) upsertsByTable.set(meta.local, { meta, rows: [] });
+          let clean;
+          if (meta.toRemote) {
+            clean = meta.toRemote(row);
+          } else {
+            clean = {};
+            for (const c of meta.cols) clean[c] = row[c] ?? null;
+          }
+          upsertsByTable.get(meta.local).rows.push(clean);
+        } else {
+          deletes.push({ meta, pk: e.pk });
+        }
+      }
+    }
+
+    const sortedUpserts = [...upsertsByTable.values()].sort((a, b) => a.meta.order - b.meta.order);
+    for (const group of sortedUpserts) {
+      const res = await fetch(`${supabaseUrl}/rest/v1/${group.meta.remote}?on_conflict=${group.meta.pk}`, {
+        method: 'POST',
+        headers: makeHeaders(supabaseKey, {
+          'Content-Type': 'application/json',
+          'Prefer': 'resolution=merge-duplicates,return=minimal'
+        }),
+        body: JSON.stringify(group.rows),
+        signal: AbortSignal.timeout(15000)
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`Supabase upsert failed on ${group.meta.remote}: HTTP ${res.status} ${errText}`);
+      }
+    }
+
+    deletes.sort((a, b) => b.meta.order - a.meta.order);
+    for (const item of deletes) {
+      const res = await fetch(`${supabaseUrl}/rest/v1/${item.meta.remote}?${item.meta.pk}=eq.${encodeURIComponent(item.pk)}`, {
+        method: 'DELETE',
+        headers: makeHeaders(supabaseKey, { 'Prefer': 'return=minimal' }),
+        signal: AbortSignal.timeout(10000)
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`Supabase delete failed on ${item.meta.remote}: HTTP ${res.status} ${errText}`);
+      }
+    }
+
+    db.prepare('DELETE FROM dirty_sync WHERE seq <= ?').run(maxSeq);
+    lastSyncError = '';
+    lastSyncedAt = Date.now();
+  }
+
   async function flush() {
     if (!enabled) {
       db.exec('DELETE FROM dirty_sync');
       return;
     }
-    if (flushing) return;
-    flushing = true;
-    try {
-      const entries = db.prepare('SELECT seq, tbl, op, pk FROM dirty_sync ORDER BY seq ASC LIMIT 500').all();
-      if (!entries.length) return;
-      const maxSeq = entries[entries.length - 1].seq;
-
-      const latest = new Map();
-      for (const e of entries) {
-        latest.set(`${e.tbl}:${e.pk}`, e);
-      }
-
-      const upsertsByTable = new Map();
-      const deletes = [];
-      for (const e of latest.values()) {
-        const meta = TABLE_MAP.get(e.tbl);
-        if (!meta) continue;
-        if (e.op === 'delete') {
-          deletes.push({ meta, pk: e.pk });
-        } else {
-          const row = db.prepare(`SELECT * FROM ${meta.local} WHERE "${meta.pk}" = ?`).get(e.pk);
-          if (row) {
-            if (!upsertsByTable.has(meta.local)) upsertsByTable.set(meta.local, { meta, rows: [] });
-            let clean;
-            if (meta.toRemote) {
-              clean = meta.toRemote(row);
-            } else {
-              clean = {};
-              for (const c of meta.cols) clean[c] = row[c] ?? null;
-            }
-            upsertsByTable.get(meta.local).rows.push(clean);
-          } else {
-            deletes.push({ meta, pk: e.pk });
-          }
-        }
-      }
-
-      const sortedUpserts = [...upsertsByTable.values()].sort((a, b) => a.meta.order - b.meta.order);
-      for (const group of sortedUpserts) {
-        const res = await fetch(`${supabaseUrl}/rest/v1/${group.meta.remote}?on_conflict=${group.meta.pk}`, {
-          method: 'POST',
-          headers: makeHeaders(supabaseKey, {
-            'Content-Type': 'application/json',
-            'Prefer': 'resolution=merge-duplicates,return=minimal'
-          }),
-          body: JSON.stringify(group.rows),
-          signal: AbortSignal.timeout(15000)
-        });
-        if (!res.ok) {
-          const errText = await res.text().catch(() => '');
-          throw new Error(`Supabase upsert failed on ${group.meta.remote}: HTTP ${res.status} ${errText}`);
-        }
-      }
-
-      deletes.sort((a, b) => b.meta.order - a.meta.order);
-      for (const item of deletes) {
-        const res = await fetch(`${supabaseUrl}/rest/v1/${item.meta.remote}?${item.meta.pk}=eq.${encodeURIComponent(item.pk)}`, {
-          method: 'DELETE',
-          headers: makeHeaders(supabaseKey, { 'Prefer': 'return=minimal' }),
-          signal: AbortSignal.timeout(10000)
-        });
-        if (!res.ok) {
-          const errText = await res.text().catch(() => '');
-          throw new Error(`Supabase delete failed on ${item.meta.remote}: HTTP ${res.status} ${errText}`);
-        }
-      }
-
-      db.prepare('DELETE FROM dirty_sync WHERE seq <= ?').run(maxSeq);
-      lastSyncError = '';
-      lastSyncedAt = Date.now();
-    } catch (err) {
-      lastSyncError = String(err?.message || 'sync_error').slice(0, 180);
-      console.error('Supabase sync retry scheduled:', err.message);
-    } finally {
-      flushing = false;
+    if (activeFlushPromise) {
+      flushAgain = true;
+      return activeFlushPromise;
     }
+    activeFlushPromise = (async () => {
+      flushing = true;
+      try {
+        do {
+          flushAgain = false;
+          await runSingleFlushPass();
+        } while (flushAgain);
+      } catch (err) {
+        lastSyncError = String(err?.message || 'sync_error').slice(0, 180);
+        console.error('Supabase sync retry scheduled:', err.message);
+      } finally {
+        flushing = false;
+        activeFlushPromise = null;
+      }
+    })();
+    return activeFlushPromise;
   }
 
   function getHealth() {

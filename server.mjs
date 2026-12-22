@@ -103,7 +103,7 @@ const assets={
  '/owner-releases/v11/owner.js':'owner-releases/v11/owner.js',
  '/owner-releases/v10/owner.js':'owner-releases/v10/owner.js'
 };
-const WEB_BUILD_VERSION='20261222g';
+const WEB_BUILD_VERSION='20261222h';
 const OWNER_PANEL_CURRENT_RELEASE={versionCode:13,versionName:'1.3.0',date:'22.12.2026'};
 const OWNER_PANEL_PREVIOUS_RELEASES=[
  {versionCode:12,versionName:'1.2.9',date:'21.12.2026',title:'Единый центр «Мои приложения»'},
@@ -857,12 +857,15 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
    }
    return;
   }
+  const isStickerMsg=Boolean(payload?.msg?.text&&String(payload.msg.text).includes('[ST_STICKER:'));
+  const srcLang=normalizeAppLang(payload.actorLang||'','');
+  const stickerPreviewFrame=isStickerMsg?`event: sync\ndata: ${JSON.stringify({...payload,msg:{...payload.msg,trText:formatClubStickerPreview(payload.msg.text,srcLang||'en')}})}\n${SSE_PAD}\n\n`:'';
   const byLang=new Map();
   const rawClients=[];
   for(const c of matching){
    const wantTr=typeof c.autoTranslate==='boolean'?c.autoTranslate:getUserAutoTranslate(c.userId);
    const cl=wantTr?(c.lang||getUserAppLang(c.userId)||''):'';
-   if(!cl){
+   if(!cl||isStickerMsg){
     rawClients.push(c);
     continue;
    }
@@ -872,10 +875,9 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
   if(rawClients.length){
    const rawFrame=`event: sync\ndata: ${JSON.stringify(payload)}\n${SSE_PAD}\n\n`;
    for(const c of rawClients){
-    try{c.res.write(rawFrame)}catch{sseClients.delete(c)}
+    try{c.res.write((c.isNativeBg&&stickerPreviewFrame)?stickerPreviewFrame:rawFrame)}catch{sseClients.delete(c)}
    }
   }
-  const srcLang=normalizeAppLang(payload.actorLang||'','');
   for(const [cl,clients] of byLang.entries()){
    if(!cl||(srcLang&&cl===srcLang)){
     const frame=`event: sync\ndata: ${JSON.stringify(payload)}\n${SSE_PAD}\n\n`;
@@ -2372,7 +2374,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      res.write(`retry: 1200\n: connected ${Date.now()} ${' '.repeat(2048)}\n\n`);
      const initStreamLang=normalizeAppLang(url.searchParams.get('lang')||req.headers['x-app-lang'],'')||getUserAppLang(user.id);
      if(initStreamLang)setUserAppLang(user.id,initStreamLang);
-     const client={res,userId:user.id,lang:initStreamLang,autoTranslate:getUserAutoTranslate(user.id)};
+     const uaStream=String(req.headers['user-agent']||'');
+     const client={res,userId:user.id,lang:initStreamLang,autoTranslate:getUserAutoTranslate(user.id),isNativeBg:uaStream.includes('BgStream')};
      sseClients.add(client);
      const cleanup=()=>{sseClients.delete(client)};
      req.on('close',cleanup);
@@ -2422,7 +2425,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(ua.includes('SyncJob')&&state?.data){
       const myId=user.id,myName=user.name;
       const notMine=item=>item?.authorId?item.authorId!==myId:(item?.author&&myName?item.author!==myName:true);
-      let filteredData={...state.data,messages:(state.data.messages||[]).filter(notMine),notices:(state.data.notices||[]).filter(notMine)};
+      const bgMsgs=(state.data.messages||[]).filter(notMine).map(m=>(m?.text&&String(m.text).includes('[ST_STICKER:'))?{...m,text:formatClubStickerPreview(m.text,m.lang||'en')}:m);
+      let filteredData={...state.data,messages:bgMsgs,notices:(state.data.notices||[]).filter(notMine)};
       if(autoTranslate&&effLang)filteredData=await localizeStateDataForLang(db,filteredData,effLang,user.id);
       return response(res,200,{...state,data:filteredData,appLang:effLang,autoTranslate,appearance,coachSubscription});
      }
@@ -2502,6 +2506,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
       db.exec('COMMIT');
      }catch(err){db.exec('ROLLBACK');throw err}
+     void cloudSync.flush();
      if(createdNew){
       const gName=a.g?.name||'';
       const senderLang=effMsgLang;
@@ -2592,11 +2597,13 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     if(route==='/api/push/subscribe'&&req.method==='POST'){
      const b=await body(req);
      push.saveSubscription(user.id,{endpoint:b.endpoint,keys:b.keys,lang:str(b.lang,12)||'ru',userAgent:str(req.headers['user-agent'],200)});
+     void cloudSync.flush();
      return response(res,200,{ok:true,subscriptionCount:push.subscriptionCount(user.id)});
     }
     if(route==='/api/push/unsubscribe'&&req.method==='POST'){
      const b=await body(req);
      push.removeSubscription(user.id,{endpoint:b.endpoint,all:b.all===true});
+     void cloudSync.flush();
      return response(res,200,{ok:true,subscriptionCount:push.subscriptionCount(user.id)});
     }
     if(route==='/api/push/test'&&req.method==='POST'){
@@ -3827,6 +3834,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
         if(Array.isArray(rv.leftBy)&&rv.leftBy.includes(user.id)){
          rv.leftBy=rv.leftBy.filter(uid=>uid!==user.id);
          run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(rv),rRow.id);
+         void cloudSync.flush();
         }
         const state=getWorkspaceState(db,user);
         const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
@@ -3838,6 +3846,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const nowMs=Date.now(),nowIso=new Date(nowMs).toISOString();
      const val={title:rawTitle||'Диалог',memberSpecs,isDirect,autoTitle,createdBy:user.id,createdAt:nowIso,updatedAt:nowIso};
      run('INSERT INTO annotations VALUES(?,?,?,?,?)','chatroom',chatId,gid,user.id,JSON.stringify(val));
+     void cloudSync.flush();
      const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,memberSpecs,val);
      broadcastToUsers(targetUids,{kind:'chatroom',groupId:gid,chatId,actorId:user.id,ts:nowMs});
      const state=getWorkspaceState(db,user);
@@ -3862,7 +3871,9 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       if(!isStaff&&!isCreator&&!Array.isArray(b?.addSpecs))fail(403,'forbidden');
       const keepOld=Array.isArray(oldVal.memberSpecs)?oldVal.memberSpecs:[];
       const rawNextSpecs=Array.isArray(b?.addSpecs)?[...keepOld,...b.addSpecs]:b?.memberSpecs;
-      let memberSpecs=sanitizeChatMemberSpecs(db,gid,a.g?.owner_id,rawNextSpecs,{actorRole:a.role,keepSpecs:keepOld,includeOwner:a.role!=='coach'||Boolean(oldVal.isDirect)});
+      const ownerSpec=a.g?.owner_id?('user:'+a.g.owner_id):'';
+      const ownerWasInRoom=Boolean(ownerSpec&&(keepOld.includes(ownerSpec)||(Array.isArray(rawNextSpecs)&&rawNextSpecs.includes(ownerSpec))));
+      let memberSpecs=sanitizeChatMemberSpecs(db,gid,a.g?.owner_id,rawNextSpecs,{actorRole:a.role,keepSpecs:keepOld,includeOwner:a.role!=='coach'||Boolean(oldVal.isDirect)||ownerWasInRoom});
       if(!isStaff){
        for(const ks of keepOld)if(!memberSpecs.includes(ks))memberSpecs.push(ks);
        if(Array.isArray(b?.addSpecs)&&b.addSpecs.length>0&&memberSpecs.length===keepOld.length)fail(403,'forbidden');
@@ -3878,6 +3889,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       const stillDirect=Boolean(oldVal.isDirect)&&peerCount<=1&&memberSpecs.length<=2;
       const nextVal={...oldVal,leftBy:cleanedLeftBy,title,memberSpecs,isDirect:stillDirect,autoTitle:nextAutoTitle,updatedAt:nowIso};
       run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(nextVal),chatId);
+      void cloudSync.flush();
       const newUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,memberSpecs,nextVal);
       broadcastToUsers([...new Set([...oldUids,...newUids])],{kind:'chatroom',groupId:gid,chatId,actorId:user.id,ts:nowMs});
       const state=getWorkspaceState(db,user);
@@ -3921,6 +3933,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      }catch(err){db.exec('ROLLBACK');throw err}
      for(const sn of deletedMediaFiles){try{unlinkSync(path.join(mediaDir,path.basename(sn)))}catch{}}
      if(deletedMediaFiles.length)void cloudSync.deleteMedia(deletedMediaFiles);
+     void cloudSync.flush();
      broadcastToUsers(oldUids,{kind:'chatroom-delete',groupId:gid,chatId,actorId:user.id,ts:nowMs});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
@@ -3941,6 +3954,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const storedVal={title:title?encryptStoredText(db,title):'',text:noticeText?encryptStoredText(db,noticeText):'',audiences,author:user.name,from:user.name,createdAt:nowIso,date:nowIso};
      if(senderLang)storedVal.lang=senderLang;
      run('INSERT INTO annotations VALUES(?,?,?,?,?)','notice',nid,gid,user.id,JSON.stringify(storedVal));
+     void cloudSync.flush();
      const liveVal={title,text:noticeText,audiences,author:user.name,from:user.name,createdAt:nowIso,date:nowIso,...(senderLang?{lang:senderLang}:{})};
      const targetUids=resolveNoticeTargetUserIds(db,gid,a.g?.owner_id,audiences);
      broadcastToUsers(targetUids,{kind:'notice',groupId:gid,groupName:a.g?.name||'',noticeId:nid,actorId:user.id,actorLang:senderLang,ts:nowMs,notice:{...liveVal,id:nid,group:gid,authorId:user.id}});
@@ -4027,6 +4041,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      }catch(err){db.exec('ROLLBACK');throw err}
      for(const sn of deletedLeaveFiles){try{unlinkSync(path.join(mediaDir,path.basename(sn)))}catch{}}
      if(deletedLeaveFiles.length)void cloudSync.deleteMedia(deletedLeaveFiles);
+     void cloudSync.flush();
      broadcastToUsers([...notifyUids],{kind:'chatroom-leave',groupId:gid,actorId:user.id,ts:nowMs});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
@@ -4093,6 +4108,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
       db.exec('COMMIT');
      }catch(err){db.exec('ROLLBACK');throw err}
+     void cloudSync.flush();
      const gName=a.g?.name||'';
      const fullCands=buildGroupChatCandidates(db,gid,a.g?.owner_id,{includeOwner:true});
      const hydrated=hydratePollObject(db,rawPoll,fullCands,nowMs);
@@ -4325,6 +4341,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(mv),mid);
       db.exec('COMMIT');
      }catch(err){db.exec('ROLLBACK');throw err}
+     void cloudSync.flush();
      const nowMs=Date.now();
      if(msgChatId&&roomVal){
       const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
@@ -4409,7 +4426,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       db.exec('COMMIT');
      }catch(err){db.exec('ROLLBACK');throw err}
      for(const sn of deletedStorageFiles){try{unlinkSync(path.join(mediaDir,path.basename(sn)))}catch{}}
-     if(deletedStorageFiles.length){void cloudSync.deleteMedia(deletedStorageFiles);void cloudSync.flush()}
+     if(deletedStorageFiles.length)void cloudSync.deleteMedia(deletedStorageFiles);
+     void cloudSync.flush();
      broadcastToUsers([...notifyUids],{kind:'message-delete',groupId:gid,mode,actorId:user.id,ts:Date.now()});
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
@@ -4474,11 +4492,16 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        if(chatId)msgVal.chatId=chatId;
        if(validThumb)msgVal.thumb=validThumb;
        run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',msgId,gid,user.id,JSON.stringify(msgVal));
+       if(chatId&&roomVal?.isDirect&&Array.isArray(roomVal.leftBy)&&roomVal.leftBy.length){
+        roomVal={...roomVal,leftBy:[],updatedAt:new Date(nowMs).toISOString()};
+        run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(roomVal),chatId);
+       }
        liveMediaMsg={...msgVal,text:plainMsgText,id:msgId,group:gid,chatId:chatId||'',authorId:user.id};
        const gName=gNameMedia;
        const pushPrefix=resolved.kind==='voice'?'🎤 ':'🎵 ';
        if(chatId&&roomVal){
-        const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
+        const rawTargetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
+        const targetUids=filterOutBlockedRecipients(user.id,rawTargetUids);
         const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
         if(pushTargets.length){
          const roomLabel=roomVal.title?roomVal.title+(gName?' · '+gName:''):(gName||'');
@@ -4488,9 +4511,11 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
         push.notifyGroup(gid,user.id,lang=>({title:pushPrefix+pushText(lang,'newMedia')+(gName?' · '+gName:''),body:title,url:'/app/?ntf='+encodeURIComponent(`med|${mid}|${gid}|`),ntf:`med|${mid}|${gid}|`,tag:'med-'+mid})).catch(()=>{});
        }
       }
+      void cloudSync.flush();
       const liveMediaItem={id:mid,group:gid,groupId:gid,chatId:chatId||'',chatTitle:roomVal?.title||'',authorId:user.id,authorName:user.name,kind:resolved.kind,title,note,filename:safeFilename,mime:resolved.mime,size:buf.length,createdAt:nowMs,...(validThumb?{thumb:validThumb}:{})};
       if(chatId&&roomVal){
-       broadcastToUsers(resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal),{kind:'media',groupId:gid,groupName:gNameMedia,chatId,chatTitle:roomVal.title||'',mediaId:mid,msgId,actorId:user.id,ts:nowMs,mediaItem:liveMediaItem,msg:liveMediaMsg});
+       const mediaTargetUids=filterOutBlockedRecipients(user.id,resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal));
+       broadcastToUsers(mediaTargetUids,{kind:'media',groupId:gid,groupName:gNameMedia,chatId,chatTitle:roomVal.title||'',mediaId:mid,msgId,actorId:user.id,ts:nowMs,mediaItem:liveMediaItem,msg:liveMediaMsg});
       }else{
        broadcastToGroup(gid,{kind:'media',groupId:gid,groupName:gNameMedia,chatId:'',chatTitle:'',mediaId:mid,msgId,actorId:user.id,ts:nowMs,mediaItem:liveMediaItem,msg:liveMediaMsg});
       }
@@ -4627,4 +4652,12 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
  if(extOrigin){try{app.setPublicOrigin(extOrigin.replace(/\/+$/,''))}catch{}}
  const address=await app.start();
  console.log(`StepTogether cloud server: http://${host}:${address.port}/ (Supabase sync: ${app.cloudSync.enabled})`);
+ let shuttingDown=false;
+ for(const sig of ['SIGTERM','SIGINT']){
+  process.on(sig,()=>{
+   if(shuttingDown)return;
+   shuttingDown=true;
+   app.close().catch(()=>{}).finally(()=>process.exit(0));
+  });
+ }
 }

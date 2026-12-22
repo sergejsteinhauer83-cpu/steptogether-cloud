@@ -558,7 +558,24 @@ export function buildVapidAuthHeader(endpoint, vapidKeys, subject = DEFAULT_SUBJ
 }
 
 export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}) {
-  const vapidKeys = getOrCreateVapidKeys(db);
+  let cachedRawVapid = '';
+  let cachedVapidKeys = null;
+  function resolveCurrentVapidKeys() {
+    const existing = db.prepare('SELECT value FROM push_config WHERE key=?').get('vapid');
+    if (existing?.value) {
+      if (existing.value === cachedRawVapid && cachedVapidKeys) return cachedVapidKeys;
+      const parsed = safeJson(existing.value, null);
+      if (parsed?.privateJwk && parsed?.publicJwk && parsed?.publicKey) {
+        cachedRawVapid = existing.value;
+        cachedVapidKeys = parsed;
+        return parsed;
+      }
+    }
+    const created = getOrCreateVapidKeys(db);
+    cachedRawVapid = JSON.stringify(created);
+    cachedVapidKeys = created;
+    return created;
+  }
   let timer = null;
   let sweepInFlight = false;
 
@@ -576,6 +593,7 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
 
   async function deliverOne(sub, payloadObj) {
     if (!payloadObj) return false;
+    const vapidKeys = resolveCurrentVapidKeys();
     const rawPayload = JSON.stringify(payloadObj);
     const encrypted = encryptPushPayload(rawPayload, sub.p256dh, sub.auth);
     const authorization = buildVapidAuthHeader(sub.endpoint, vapidKeys, subject);
@@ -604,7 +622,7 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
           });
 
       const status = Number(response?.status ?? (response?.ok ? 201 : 500));
-      if (status === 404 || status === 410) {
+      if (status === 401 || status === 403 || status === 404 || status === 410) {
         try {
           db.prepare('DELETE FROM push_subscriptions WHERE endpoint=?').run(sub.endpoint);
         } catch {}
@@ -885,7 +903,7 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
 
   return {
     getPublicKey() {
-      return vapidKeys.publicKey;
+      return resolveCurrentVapidKeys().publicKey;
     },
     subscriptionCount(userId) {
       if (!userId) return 0;
