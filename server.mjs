@@ -103,7 +103,7 @@ const assets={
  '/owner-releases/v11/owner.js':'owner-releases/v11/owner.js',
  '/owner-releases/v10/owner.js':'owner-releases/v10/owner.js'
 };
-const WEB_BUILD_VERSION='20261222h';
+const WEB_BUILD_VERSION='20261222i';
 const OWNER_PANEL_CURRENT_RELEASE={versionCode:13,versionName:'1.3.0',date:'22.12.2026'};
 const OWNER_PANEL_PREVIOUS_RELEASES=[
  {versionCode:12,versionName:'1.2.9',date:'21.12.2026',title:'Единый центр «Мои приложения»'},
@@ -910,6 +910,95 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  function broadcastToGroup(groupId,payload,excludeUserId=''){
   if(!groupId||!sseClients.size)return;
   broadcastToUsers(push.getGroupMemberUserIds(groupId),payload,excludeUserId);
+ }
+ function markUsersChatDelivered(userIds,chatKey,tsMs=Date.now()){
+  const key=String(chatKey||'').trim();
+  if(!key)return[];
+  const updated=[];
+  for(const uid of [...new Set((userIds||[]).filter(Boolean))]){
+   const rawP=get('SELECT value FROM preferences WHERE user_id=?',uid)?.value;
+   let pr={};try{pr=rawP?JSON.parse(rawP):{}}catch{pr={}}
+   const delMap=(pr.chatDeliveredAt&&typeof pr.chatDeliveredAt==='object'&&!Array.isArray(pr.chatDeliveredAt))?pr.chatDeliveredAt:{};
+   const prev=Math.max(Number(delMap[key]||0),Number(delMap.__all__||0));
+   if(tsMs>prev){
+    delMap[key]=tsMs;
+    pr.chatDeliveredAt=delMap;
+    run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',uid,JSON.stringify(pr));
+    updated.push(uid);
+   }
+  }
+  return updated;
+ }
+ function acknowledgeIncomingDeliveryOnSync(viewerUser){
+  if(!viewerUser?.id)return;
+  const rawP=get('SELECT value FROM preferences WHERE user_id=?',viewerUser.id)?.value;
+  let pr={};try{pr=rawP?JSON.parse(rawP):{}}catch{pr={}}
+  const delMap=(pr.chatDeliveredAt&&typeof pr.chatDeliveredAt==='object'&&!Array.isArray(pr.chatDeliveredAt))?pr.chatDeliveredAt:{};
+  const prevAll=Number(delMap.__all__||0);
+  const viewerGroups=all('SELECT id,owner_id FROM groups WHERE owner_id=? UNION SELECT g.id,g.owner_id FROM memberships m JOIN groups g ON g.id=m.group_id WHERE m.user_id=?',viewerUser.id,viewerUser.id);
+  if(!viewerGroups.length)return;
+  const notifyAuthors=new Map();
+  const touchedKeys=new Set();
+  let maxNewTs=0;
+  for(const g of viewerGroups){
+   const roomMemberCache=new Map();
+   for(const mRow of all("SELECT id,author_id,value FROM annotations WHERE group_id=? AND kind='message'",g.id)){
+    if(!mRow.author_id||mRow.author_id===viewerUser.id)continue;
+    let mv={};try{mv=JSON.parse(mRow.value||'{}')||{}}catch{continue}
+    const msgTs=Date.parse(mv.createdAt||mv.date||'')||0;
+    if(msgTs<=prevAll)continue;
+    const cid=mv.chatId||'';
+    const key=cid||g.id;
+    if(msgTs<=Number(delMap[key]||0))continue;
+    if(Array.isArray(mv.deletedFor)&&mv.deletedFor.includes(viewerUser.id))continue;
+    if(isEitherUserBlocked(db,viewerUser.id,mRow.author_id))continue;
+    if(cid){
+     if(!roomMemberCache.has(cid)){
+      const rRow=get("SELECT value FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",cid,g.id);
+      let rv=null;try{rv=rRow?JSON.parse(rRow.value||'{}'):null}catch{rv=null}
+      roomMemberCache.set(cid,Boolean(rv&&isUserInChatRoom(db,g.id,g.owner_id,rv,viewerUser)));
+     }
+     if(!roomMemberCache.get(cid))continue;
+    }
+    if(msgTs>maxNewTs)maxNewTs=msgTs;
+    touchedKeys.add(key);
+    if(!notifyAuthors.has(mRow.author_id))notifyAuthors.set(mRow.author_id,new Set());
+    notifyAuthors.get(mRow.author_id).add(key);
+   }
+  }
+  if(!touchedKeys.size)return;
+  const ackTs=Math.max(Date.now(),maxNewTs);
+  delMap.__all__=Math.max(prevAll,ackTs);
+  for(const k of touchedKeys)delMap[k]=Math.max(Number(delMap[k]||0),ackTs);
+  pr.chatDeliveredAt=delMap;
+  run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',viewerUser.id,JSON.stringify(pr));
+  void cloudSync.flush();
+  for(const [authorId,keySet] of notifyAuthors.entries()){
+   broadcastToUsers([authorId],{kind:'chat-receipt',keys:[...keySet],deliveredAt:ackTs,readAt:0,actorId:viewerUser.id,ts:ackTs});
+  }
+ }
+ function rescueOrphanedChatRoomOnSend(gid,ownerId,chatId,roomVal,senderUser,nowIso){
+  if(!chatId||!roomVal||!Array.isArray(roomVal.leftBy)||!roomVal.leftBy.length)return roomVal;
+  if(roomVal.isDirect){
+   const next={...roomVal,leftBy:[],updatedAt:nowIso};
+   run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(next),chatId);
+   return next;
+  }
+  const activeOthers=resolveChatRoomUserIds(db,gid,ownerId,roomVal.memberSpecs,roomVal).filter(uid=>uid&&uid!==senderUser.id);
+  if(activeOthers.length>0)return roomVal;
+  const restoredSpecs=[];
+  for(const leftUid of roomVal.leftBy){
+   if(!leftUid||leftUid===senderUser.id||isEitherUserBlocked(db,senderUser.id,leftUid))continue;
+   const uRow=get('SELECT id,email FROM users WHERE id=?',leftUid);
+   if(uRow){
+    for(const sp of viewerOwnChatSpecs(db,gid,uRow))restoredSpecs.push(sp);
+   }
+  }
+  if(!restoredSpecs.length)return roomVal;
+  const mergedSpecs=sanitizeChatMemberSpecs(db,gid,ownerId,[...(Array.isArray(roomVal.memberSpecs)?roomVal.memberSpecs:[]),...restoredSpecs],{actorRole:'coach',includeOwner:true});
+  const next={...roomVal,memberSpecs:mergedSpecs,leftBy:[],updatedAt:nowIso};
+  run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(next),chatId);
+  return next;
  }
  function formatDateForUserLang(ms,rawLang){
   const n=Number(ms||0);
@@ -2377,6 +2466,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const uaStream=String(req.headers['user-agent']||'');
      const client={res,userId:user.id,lang:initStreamLang,autoTranslate:getUserAutoTranslate(user.id),isNativeBg:uaStream.includes('BgStream')};
      sseClients.add(client);
+     acknowledgeIncomingDeliveryOnSync(user);
      const cleanup=()=>{sseClients.delete(client)};
      req.on('close',cleanup);
      res.on('close',cleanup);
@@ -2416,6 +2506,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      if(reqLang)setUserAppLang(user.id,reqLang);
      const effLang=reqLang||getUserAppLang(user.id);
      const autoTranslate=getUserAutoTranslate(user.id);
+     acknowledgeIncomingDeliveryOnSync(user);
      const state=getWorkspaceState(db,user);
      if(state?.data)state.data.autoTranslateMessages=autoTranslate;
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
@@ -2491,9 +2582,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        if(chatId)val.chatId=chatId;
        if(replyObj)val.replyEnc=encryptStoredText(db,JSON.stringify(replyObj));
        run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',msgId,gid,user.id,JSON.stringify(val));
-       if(chatId&&roomVal?.isDirect&&Array.isArray(roomVal.leftBy)&&roomVal.leftBy.length){
-        roomVal={...roomVal,leftBy:[],updatedAt:nowIso};
-        run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(roomVal),chatId);
+       if(chatId&&roomVal){
+        roomVal=rescueOrphanedChatRoomOnSend(gid,a.g?.owner_id,chatId,roomVal,user,nowIso);
        }
        createdNew=true;
       }
@@ -2506,14 +2596,16 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
       db.exec('COMMIT');
      }catch(err){db.exec('ROLLBACK');throw err}
-     void cloudSync.flush();
      if(createdNew){
       const gName=a.g?.name||'';
       const senderLang=effMsgLang;
+      const receiptKey=chatId||gid;
       const liveMsg={id:msgId,group:gid,chatId:chatId||'',title:'',text:msgText,author:user.name,from:user.name,authorId:user.id,createdAt:nowIso,date:nowIso,lang:senderLang,reactions:{},...(replyObj?{replyTo:replyObj}:{})};
       if(chatId&&roomVal){
        const rawTargetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
        const targetUids=filterOutBlockedRecipients(user.id,rawTargetUids);
+       const onlinePeers=targetUids.filter(uid=>uid&&uid!==user.id&&[...sseClients].some(c=>c.userId===uid));
+       if(onlinePeers.length)markUsersChatDelivered(onlinePeers,receiptKey,nowMs);
        broadcastToUsers(targetUids,{kind:'message',groupId:gid,groupName:gName,chatId,chatTitle:roomVal.title||'',msgId,actorId:user.id,actorLang:senderLang,ts:nowMs,msg:liveMsg});
        const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
        if(pushTargets.length){
@@ -2521,16 +2613,36 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
         push.sendToUsers(pushTargets,async(lang,_sub,autoTr)=>{
          const trMsg=msgText.includes('[ST_STICKER:')?formatClubStickerPreview(msgText,senderLang||'en'):((CHAT_TRANSLATION_ENABLED&&autoTr)?await translateText(db,msgText,lang,{sourceLang:senderLang}):msgText);
          return{title:'☷ '+(roomLabel||pushText(lang,'newMessage')),body:`${user.name}: ${trMsg}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'+chatId),ntf:'msg|'+msgId+'|'+gid+'|'+chatId,tag:'msg-'+msgId};
+        }).then(pRes=>{
+         if(pRes?.deliveredUserIds?.length){
+          const dNow=Math.max(Date.now(),nowMs);
+          if(markUsersChatDelivered(pRes.deliveredUserIds,receiptKey,dNow).length){
+           void cloudSync.flush();
+           broadcastToUsers([user.id],{kind:'chat-receipt',groupId:gid,chatId,keys:[receiptKey],deliveredAt:dNow,readAt:0,actorId:pRes.deliveredUserIds[0],ts:dNow});
+          }
+         }
         }).catch(()=>{});
        }
       }else{
+       const grpUids=filterOutBlockedRecipients(user.id,push.getGroupMemberUserIds(gid));
+       const onlinePeers=grpUids.filter(uid=>uid&&uid!==user.id&&[...sseClients].some(c=>c.userId===uid));
+       if(onlinePeers.length)markUsersChatDelivered(onlinePeers,receiptKey,nowMs);
        broadcastToGroup(gid,{kind:'message',groupId:gid,groupName:gName,chatId:'',chatTitle:'',msgId,actorId:user.id,actorLang:senderLang,ts:nowMs,msg:liveMsg});
        push.notifyGroup(gid,user.id,async(lang,_sub,autoTr)=>{
         const trMsg=msgText.includes('[ST_STICKER:')?formatClubStickerPreview(msgText,senderLang||'en'):((CHAT_TRANSLATION_ENABLED&&autoTr)?await translateText(db,msgText,lang,{sourceLang:senderLang}):msgText);
         return{title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${trMsg}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'),ntf:'msg|'+msgId+'|'+gid+'|',tag:'msg-'+msgId};
+       }).then(pRes=>{
+        if(pRes?.deliveredUserIds?.length){
+         const dNow=Math.max(Date.now(),nowMs);
+         if(markUsersChatDelivered(pRes.deliveredUserIds,receiptKey,dNow).length){
+          void cloudSync.flush();
+          broadcastToUsers([user.id],{kind:'chat-receipt',groupId:gid,chatId:'',keys:[receiptKey],deliveredAt:dNow,readAt:0,actorId:pRes.deliveredUserIds[0],ts:dNow});
+         }
+        }
        }).catch(()=>{});
       }
      }
+     void cloudSync.flush();
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,createdNew?201:200,{...state,appearance,messageId:msgId});
@@ -3782,15 +3894,36 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     if(route==='/api/messages/read'&&req.method==='PUT'){
      const b=await body(req),gid=str(b.groupId,150),chatId=str(b.chatId,150);
      if(!gid)fail(400,'invalid');
-     groupAccess(user,gid);
+     const a=groupAccess(user,gid);
      const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
      const prefs=rawPrefs?JSON.parse(rawPrefs):{};
      const readMap=prefs.chatReadAt&&typeof prefs.chatReadAt==='object'&&!Array.isArray(prefs.chatReadAt)?prefs.chatReadAt:{};
+     const delMap=prefs.chatDeliveredAt&&typeof prefs.chatDeliveredAt==='object'&&!Array.isArray(prefs.chatDeliveredAt)?prefs.chatDeliveredAt:{};
      const nowMs=Date.now();
-     readMap[gid]=nowMs;
-     if(chatId)readMap[chatId]=nowMs;
+     readMap[gid]=Math.max(Number(readMap[gid]||0),nowMs);
+     delMap[gid]=Math.max(Number(delMap[gid]||0),nowMs);
+     if(chatId){
+      readMap[chatId]=Math.max(Number(readMap[chatId]||0),nowMs);
+      delMap[chatId]=Math.max(Number(delMap[chatId]||0),nowMs);
+     }
      prefs.chatReadAt=readMap;
+     prefs.chatDeliveredAt=delMap;
      run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
+     void cloudSync.flush();
+     let receiptTargets=[];
+     if(chatId){
+      const rRow=get("SELECT value FROM annotations WHERE id=? AND group_id=? AND kind='chatroom'",chatId,gid);
+      if(rRow){
+       let rv={};try{rv=JSON.parse(rRow.value||'{}')||{}}catch{}
+       receiptTargets=filterOutBlockedRecipients(user.id,resolveChatRoomUserIds(db,gid,a.g?.owner_id,rv.memberSpecs,rv));
+      }
+     }else{
+      receiptTargets=filterOutBlockedRecipients(user.id,push.getGroupMemberUserIds(gid));
+     }
+     const peerTargets=receiptTargets.filter(uid=>uid&&uid!==user.id);
+     if(peerTargets.length){
+      broadcastToUsers(peerTargets,{kind:'chat-receipt',groupId:gid,chatId:chatId||'',keys:[chatId||gid],deliveredAt:nowMs,readAt:nowMs,actorId:user.id,ts:nowMs});
+     }
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,200,{...state,appearance});
@@ -4095,9 +4228,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       if(senderLang)val.lang=senderLang;
       if(chatId)val.chatId=chatId;
       run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',pollId,gid,user.id,JSON.stringify(val));
-      if(chatId&&roomVal?.isDirect&&Array.isArray(roomVal.leftBy)&&roomVal.leftBy.length){
-       roomVal={...roomVal,leftBy:[],updatedAt:nowIso};
-       run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(roomVal),chatId);
+      if(chatId&&roomVal){
+       roomVal=rescueOrphanedChatRoomOnSend(gid,a.g?.owner_id,chatId,roomVal,user,nowIso);
       }
       const rawPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
       const prefs=rawPrefs?JSON.parse(rawPrefs):{};
@@ -4108,23 +4240,45 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(prefs));
       db.exec('COMMIT');
      }catch(err){db.exec('ROLLBACK');throw err}
-     void cloudSync.flush();
      const gName=a.g?.name||'';
+     const pollReceiptKey=chatId||gid;
      const fullCands=buildGroupChatCandidates(db,gid,a.g?.owner_id,{includeOwner:true});
      const hydrated=hydratePollObject(db,rawPoll,fullCands,nowMs);
      const liveMsg={id:pollId,group:gid,chatId:chatId||'',title:'',text:summaryText,poll:hydrated,author:user.name,from:user.name,authorId:user.id,createdAt:nowIso,date:nowIso,lang:senderLang};
      if(chatId&&roomVal){
-      const targetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
+      const targetUids=filterOutBlockedRecipients(user.id,resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal));
+      const onlinePeers=targetUids.filter(uid=>uid&&uid!==user.id&&[...sseClients].some(c=>c.userId===uid));
+      if(onlinePeers.length)markUsersChatDelivered(onlinePeers,pollReceiptKey,nowMs);
       broadcastToUsers(targetUids,{kind:'message',groupId:gid,groupName:gName,chatId,chatTitle:roomVal.title||'',msgId:pollId,actorId:user.id,actorLang:senderLang,ts:nowMs,msg:liveMsg});
       const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
       if(pushTargets.length){
        const roomLabel=roomVal.title?roomVal.title+(gName?' · '+gName:''):(gName||'');
-       push.sendToUsers(pushTargets,lang=>({title:'📊 '+pushText(lang,'newPollTitle')+(roomLabel?' · '+roomLabel:''),body:`${user.name}: ${question}`,url:'/app/?ntf='+encodeURIComponent('msg|'+pollId+'|'+gid+'|'+chatId),ntf:'msg|'+pollId+'|'+gid+'|'+chatId,tag:'msg-'+pollId})).catch(()=>{});
+       push.sendToUsers(pushTargets,lang=>({title:'📊 '+pushText(lang,'newPollTitle')+(roomLabel?' · '+roomLabel:''),body:`${user.name}: ${question}`,url:'/app/?ntf='+encodeURIComponent('msg|'+pollId+'|'+gid+'|'+chatId),ntf:'msg|'+pollId+'|'+gid+'|'+chatId,tag:'msg-'+pollId})).then(pRes=>{
+        if(pRes?.deliveredUserIds?.length){
+         const dNow=Math.max(Date.now(),nowMs);
+         if(markUsersChatDelivered(pRes.deliveredUserIds,pollReceiptKey,dNow).length){
+          void cloudSync.flush();
+          broadcastToUsers([user.id],{kind:'chat-receipt',groupId:gid,chatId,keys:[pollReceiptKey],deliveredAt:dNow,readAt:0,actorId:pRes.deliveredUserIds[0],ts:dNow});
+         }
+        }
+       }).catch(()=>{});
       }
      }else{
+      const grpUids=filterOutBlockedRecipients(user.id,push.getGroupMemberUserIds(gid));
+      const onlinePeers=grpUids.filter(uid=>uid&&uid!==user.id&&[...sseClients].some(c=>c.userId===uid));
+      if(onlinePeers.length)markUsersChatDelivered(onlinePeers,pollReceiptKey,nowMs);
       broadcastToGroup(gid,{kind:'message',groupId:gid,groupName:gName,chatId:'',chatTitle:'',msgId:pollId,actorId:user.id,actorLang:senderLang,ts:nowMs,msg:liveMsg});
-      push.notifyGroup(gid,user.id,lang=>({title:'📊 '+pushText(lang,'newPollTitle')+(gName?' · '+gName:''),body:`${user.name}: ${question}`,url:'/app/?ntf='+encodeURIComponent('msg|'+pollId+'|'+gid+'|'),ntf:'msg|'+pollId+'|'+gid+'|',tag:'msg-'+pollId})).catch(()=>{});
+      push.notifyGroup(gid,user.id,lang=>({title:'📊 '+pushText(lang,'newPollTitle')+(gName?' · '+gName:''),body:`${user.name}: ${question}`,url:'/app/?ntf='+encodeURIComponent('msg|'+pollId+'|'+gid+'|'),ntf:'msg|'+pollId+'|'+gid+'|',tag:'msg-'+pollId})).then(pRes=>{
+       if(pRes?.deliveredUserIds?.length){
+        const dNow=Math.max(Date.now(),nowMs);
+        if(markUsersChatDelivered(pRes.deliveredUserIds,pollReceiptKey,dNow).length){
+         void cloudSync.flush();
+         broadcastToUsers([user.id],{kind:'chat-receipt',groupId:gid,chatId:'',keys:[pollReceiptKey],deliveredAt:dNow,readAt:0,actorId:pRes.deliveredUserIds[0],ts:dNow});
+        }
+       }
+      }).catch(()=>{});
      }
+     void cloudSync.flush();
      const state=getWorkspaceState(db,user);
      const appearance=get('SELECT theme FROM user_appearance WHERE user_id=?',user.id)?.theme??null;
      return response(res,201,{...state,appearance,pollId,msg:liveMsg});
@@ -4492,23 +4646,51 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        if(chatId)msgVal.chatId=chatId;
        if(validThumb)msgVal.thumb=validThumb;
        run('INSERT INTO annotations VALUES(?,?,?,?,?)','message',msgId,gid,user.id,JSON.stringify(msgVal));
-       if(chatId&&roomVal?.isDirect&&Array.isArray(roomVal.leftBy)&&roomVal.leftBy.length){
-        roomVal={...roomVal,leftBy:[],updatedAt:new Date(nowMs).toISOString()};
-        run('UPDATE annotations SET value=? WHERE id=?',JSON.stringify(roomVal),chatId);
+       if(chatId&&roomVal){
+        roomVal=rescueOrphanedChatRoomOnSend(gid,a.g?.owner_id,chatId,roomVal,user,new Date(nowMs).toISOString());
        }
+       const rawMediaPrefs=get('SELECT value FROM preferences WHERE user_id=?',user.id)?.value;
+       let mediaPrefs={};try{mediaPrefs=rawMediaPrefs?JSON.parse(rawMediaPrefs):{}}catch{mediaPrefs={}}
+       const mReadMap=mediaPrefs.chatReadAt&&typeof mediaPrefs.chatReadAt==='object'&&!Array.isArray(mediaPrefs.chatReadAt)?mediaPrefs.chatReadAt:{};
+       mReadMap[gid]=Math.max(Number(mReadMap[gid]||0),nowMs);
+       if(chatId)mReadMap[chatId]=Math.max(Number(mReadMap[chatId]||0),nowMs);
+       mediaPrefs.chatReadAt=mReadMap;
+       run('INSERT INTO preferences VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET value=excluded.value',user.id,JSON.stringify(mediaPrefs));
        liveMediaMsg={...msgVal,text:plainMsgText,id:msgId,group:gid,chatId:chatId||'',authorId:user.id};
        const gName=gNameMedia;
+       const mediaReceiptKey=chatId||gid;
        const pushPrefix=resolved.kind==='voice'?'🎤 ':'🎵 ';
        if(chatId&&roomVal){
         const rawTargetUids=resolveChatRoomUserIds(db,gid,a.g?.owner_id,roomVal.memberSpecs,roomVal);
         const targetUids=filterOutBlockedRecipients(user.id,rawTargetUids);
+        const onlinePeers=targetUids.filter(uid=>uid&&uid!==user.id&&[...sseClients].some(c=>c.userId===uid));
+        if(onlinePeers.length)markUsersChatDelivered(onlinePeers,mediaReceiptKey,nowMs);
         const pushTargets=targetUids.filter(uid=>uid&&uid!==user.id);
         if(pushTargets.length){
          const roomLabel=roomVal.title?roomVal.title+(gName?' · '+gName:''):(gName||'');
-         push.sendToUsers(pushTargets,lang=>({title:pushPrefix+pushText(lang,'newMedia')+(roomLabel?' · '+roomLabel:''),body:title,url:'/app/?ntf='+encodeURIComponent(`med|${mid}|${gid}|${chatId}`),ntf:`med|${mid}|${gid}|${chatId}`,tag:'med-'+mid})).catch(()=>{});
+         push.sendToUsers(pushTargets,lang=>({title:pushPrefix+pushText(lang,'newMedia')+(roomLabel?' · '+roomLabel:''),body:title,url:'/app/?ntf='+encodeURIComponent(`med|${mid}|${gid}|${chatId}`),ntf:`med|${mid}|${gid}|${chatId}`,tag:'med-'+mid})).then(pRes=>{
+          if(pRes?.deliveredUserIds?.length){
+           const dNow=Math.max(Date.now(),nowMs);
+           if(markUsersChatDelivered(pRes.deliveredUserIds,mediaReceiptKey,dNow).length){
+            void cloudSync.flush();
+            broadcastToUsers([user.id],{kind:'chat-receipt',groupId:gid,chatId,keys:[mediaReceiptKey],deliveredAt:dNow,readAt:0,actorId:pRes.deliveredUserIds[0],ts:dNow});
+           }
+          }
+         }).catch(()=>{});
         }
        }else{
-        push.notifyGroup(gid,user.id,lang=>({title:pushPrefix+pushText(lang,'newMedia')+(gName?' · '+gName:''),body:title,url:'/app/?ntf='+encodeURIComponent(`med|${mid}|${gid}|`),ntf:`med|${mid}|${gid}|`,tag:'med-'+mid})).catch(()=>{});
+        const grpUids=filterOutBlockedRecipients(user.id,push.getGroupMemberUserIds(gid));
+        const onlinePeers=grpUids.filter(uid=>uid&&uid!==user.id&&[...sseClients].some(c=>c.userId===uid));
+        if(onlinePeers.length)markUsersChatDelivered(onlinePeers,mediaReceiptKey,nowMs);
+        push.notifyGroup(gid,user.id,lang=>({title:pushPrefix+pushText(lang,'newMedia')+(gName?' · '+gName:''),body:title,url:'/app/?ntf='+encodeURIComponent(`med|${mid}|${gid}|`),ntf:`med|${mid}|${gid}|`,tag:'med-'+mid})).then(pRes=>{
+         if(pRes?.deliveredUserIds?.length){
+          const dNow=Math.max(Date.now(),nowMs);
+          if(markUsersChatDelivered(pRes.deliveredUserIds,mediaReceiptKey,dNow).length){
+           void cloudSync.flush();
+           broadcastToUsers([user.id],{kind:'chat-receipt',groupId:gid,chatId:'',keys:[mediaReceiptKey],deliveredAt:dNow,readAt:0,actorId:pRes.deliveredUserIds[0],ts:dNow});
+          }
+         }
+        }).catch(()=>{});
        }
       }
       void cloudSync.flush();

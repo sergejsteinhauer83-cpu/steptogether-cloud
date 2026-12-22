@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261222h'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261222i'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -3621,6 +3621,65 @@ try{
    assert.ok(bridgeSrc35.includes('uint8ToUrlB64')&&bridgeSrc35.includes('curServerKey!==info.publicKey'),'Section 35d: bridge.js auto-detects and heals stale browser VAPID subscriptions');
    assert.ok(bridgeSrc35.includes('error.isTransientNet=true')&&bridgeSrc35.includes('if(err.isTransientNet)return true'),'Section 35e: bridge.js classifies non-JSON 502/503/504 responses as transient network errors for outbox safety');
    assert.ok(bridgeSrc35.includes('es.onopen=')&&bridgeSrc35.includes('missingRoom'),'Section 35f: bridge.js syncs immediately on SSE stream reconnect and inserts missing new chat rooms instantly');
+  }
+  {
+   // Section 36: Live Message Delivery & Read Checkmarks (✓ sent -> ✓✓ delivered -> green ✓✓ read), Auto-Reload of New JS webBuild & Orphaned 2-Person Sub-Chat Rescue
+   const [bridgeSrc36,appSrc36,srvCss36]=await Promise.all([
+    fetch(base+'/app/bridge.js').then(r=>r.text()),
+    fetch(base+'/app/app.js').then(r=>r.text()),
+    fetch(base+'/app/server.css').then(r=>r.text())
+   ]);
+   assert.ok(bridgeSrc36.includes('ST_CLIENT_WEB_BUILD')&&bridgeSrc36.includes('maybeHotReloadNewWebBuild')&&bridgeSrc36.includes("meta.kind==='chat-receipt'")&&bridgeSrc36.includes('isChatMsgPendingSend'),'Section 36a: bridge.js implements automatic webBuild JS hot-reload and live SSE chat-receipt handling');
+   assert.ok(appSrc36.includes('renderOwnMsgDeliveryStatusHtml')&&appSrc36.includes('SVG_MSG_TICK_SINGLE')&&appSrc36.includes('SVG_MSG_TICK_DOUBLE')&&appSrc36.includes('ST_MSG_TICK_LABELS'),'Section 36b: app.js renders vector single/double checkmarks across 31 languages');
+   assert.ok(srvCss36.includes('.msg-delivery-ticks.is-read')&&srvCss36.includes('#15803d')&&srvCss36.includes('#4ade80'),'Section 36c: server.css styles high-contrast green read checkmarks across light, green, and dark themes');
+
+   const coach36=await request('register',{body:{name:'Coach Tick 36',email:'coach36@tick.test',password:'StageDance123!'}});
+   assert.equal(coach36.status,200,'Section 36d: coach registered');
+   const grp36=await request('groups',{cookie:coach36.cookie,body:{name:'Группа Галочек 36'}});
+   assert.equal(grp36.status,201,'Section 36d: group created');
+   const gid36=grp36.json.id;
+   const inv36=await request('invites',{cookie:coach36.cookie,body:{group:gid36,role:'parent'}});
+   const tok36=new URL(inv36.json.url).searchParams.get('invite');
+   const par36=await request('register',{body:{invite:tok36,firstName:'Anna',lastName:'Tick',birthDate:'1991-04-12',phone:'+49 176 5553636',email:'par36@tick.test',password:'StageDance123!',enforceAgeGate:true}});
+   assert.equal(par36.status,200,'Section 36d: parent registered');
+   const parJoin36=await request('join',{cookie:par36.cookie,body:{token:tok36,child:'Лиза Тик',childFirstName:'Лиза',childLastName:'Тик',birthDate:'2017-05-10'}});
+   assert.equal(parJoin36.status,200,'Section 36d: parent joined group');
+   const parSt0=(await request('state',{cookie:par36.cookie})).json;
+   const parUid36=parSt0.user.id;
+
+   // Create a 2-person non-direct sub-chat (isDirect: false, like 👥+) and test both checkmark progression AND orphaned leftBy rescue!
+   const room36=await request(`groups/${gid36}/chats`,{cookie:coach36.cookie,body:{title:'Диалог 36',memberSpecs:['user:'+parUid36],isDirect:false,autoTitle:false}});
+   assert.equal(room36.status,201,'Section 36e: 2-person sub-chat created');
+   const cid36=room36.json.chatId;
+
+   // Parent deletes/leaves the 2-person sub-chat; coach writes a new message -> parent must be automatically restored!
+   const leave36=await request(`groups/${gid36}/chats/leave`,{cookie:par36.cookie,body:{chatIds:[cid36]}});
+   assert.equal(leave36.status,200,'Section 36e: parent left 2-person sub-chat');
+   await new Promise(r=>setTimeout(r,15));
+   const send36=await request('messages',{cookie:coach36.cookie,body:{id:'msg-tick-36-1',groupId:gid36,chatId:cid36,text:'Проверка галочек доставки!'}});
+   assert.equal(send36.status,201,'Section 36f: coach sent message to orphaned 2-person sub-chat');
+   const sentMsg36=(send36.json.data.messages||[]).find(m=>m.id==='msg-tick-36-1');
+   const msgTs36=Date.parse(sentMsg36.createdAt);
+   const recInit36=send36.json.data.chatPeerReceipts?.[cid36]||{deliveredAt:0,readAt:0};
+   assert.ok(recInit36.deliveredAt<msgTs36&&recInit36.readAt<msgTs36,'Section 36g: while recipient is offline, deliveredAt & readAt are < msgTs (1 grey tick ✓ «Отправлено»)');
+
+   // Recipient syncs /api/state (without opening chat yet) -> message is restored AND sender sees deliveredAt >= msgTs (2 grey ticks ✓✓ «Получено»)!
+   await new Promise(r=>setTimeout(r,15));
+   const parSync36=(await request('state',{cookie:par36.cookie})).json;
+   assert.ok((parSync36.data.groupChats||[]).some(c=>c.id===cid36),'Section 36h: orphaned 2-person sub-chat automatically restored to recipient on new message');
+   assert.ok((parSync36.data.messages||[]).some(m=>m.id==='msg-tick-36-1'),'Section 36h: recipient received message in restored 2-person sub-chat');
+
+   const coachAfterDeliv=(await request('state',{cookie:coach36.cookie})).json;
+   const recDeliv36=coachAfterDeliv.data.chatPeerReceipts?.[cid36]||{deliveredAt:0,readAt:0};
+   assert.ok(recDeliv36.deliveredAt>=msgTs36&&recDeliv36.readAt<msgTs36,'Section 36i: once recipient syncs state, deliveredAt >= msgTs while readAt < msgTs (2 grey ticks ✓✓ «Получено»)');
+
+   // Recipient opens chat (PUT /api/messages/read) -> sender immediately gets readAt >= msgTs (2 bright green ticks ✓✓ «Прочитано»)!
+   await new Promise(r=>setTimeout(r,15));
+   const readRes36=await request('messages/read',{cookie:par36.cookie,method:'PUT',body:{groupId:gid36,chatId:cid36}});
+   assert.equal(readRes36.status,200,'Section 36j: recipient marked chat read');
+   const coachAfterRead=(await request('state',{cookie:coach36.cookie})).json;
+   const recRead36=coachAfterRead.data.chatPeerReceipts?.[cid36]||{deliveredAt:0,readAt:0};
+   assert.ok(recRead36.readAt>=msgTs36&&recRead36.deliveredAt>=msgTs36,'Section 36k: once recipient opens chat, readAt >= msgTs (2 green ticks ✓✓ «Прочитано»)');
   }
  }
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');

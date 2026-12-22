@@ -858,6 +858,54 @@ export function getWorkspaceState(db,user){
  const blockedUsers=[...myBlockedSet].map(uid=>({id:uid,name:getUserRow(uid)?.name||'Пользователь'}));
  const accessibleChatRoomIds=new Set(groupChats.map(c=>c.id));
  const accessibleChatTitleById=new Map(groupChats.map(c=>[c.id,c.title]));
+ const maxForeignMsgTsByKey=new Map();
+ for(const n of notes){
+  if(n.kind!=='message'||!n.author_id||n.author_id===user.id||myBlockedSet.has(n.author_id))continue;
+  const mv=json(n.value);
+  const k=mv.chatId||n.group_id;
+  if(!k)continue;
+  const ts=Date.parse(mv.createdAt||mv.date||'')||0;
+  if(ts>(maxForeignMsgTsByKey.get(k)||0))maxForeignMsgTsByKey.set(k,ts);
+ }
+ const chatPeerReceipts={};
+ for(const g of groups){
+  const peerUids=new Set();
+  if(g.owner_id&&g.owner_id!==user.id&&!myBlockedSet.has(g.owner_id))peerUids.add(g.owner_id);
+  for(const r of db.prepare('SELECT user_id FROM memberships WHERE group_id=?').all(g.id)){
+   if(r.user_id&&r.user_id!==user.id&&!myBlockedSet.has(r.user_id))peerUids.add(r.user_id);
+  }
+  let maxDel=0,maxRead=maxForeignMsgTsByKey.get(g.id)||0;
+  for(const uid of peerUids){
+   const up=getOwnerPrefs(uid);
+   const ur=up.chatReadAt&&typeof up.chatReadAt==='object'&&!Array.isArray(up.chatReadAt)?up.chatReadAt:{};
+   const ud=up.chatDeliveredAt&&typeof up.chatDeliveredAt==='object'&&!Array.isArray(up.chatDeliveredAt)?up.chatDeliveredAt:{};
+   const rTs=Number(ur[g.id]||0);
+   const dTs=Math.max(rTs,Number(ud[g.id]||0),Number(ud.__all__||0));
+   if(rTs>maxRead)maxRead=rTs;
+   if(dTs>maxDel)maxDel=dTs;
+  }
+  if(maxRead>maxDel)maxDel=maxRead;
+  chatPeerReceipts[g.id]={deliveredAt:maxDel,readAt:maxRead};
+ }
+ for(const n of notes){
+  if(n.kind!=='chatroom'||!accessibleChatRoomIds.has(n.id))continue;
+  const g=groupByIdMap.get(n.group_id);
+  if(!g)continue;
+  const rv=json(n.value);
+  const peerUids=resolveChatRoomUserIds(db,g.id,g.owner_id,rv.memberSpecs,rv).filter(uid=>uid&&uid!==user.id&&!myBlockedSet.has(uid));
+  let maxDel=0,maxRead=maxForeignMsgTsByKey.get(n.id)||0;
+  for(const uid of peerUids){
+   const up=getOwnerPrefs(uid);
+   const ur=up.chatReadAt&&typeof up.chatReadAt==='object'&&!Array.isArray(up.chatReadAt)?up.chatReadAt:{};
+   const ud=up.chatDeliveredAt&&typeof up.chatDeliveredAt==='object'&&!Array.isArray(up.chatDeliveredAt)?up.chatDeliveredAt:{};
+   const rTs=Number(ur[n.id]||0);
+   const dTs=Math.max(rTs,Number(ud[n.id]||0),Number(ud.__all__||0));
+   if(rTs>maxRead)maxRead=rTs;
+   if(dTs>maxDel)maxDel=dTs;
+  }
+  if(maxRead>maxDel)maxDel=maxRead;
+  chatPeerReceipts[n.id]={deliveredAt:maxDel,readAt:maxRead};
+ }
  const mediaChatMap=new Map();
  const mediaThumbMap=new Map();
  const mediaMsgVisibility=new Map();
@@ -1004,7 +1052,7 @@ export function getWorkspaceState(db,user){
  const uiLayout=normalizeUiLayout(prefs.uiLayout);
  const rawOwnerPin=Number(db.prepare("SELECT value FROM platform_settings WHERE key='owner_pinned_release_code'").get()?.value||0);
  const ownerPinnedReleaseCode=PREVIOUS_RELEASES_ARCHIVE.some(r=>r.versionCode===rawOwnerPin)?rawOwnerPin:0;
- const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,blockedUsers,groupChats,groupChatCandidates,groupChatAuthorPhotos,groupMedia,chatReadAt,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,groupBirthdays,birthdayReminders,uiLayout,ownerPinnedReleaseCode,previousReleases:PREVIOUS_RELEASES_ARCHIVE,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),groupPhotos,ownedGroupIds,adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:parentProfileOut,coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,ageYears:c.ageYears??computeAgeYears(c.birthDate||''),shareBirthday:c.shareBirthday,shareBirthdayGroup:Boolean(c.shareBirthdayGroup)}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
+ const data={events,notices:visibleNoticesList,messages:visibleMessageNotes,blockedUsers,groupChats,groupChatCandidates,groupChatAuthorPhotos,groupMedia,chatReadAt,chatPeerReceipts,groupChatCaps,groupChatPolicies,groupChatMembers,paymentReminders,groupPayPalUrls,defaultPayPalUrl,attendanceRecords,childAttendance,childAttendanceByDate,studentAttendance,studentAttendanceByDate,groupBirthdays,birthdayReminders,uiLayout,ownerPinnedReleaseCode,previousReleases:PREVIOUS_RELEASES_ARCHIVE,responses:{},invitations:[],groupInvites:[],coachId,coachGroups:groups.map(g=>({id:g.id,name:g.name})),groupPhotos,ownedGroupIds,adminQuota,groupStaff,groupArchives,keepArchiveOnRemove:Boolean(prefs.keepArchiveOnRemove),reminderSettings,seenEventAlerts,assistants,parentChildren:children,parentName:user.name,parentProfile:parentProfileOut,coachProfile,childDetails:Object.fromEntries(children.map(c=>[c.id,{firstName:c.firstName,lastName:c.lastName,birthDate:c.birthDate,ageYears:c.ageYears??computeAgeYears(c.birthDate||''),shareBirthday:c.shareBirthday,shareBirthdayGroup:Boolean(c.shareBirthdayGroup)}])),childColors:prefs.childColors||{},childPhoneLinks:{},assistantDemoSeeded:true,calendarShowcaseGroups:groups.map(g=>g.id),paymentDemoGroups:groups.map(g=>g.id)};
  if(role==='assistant'){
   const assistantPhotoKey='assistant-'+user.id;
   const ap=prefs.assistantProfile||{};

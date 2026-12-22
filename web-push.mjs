@@ -652,12 +652,12 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
 
   async function sendToUsers(userIds, buildPayloadForLang, sendOpts = {}) {
     const uniqueIds = [...new Set((userIds || []).filter(Boolean))];
-    if (!uniqueIds.length) return { sent: 0, failed: 0, suppressedQuiet: 0 };
+    if (!uniqueIds.length) return { sent: 0, failed: 0, suppressedQuiet: 0, deliveredUserIds: [] };
     const placeholders = uniqueIds.map(() => '?').join(',');
     const subs = db
       .prepare(`SELECT endpoint,user_id,p256dh,auth,lang FROM push_subscriptions WHERE user_id IN (${placeholders})`)
       .all(...uniqueIds);
-    if (!subs.length) return { sent: 0, failed: 0, suppressedQuiet: 0 };
+    if (!subs.length) return { sent: 0, failed: 0, suppressedQuiet: 0, deliveredUserIds: [] };
 
     const nowCheckMs = Number.isFinite(Number(sendOpts?.nowMs)) ? Number(sendOpts.nowMs) : Date.now();
     const bypassQuiet = Boolean(sendOpts?.bypassQuietHours);
@@ -678,7 +678,7 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
       }
       return true;
     });
-    if (!activeSubs.length) return { sent: 0, failed: 0, suppressedQuiet };
+    if (!activeSubs.length) return { sent: 0, failed: 0, suppressedQuiet, deliveredUserIds: [] };
 
     const results = await Promise.all(
       activeSubs.map(async (sub) => {
@@ -686,21 +686,27 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
         const payload = typeof buildPayloadForLang === 'function'
           ? await buildPayloadForLang(meta.lang, sub, meta.autoTranslate)
           : buildPayloadForLang;
-        return deliverOne(sub, payload);
+        const ok = await deliverOne(sub, payload);
+        return { ok, userId: sub.user_id };
       })
     );
     let sent = 0;
     let failed = 0;
-    for (const ok of results) {
-      if (ok) sent++;
-      else failed++;
+    const deliveredUserSet = new Set();
+    for (const item of results) {
+      if (item.ok) {
+        sent++;
+        if (item.userId) deliveredUserSet.add(item.userId);
+      } else {
+        failed++;
+      }
     }
-    return { sent, failed, suppressedQuiet };
+    return { sent, failed, suppressedQuiet, deliveredUserIds: [...deliveredUserSet] };
   }
 
   async function notifyGroup(groupId, excludeUserId, buildPayloadForLang) {
     const userIds = getGroupMemberUserIds(groupId).filter((uid) => uid !== excludeUserId);
-    if (!userIds.length) return { sent: 0, failed: 0 };
+    if (!userIds.length) return { sent: 0, failed: 0, suppressedQuiet: 0, deliveredUserIds: [] };
     return sendToUsers(userIds, buildPayloadForLang);
   }
 
