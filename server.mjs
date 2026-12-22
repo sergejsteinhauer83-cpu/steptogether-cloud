@@ -1443,7 +1443,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const meta=readApkVersionMeta(downloadAPK);
      const rawPin=Number(get("SELECT value FROM platform_settings WHERE key='owner_pinned_release_code'")?.value||0);
      const pinnedCode=PREVIOUS_RELEASES_ARCHIVE.some(r=>r.versionCode===rawPin)?rawPin:0;
-     return{currentVersionCode:meta.versionCode||43,currentVersionName:meta.versionName||'1.2.2',pinnedCode,previousReleases:PREVIOUS_RELEASES_ARCHIVE};
+     return{currentVersionCode:meta.versionCode||44,currentVersionName:meta.versionName||'1.2.3',pinnedCode,previousReleases:PREVIOUS_RELEASES_ARCHIVE};
     };
     const getOwnerPanelReleaseSummary=()=>{
      const ownerApkMeta=readApkVersionMeta(ownerApkCandidate);

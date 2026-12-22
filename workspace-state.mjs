@@ -33,9 +33,9 @@ export function isEitherUserBlocked(db,userAId,userBId){
  return getUserBlockedIds(db,userAId).includes(userBId)||getUserBlockedIds(db,userBId).includes(userAId);
 }
 export const PREVIOUS_RELEASES_ARCHIVE=[
+ {versionCode:43,versionName:'1.2.2',date:'22.12.2026'},
  {versionCode:42,versionName:'1.2.1',date:'21.12.2026'},
- {versionCode:41,versionName:'1.2.0',date:'21.12.2026'},
- {versionCode:40,versionName:'1.1.9',date:'21.12.2026'}
+ {versionCode:41,versionName:'1.2.0',date:'21.12.2026'}
 ];
 export const UI_LAYOUT_GROUPS=['nav','homeStats','homeSections','settings'];
 export function normalizeUiLayoutSlot(raw){

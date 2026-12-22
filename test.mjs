@@ -650,8 +650,8 @@ try{
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,43,'real StepTogether.apk is versionCode 43');
- assert.equal(realApkMeta.versionName,'1.2.2','real StepTogether.apk is versionName 1.2.2');
+ assert.equal(realApkMeta.versionCode,44,'real StepTogether.apk is versionCode 44');
+ assert.equal(realApkMeta.versionName,'1.2.3','real StepTogether.apk is versionName 1.2.3');
  assert.equal(realApkMeta.packageName,'app.nashascena.demo');
 
  const authSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','auth.js'),'utf8');
@@ -1579,8 +1579,8 @@ try{
  {
   const apkMetaV38=readApkVersionMeta(path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk'));
   assert.equal(apkMetaV38.available,true,'embedded StepTogether.apk present');
-  assert.equal(apkMetaV38.versionCode,43,'APK versionCode bumped to 43');
-  assert.equal(apkMetaV38.versionName,'1.2.2','APK versionName bumped to 43 (1.2.2)');
+  assert.equal(apkMetaV38.versionCode,44,'APK versionCode bumped to 44');
+  assert.equal(apkMetaV38.versionName,'1.2.3','APK versionName bumped to 44 (1.2.3)');
 
   const locCtx15={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
   locCtx15.globalThis=locCtx15;
@@ -3126,7 +3126,7 @@ try{
    const verApi26=await bReq('app-version');
    assert.equal(verApi26.status,200);
    assert.ok(Array.isArray(verApi26.json.previousReleases)&&verApi26.json.previousReleases.length===3,'/api/app-version exposes 3 previous builds');
-   assert.deepEqual(verApi26.json.previousReleases.map(r=>r.versionCode),[42,41,40],'Previous 3 builds are 42, 41, 40');
+   assert.deepEqual(verApi26.json.previousReleases.map(r=>r.versionCode),[43,42,41],'Previous 3 builds are 43, 42, 41');
 
    // Verify real archived release files are served with HTTP 200
    const relManRes=await fetch(`${bdBase}/releases/manifest.json`);
