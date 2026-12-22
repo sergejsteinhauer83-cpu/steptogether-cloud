@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261222a'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261222b'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -3538,5 +3538,6 @@ try{
  }
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
+ {const srvCssRes=await fetch(base+'/app/server.css');assert.equal(srvCssRes.status,200);const srvCss=await srvCssRes.text();assert.ok(srvCss.includes('@media (min-width: 820px)')&&srvCss.includes('html:not(.is-native-android) body.is-fullscreen-chat')&&srvCss.includes('--st-web-chat-col:')&&srvCss.includes('padding-left: var(--st-web-chat-pad) !important'),'Section 31: Centered desktop web-browser chat column active while phones & Android APK remain untouched');}
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
 }finally{await app.close()}
