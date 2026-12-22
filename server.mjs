@@ -2513,14 +2513,14 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        if(pushTargets.length){
         const roomLabel=roomVal.title?roomVal.title+(gName?' · '+gName:''):(gName||'');
         push.sendToUsers(pushTargets,async(lang,_sub,autoTr)=>{
-         const trMsg=msgText.includes('[ST_STICKER:')?formatClubStickerPreview(msgText,lang):(autoTr?await translateText(db,msgText,lang,{sourceLang:senderLang}):msgText);
+         const trMsg=msgText.includes('[ST_STICKER:')?formatClubStickerPreview(msgText,senderLang||'en'):((CHAT_TRANSLATION_ENABLED&&autoTr)?await translateText(db,msgText,lang,{sourceLang:senderLang}):msgText);
          return{title:'☷ '+(roomLabel||pushText(lang,'newMessage')),body:`${user.name}: ${trMsg}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'+chatId),ntf:'msg|'+msgId+'|'+gid+'|'+chatId,tag:'msg-'+msgId};
         }).catch(()=>{});
        }
       }else{
        broadcastToGroup(gid,{kind:'message',groupId:gid,groupName:gName,chatId:'',chatTitle:'',msgId,actorId:user.id,actorLang:senderLang,ts:nowMs,msg:liveMsg});
        push.notifyGroup(gid,user.id,async(lang,_sub,autoTr)=>{
-        const trMsg=msgText.includes('[ST_STICKER:')?formatClubStickerPreview(msgText,lang):(autoTr?await translateText(db,msgText,lang,{sourceLang:senderLang}):msgText);
+        const trMsg=msgText.includes('[ST_STICKER:')?formatClubStickerPreview(msgText,senderLang||'en'):((CHAT_TRANSLATION_ENABLED&&autoTr)?await translateText(db,msgText,lang,{sourceLang:senderLang}):msgText);
         return{title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${trMsg}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'),ntf:'msg|'+msgId+'|'+gid+'|',tag:'msg-'+msgId};
        }).catch(()=>{});
       }

@@ -612,13 +612,14 @@ export const CLUB_STICKERS_I18N = {
   }
 };
 
-export function formatClubStickerPreview(rawText, rawLang = 'en') {
+export function formatClubStickerPreview(rawText, fallbackLang = 'en') {
   const s = typeof rawText === 'string' ? rawText : '';
   if (!s.includes('[ST_STICKER:')) return s;
-  const lc = normalizeAppLang(rawLang, 'en');
-  return s.replace(/\[ST_STICKER:([a-z0-9_]+)\]/g, (full, id) => {
+  const fb = normalizeAppLang(fallbackLang, 'en');
+  return s.replace(/\[ST_STICKER:([a-z0-9_]+)(?::([a-z]{2,3}))?\]/g, (full, id, embLang) => {
     const item = CLUB_STICKERS_I18N[id];
     if (!item) return full;
+    const lc = embLang ? normalizeAppLang(embLang, fb) : fb;
     return `${item.icon} ${item.labels[lc] || item.labels.en}`;
   });
 }

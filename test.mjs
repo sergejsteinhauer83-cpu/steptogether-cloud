@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261222e'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261222f'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -3575,6 +3575,9 @@ try{
    assert.equal(savedMsg33?.reactions?.['🔥']?.length,1,'Expanded reaction 🔥 persisted in workspace state');
    assert.equal(savedMsg33?.reactions?.['🩰']?.length,1,'Custom palette reaction 🩰 persisted in workspace state');
   }
+  assert.ok(srvCss33.includes('html body > aside > a.brand')&&srvCss33.includes('html body > aside > a.brand #brandName')&&srvCss33.includes('html body .shell > header > .mobile-brand')&&srvCss33.includes('html body .shell > header > .crumb'),'Section 34a: Mobile left rail shows icon-only StepTogether logo while mobile top header hides duplicate brand & Group/Page breadcrumb');
+  assert.equal(fmtSticker33('[ST_STICKER:bday:de]','ru'),'🎂 ALLES GUTE!','Section 34b: Club sticker preserves sender language (German stays German for Russian viewer, zero unwanted auto-translation)');
+  assert.equal(fmtSticker33('[ST_STICKER:bday:ru]','de'),'🎂 С ДНЁМ РОЖДЕНИЯ!','Section 34c: Club sticker preserves sender language (Russian stays Russian for German viewer)');
  }
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
 }finally{await app.close()}
