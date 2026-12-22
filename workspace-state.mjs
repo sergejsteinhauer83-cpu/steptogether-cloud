@@ -2,6 +2,7 @@ import {createCipheriv,createDecipheriv,createHash,randomBytes} from 'node:crypt
 import {getAdminQuotaStatus,getLegalAndAdsConfig,getUserAdFreeRecord,isAdminAdsDisabled,listAllAddonOrders} from './supabase-sync.mjs';
 import {getPublicStoreBillingCatalog} from './store-billing.mjs';
 import {assertCleanChatText} from './profanity-filter.mjs';
+import {ALLOWED_CHAT_REACTION_EMOJIS} from './translate.mjs';
 const json=(v,fallback={})=>{try{return JSON.parse(v||'null')??fallback}catch{return fallback}};
 const deny=(message='forbidden',status=403)=>{const e=new Error(message);e.status=status;throw e};
 const cleanCtrl=s=>s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'');
@@ -901,7 +902,7 @@ export function getWorkspaceState(db,user){
    const decReply=json(decryptStoredText(db,replyEnc),null);
    if(decReply&&decReply.id)replyTo={id:text(decReply.id,150),author:text(decReply.author,100),text:text(decReply.text,200)};
   }
-  const cleanReactions=(mv.reactions&&typeof mv.reactions==='object'&&!Array.isArray(mv.reactions))?Object.fromEntries(Object.entries(mv.reactions).filter(([em,arr])=>['👍','❤️','👏','✓'].includes(em)&&Array.isArray(arr)&&arr.length>0).map(([em,arr])=>[em,[...new Set(arr.filter(x=>typeof x==='string'&&x))]])):{};
+  const cleanReactions=(mv.reactions&&typeof mv.reactions==='object'&&!Array.isArray(mv.reactions))?Object.fromEntries(Object.entries(mv.reactions).filter(([em,arr])=>ALLOWED_CHAT_REACTION_EMOJIS.has(em)&&Array.isArray(arr)&&arr.length>0).map(([em,arr])=>[em,[...new Set(arr.filter(x=>typeof x==='string'&&x))]])):{};
   return{...mv,reactions:cleanReactions,...(poll?{poll}:{}),...(replyTo?{replyTo}:{}),title:decryptStoredText(db,mv.title),text:decryptStoredText(db,mv.text),id:n.id,group:n.group_id,authorId:n.author_id};
  });
  const visibleNoticesList=notes.filter(n=>n.kind==='notice'&&canUserSeeNotice(role,isLinkedChildAccount,json(n.value))).map(n=>{

@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261222d'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261222e'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -3539,5 +3539,42 @@ try{
 
  await request('logout',{cookie:login.cookie,body:{}});assert.equal((await request('workspace',{cookie:login.cookie})).status,401);
  {const srvCssRes=await fetch(base+'/app/server.css');assert.equal(srvCssRes.status,200);const srvCss=await srvCssRes.text();assert.ok(srvCss.includes('@media (min-width: 820px)')&&srvCss.includes('html:not(.is-native-android) body.is-fullscreen-chat')&&srvCss.includes('--st-web-chat-col:')&&srvCss.includes('padding-left: var(--st-web-chat-pad) !important'),'Section 31: Centered desktop web-browser chat column active while phones & Android APK remain untouched');assert.ok(srvCss.includes('#btnPcInstallHeader')&&srvCss.includes('dialog#pcInstallDialog')&&srvCss.includes('button.pc-install-os-card.is-win')&&srvCss.includes('button.pc-install-os-card.is-mac')&&srvCss.includes('.pc-os-hero-logo .pc-win-4col-svg')&&srvCss.includes('.pc-os-hero-logo .pc-apple-orig-svg')&&!srvCss.includes('.pc-os-action-btn'),'Section 32a: Variant 2 full-card clickable original Microsoft 4-color & Apple Silver-Aluminum tiles without redundant bottom buttons');const cliJs=await (await fetch(base+'/client.js')).text();assert.ok(cliJs.includes('btnPcInstallHeader')&&cliJs.includes('pcInstallDialog')&&cliJs.includes('<button id="pcInstallWinBtn"')&&cliJs.includes('<button id="pcInstallMacBtn"')&&cliJs.includes('#F25022')&&cliJs.includes('#7FBA00')&&cliJs.includes('#00A4EF')&&cliJs.includes('#FFB900')&&!cliJs.includes('pcInstallWinBtnLbl'),'Section 32b: Whole-card clickable Variant 2 logos present in client.js without bottom button labels');const {SUPPORTED_APP_LANGS:pcLangs31}=await import('./translate.mjs');for(const lc of pcLangs31){assert.ok(new RegExp(`\\b${lc}:\\s*\\{\\s*btn:`).test(cliJs),`Section 32c: PC_INSTALL_COPY localized for language ${lc}`);}}
+ {
+  const srvCss33=await (await fetch(base+'/app/server.css')).text();
+  assert.ok(srvCss33.includes('html:not(.is-native-android) body.is-fullscreen-chat:not([data-booting]) > aside')&&srvCss33.includes('--st-desktop-aside-w: 242px')&&srvCss33.includes('inset: 0 0 0 var(--st-desktop-aside-w) !important'),'Section 33a: Persistent left navigation sidebar kept docked on desktop (Windows/Mac/Web) inside open chats while centering right chat column');
+  const appJs33=await (await fetch(base+'/app/app.js')).text();
+  assert.ok(appJs33.includes('ST_EMOJI_CATEGORIES')&&appJs33.includes('ST_CLUB_STICKERS')&&appJs33.includes('detectJumboEmojiCount')&&appJs33.includes('renderMoreReactionTrayHtml'),'Section 33b: 280+ categorized emojis, 8 custom vector club stickers, automatic jumbo emoji sizing & any-emoji reaction tray wired in app.js');
+  const {SUPPORTED_APP_LANGS:emLangs31,ALLOWED_CHAT_REACTION_EMOJIS:allowedSet33,CLUB_STICKERS_I18N:clubSt33,formatClubStickerPreview:fmtSticker33}=await import('./translate.mjs');
+  assert.ok(allowedSet33.size>=260&&!allowedSet33.has('💀'),'Section 33c: 260+ curated positive emojis whitelisted for reactions while disallowed negative emoji remains blocked');
+  const stIds33=['bravo','stage','fire','bday','hall','costumes','thanks','great'];
+  assert.equal(Object.keys(clubSt33).length,8,'Exactly 8 custom StepTogether club stickers');
+  for(const sid of stIds33){
+   for(const lc of emLangs31){
+    assert.ok(clubSt33[sid].labels[lc]&&clubSt33[sid].labels[lc].length>=4,`Club sticker ${sid} localized for ${lc}`);
+    const prevTxt=fmtSticker33(`[ST_STICKER:${sid}]`,lc);
+    assert.ok(prevTxt.includes(clubSt33[sid].icon)&&!prevTxt.includes('[ST_STICKER:'),`formatClubStickerPreview localizes ${sid} cleanly in ${lc}`);
+   }
+  }
+  // End-to-end HTTP test for expanded quick & palette emoji reactions + club sticker messaging
+  const emLogin=await request('login',{body:{email:'coach@steptogether.test',password:'StageDance123!'}});
+  let emGid='juniors';
+  if(emLogin.status===200&&emLogin.cookie){
+   const emSt=(await request('state',{cookie:emLogin.cookie})).json;
+   emGid=emSt?.data?.coachGroups?.[0]?.id||'juniors';
+   const sendSt=await request('messages',{cookie:emLogin.cookie,body:{id:'msg-club-sticker-33',groupId:emGid,text:'[ST_STICKER:bday]'}});
+   assert.ok(sendSt.status===200||sendSt.status===201,'Club sticker message saved end-to-end');
+   const fireReact=await request(`groups/${emGid}/messages/msg-club-sticker-33/react`,{cookie:emLogin.cookie,body:{emoji:'🔥'}});
+   assert.equal(fireReact.status,200,'Expanded quick reaction 🔥 accepted by server');
+   assert.equal(fireReact.json.reactions['🔥'].length,1,'Reaction 🔥 stored');
+   const balletReact=await request(`groups/${emGid}/messages/msg-club-sticker-33/react`,{cookie:emLogin.cookie,body:{emoji:'🩰'}});
+   assert.equal(balletReact.status,200,'Custom palette reaction 🩰 from "+" picker accepted by server');
+   assert.equal(balletReact.json.reactions['🩰'].length,1,'Custom palette reaction 🩰 stored');
+   const stAfter33=(await request('state',{cookie:emLogin.cookie})).json;
+   const savedMsg33=(stAfter33.data?.messages||[]).find(m=>m.id==='msg-club-sticker-33');
+   assert.equal(savedMsg33?.text,'[ST_STICKER:bday]','Encrypted club sticker decrypted intact in workspace state');
+   assert.equal(savedMsg33?.reactions?.['🔥']?.length,1,'Expanded reaction 🔥 persisted in workspace state');
+   assert.equal(savedMsg33?.reactions?.['🩰']?.length,1,'Custom palette reaction 🩰 persisted in workspace state');
+  }
+ }
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');
 }finally{await app.close()}

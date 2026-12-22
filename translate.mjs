@@ -490,3 +490,135 @@ export async function localizeStateDataForLang(db, data, targetLang, viewerUserI
     paymentReminders: nextPayments
   };
 }
+
+export const ST_EMOJI_CATALOG = {
+  emotions: [
+    '😀','😃','😄','😁','😆','😅','😂','🤣','🥲','☺️','😊','😇','🙂','🙃','😉','😌',
+    '😍','🥰','😘','😗','😙','😚','😋','😛','😝','😜','🤪','🤨','🧐','🤓','😎','🥸',
+    '🤩','🥳','😏','😒','😞','😔','😟','😕','🙁','😣','😖','😫','😩','🥺','😢','😭',
+    '😤','😠','😳','🥵','🥶','😱','😨','😰','😥','😓','🤗','🤔','🤭','🤫','🫡','😴'
+  ],
+  dance: [
+    '💃','🕺','🩰','🤸‍♀️','🤸','🤸‍♂️','🧘‍♀️','🧘','🎭','🎪','🎨','🎬','🎤','🎧','🎼','🎹',
+    '🥁','🎷','🎺','🎸','🪕','🎻','🎵','🎶','🎙️','🎚️','🎛️','📸','📷','📹','🎥','📽️',
+    '🎞️','🎟️','🎫','🏆','🥇','🥈','🥉','🏅','🎖️','👑','💎','🌟','⭐','🌠','✨','💫',
+    '🔥','⚡','💥','💯','🎯','🚀','🪄','🪩','🎗️','🏟️','🏃‍♀️','🏃','🤾‍♀️','🏋️‍♀️','🤺','⛸️',
+    '🎿','🏊‍♀️','🚴‍♀️'
+  ],
+  gestures: [
+    '👍','👎','👌','🤌','🤏','✌️','🤞','🫰','🤟','🤘','🤙','👈','👉','👆','👇','☝️',
+    '✋','🤚','🖐️','🖖','👋','🫱','🫲','🫳','🫴','👏','🙌','🫶','👐','🤲','🤝','🙏',
+    '✍️','💅','🤳','💪','🦵','🦶','👂','👀','🫂','❤️','🧡','💛','💚','💙','💜','🖤',
+    '🤍','🤎','💔','❤️‍🔥','❤️‍🩹','❣️','💕','💞','💓','💗','💖','💘','💝','💟','♥️','💌','💋'
+  ],
+  party: [
+    '🎉','🎊','🎈','🎂','🍰','🧁','🎁','🎀','🪅','🪆','💐','🌸','💮','🏵️','🌹','🌺',
+    '🌻','🌼','🌷','🪻','🌱','🌿','☘️','🍀','🍁','☀️','🌤️','🌈','❄️','⛄','🌊','👗',
+    '👚','👕','🎽','👖','🧣','🧤','🧥','🧦','👘','🩱','👟','👠','👡','👢','👒','🎩',
+    '🎓','💄','💍','🎒','👜','🧳','💧','🥤','🧃','🍎','🍓','🍒','🍕','🍦','🍫','🚌',
+    '🚐','🚗','🚆','✈️','📍','⏰','📅','📌','🔔','📣','📢','✅','☑️','✔️','❌','⚠️',
+    'ℹ️','❓','❗'
+  ]
+};
+
+export const ALLOWED_CHAT_REACTION_EMOJIS = new Set([
+  ...ST_EMOJI_CATALOG.emotions,
+  ...ST_EMOJI_CATALOG.dance,
+  ...ST_EMOJI_CATALOG.gestures,
+  ...ST_EMOJI_CATALOG.party,
+  '✓'
+]);
+
+export const CLUB_STICKERS_I18N = {
+  bravo: {
+    icon: '🏆',
+    labels: {
+      en: 'BRAVO!', ru: 'БРАВО!', de: 'BRAVO!', fr: 'BRAVO !', es: '¡BRAVO!', it: 'BRAVO!',
+      pl: 'BRAWO!', uk: 'БРАВО!', cs: 'BRAVO!', sk: 'BRAVO!', pt: 'BRAVO!', nl: 'BRAVO!',
+      da: 'BRAVO!', sv: 'BRAVO!', nb: 'BRAVO!', fi: 'BRAVO!', et: 'BRAAVO!', lv: 'BRAVO!',
+      lt: 'BRAVO!', ro: 'BRAVO!', bg: 'БРАВО!', hu: 'BRAVÓ!', el: 'ΜΠΡΑΒΟ!', hr: 'BRAVO!',
+      sl: 'BRAVO!', sr: 'БРАВО!', bs: 'BRAVO!', sq: 'BRAVO!', mk: 'БРАВО!', tr: 'BRAVO!', is: 'BRAVÓ!'
+    }
+  },
+  stage: {
+    icon: '💃',
+    labels: {
+      en: 'TO THE STAGE!', ru: 'НА СЦЕНУ!', de: 'AUF DIE BÜHNE!', fr: 'EN SCÈNE !', es: '¡AL ESCENARIO!', it: 'IN SCENA!',
+      pl: 'NA SCENĘ!', uk: 'НА СЦЕНУ!', cs: 'NA SCÉNU!', sk: 'NA SCÉNU!', pt: 'AO PALCO!', nl: 'HET PODIUM OP!',
+      da: 'PÅ SCENEN!', sv: 'UPP PÅ SCEN!', nb: 'PÅ SCENEN!', fi: 'LAVALLE!', et: 'LAVALE!', lv: 'UZ SKATUVES!',
+      lt: 'Į SCENĄ!', ro: 'PE SCENĂ!', bg: 'НА СЦЕНАТА!', hu: 'SZÍNPADRA!', el: 'ΣΤΗ ΣΚΗΝΗ!', hr: 'NA POZORNICU!',
+      sl: 'NA ODER!', sr: 'НА СЦЕНУ!', bs: 'NA SCENU!', sq: 'NË SKENË!', mk: 'НА СЦЕНА!', tr: 'SAHNEYE!', is: 'UPP Á SVIÐ!'
+    }
+  },
+  fire: {
+    icon: '🔥',
+    labels: {
+      en: 'SUPER PRACTICE!', ru: 'СУПЕР ТРЕНИРОВКА!', de: 'SUPER TRAINING!', fr: 'SUPER ENTRAÎNEMENT !', es: '¡GRAN ENTRENO!', it: 'SUPER ALLENAMENTO!',
+      pl: 'SUPER TRENING!', uk: 'СУПЕР ТРЕНУВАННЯ!', cs: 'SUPER TRÉNINK!', sk: 'SUPER TRÉNING!', pt: 'SUPER TREINO!', nl: 'SUPER TRAINING!',
+      da: 'SUPER TRÆNING!', sv: 'SUPER TRÄNING!', nb: 'SUPER TRENING!', fi: 'HUIPPU TREENIT!', et: 'SUPER TREENING!', lv: 'SUPER TRENIŅŠ!',
+      lt: 'SUPER TRENIRUOTĖ!', ro: 'SUPER ANTRENAMENT!', bg: 'СУПЕР ТРЕНИРОВКА!', hu: 'SZUPER EDZÉS!', el: 'ΣΟΥΠΕΡ ΠΡΟΠΟΝΗΣΗ!', hr: 'SUPER TRENING!',
+      sl: 'SUPER TRENING!', sr: 'СУПЕР ТРЕНИНГ!', bs: 'SUPER TRENING!', sq: 'STËRVITJE SUPER!', mk: 'СУПЕР ТРЕНИНГ!', tr: 'SÜPER ANTRENMAN!', is: 'FRÁBÆR ÆFING!'
+    }
+  },
+  bday: {
+    icon: '🎂',
+    labels: {
+      en: 'HAPPY BIRTHDAY!', ru: 'С ДНЁМ РОЖДЕНИЯ!', de: 'ALLES GUTE!', fr: 'JOYEUX ANNIVERSAIRE !', es: '¡FELIZ CUMPLEAÑOS!', it: 'BUON COMPLEANNO!',
+      pl: 'STO LAT!', uk: 'З ДНЕМ НАРОДЖЕННЯ!', cs: 'VŠECHNO NEJLEPŠÍ!', sk: 'VŠETKO NAJLEPŠIE!', pt: 'FELIZ ANIVERSÁRIO!', nl: 'GEFELICITEERD!',
+      da: 'TILLYKKE!', sv: 'GRATTIS!', nb: 'GRATULERER!', fi: 'PALJON ONNEA!', et: 'PALJU ÕNNE!', lv: 'DAUDZ LAIMES!',
+      lt: 'SU GIMTADIENIU!', ro: 'LA MULȚI ANI!', bg: 'ЧЕСТИТ РОЖДЕН ДЕН!', hu: 'BOLDOG SZÜLINAPOT!', el: 'ΧΡΟΝΙΑ ΠΟΛΛΑ!', hr: 'SRETAN ROĐENDAN!',
+      sl: 'VSE NAJBOLJŠE!', sr: 'СРЕЋАН РОЂЕНДАН!', bs: 'SRETAN ROĐENDAN!', sq: 'GËZUAR DITËLINDJEN!', mk: 'СРЕЌЕН РОДЕНДЕН!', tr: 'İYİ Kİ DOĞDUN!', is: 'TIL HAMINGJU!'
+    }
+  },
+  hall: {
+    icon: '⏰',
+    labels: {
+      en: 'SEE YOU IN CLASS!', ru: 'ЖДЁМ В ЗАЛЕ!', de: 'WIR WARTEN IM SAAL!', fr: 'ON VOUS ATTEND !', es: '¡OS ESPERAMOS!', it: 'VI ASPETTIAMO!',
+      pl: 'CZEKAMY NA SALI!', uk: 'ЧЕКАЄМО В ЗАЛІ!', cs: 'ČEKÁME V SÁLE!', sk: 'ČAKÁME V SÁLE!', pt: 'ESPERAMOS NA SALA!', nl: 'TOT IN DE ZAAL!',
+      da: 'VI SES I SALEN!', sv: 'VI SES I SALEN!', nb: 'VI SES I SALEN!', fi: 'NÄHDÄÄN SALISSA!', et: 'OOTAME SAALIS!', lv: 'GAIDĀM ZĀLĒ!',
+      lt: 'LAUKIAME SALĖJE!', ro: 'VĂ AȘTEPTĂM ÎN SALĂ!', bg: 'ЧАКАМЕ ВИ В ЗАЛАТА!', hu: 'VÁRUNK A TEREMBEN!', el: 'ΣΑΣ ΠΕΡΙΜΕΝΟΥΜΕ!', hr: 'ČEKAMO U DVORANI!',
+      sl: 'ČAKAMO V DVORANI!', sr: 'ЧЕКАМО У САЛИ!', bs: 'ČEKAMO U SALI!', sq: 'JU PRESIM NË SALLË!', mk: 'ВЕ ЧЕКАМЕ ВО САЛА!', tr: 'SALONDA BEKLİYORUZ!', is: 'SJÁUMST Í SALNUM!'
+    }
+  },
+  costumes: {
+    icon: '👗',
+    labels: {
+      en: 'COSTUMES READY!', ru: 'КОСТЮМЫ ГОТОВЫ!', de: 'KOSTÜME BEREIT!', fr: 'COSTUMES PRÊTS !', es: '¡TRAJES LISTOS!', it: 'COSTUMI PRONTI!',
+      pl: 'STROJE GOTOWE!', uk: 'КОСТЮМИ ГОТОВІ!', cs: 'KOSTÝMY PŘIPRAVENY!', sk: 'KOSTÝMY PRIPRAVENÉ!', pt: 'FIGURINOS PRONTOS!', nl: 'KOSTUUMS KLAAR!',
+      da: 'KOSTUMER KLAR!', sv: 'KOSTYMER KLARA!', nb: 'KOSTYMER KLARE!', fi: 'ASUT VALMIINA!', et: 'KOSTÜÜMID VALMIS!', lv: 'TĒRPI GATAVI!',
+      lt: 'KOSTIUMAI PARUOŠTI!', ro: 'COSTUMELE SUNT GATA!', bg: 'КОСТЮМИТЕ СА ГОТОВИ!', hu: 'JELMEZEK KÉSZEN!', el: 'ΚΟΣΤΟΥΜΙΑ ΕΤΟΙΜΑ!', hr: 'KOSTIMI SPREMNI!',
+      sl: 'KOSTUMI PRIPRAVLJENI!', sr: 'КОСТИМИ СПРЕМНИ!', bs: 'KOSTIMI SPREMNI!', sq: 'KOSTUMET GATI!', mk: 'КОСТИМИТЕ СЕ ГОТОВИ!', tr: 'KOSTÜMLER HAZIR!', is: 'BÚNINGAR TILBÚNIR!'
+    }
+  },
+  thanks: {
+    icon: '❤️',
+    labels: {
+      en: 'THANK YOU!', ru: 'СПАСИБО!', de: 'DANKE SCHÖN!', fr: 'MERCI !', es: '¡GRACIAS!', it: 'GRAZIE!',
+      pl: 'DZIĘKUJEMY!', uk: 'ДЯКУЄМО!', cs: 'DĚKUJEME!', sk: 'ĎAKUJEME!', pt: 'OBRIGADO!', nl: 'DANK JE WEL!',
+      da: 'TUSIND TAK!', sv: 'TACK SÅ MYCKET!', nb: 'TUSEN TAKK!', fi: 'KIITOS!', et: 'AITÄH!', lv: 'PALDIES!',
+      lt: 'AČIŪ!', ro: 'MULȚUMIM!', bg: 'БЛАГОДАРИМ!', hu: 'KÖSZÖNJÜK!', el: 'ΕΥΧΑΡΙΣΤΟΥΜΕ!', hr: 'HVALA!',
+      sl: 'HVALA!', sr: 'ХВАЛА!', bs: 'HVALA!', sq: 'FALEMINDERIT!', mk: 'БЛАГОДАРИМЕ!', tr: 'TEŞEKKÜRLER!', is: 'TAKK FYRIR!'
+    }
+  },
+  great: {
+    icon: '👏',
+    labels: {
+      en: 'WELL DONE!', ru: 'МОЛОДЦЫ!', de: 'TOLL GEMACHT!', fr: 'BIEN JOUÉ !', es: '¡MUY BIEN!', it: 'BRAVISSIMI!',
+      pl: 'ŚWIETNA ROBOTA!', uk: 'МОЛОДЦІ!', cs: 'SKVĚLÁ PRÁCE!', sk: 'SKVELÁ PRÁCA!', pt: 'MUITO BEM!', nl: 'GOED GEDAAN!',
+      da: 'GODT KLARET!', sv: 'BRA JOBBAT!', nb: 'BRA JOBBET!', fi: 'HIENOA TYÖTÄ!', et: 'TUBLI TÖÖ!', lv: 'MALACIS!',
+      lt: 'ŠAUNUOLIAI!', ro: 'FELICITĂRI!', bg: 'МОЛОДЦИ!', hu: 'SZÉP MUNKA!', el: 'ΣΥΓΧΑΡΗΤΗΡΙΑ!', hr: 'SVAKA ČAST!',
+      sl: 'ODLIČNO!', sr: 'СВАКА ЧАСТ!', bs: 'SVAKA ČAST!', sq: 'TË LUMTË!', mk: 'СЕКОЈА ЧЕСТ!', tr: 'HARİKASINIZ!', is: 'VEL GERT!'
+    }
+  }
+};
+
+export function formatClubStickerPreview(rawText, rawLang = 'en') {
+  const s = typeof rawText === 'string' ? rawText : '';
+  if (!s.includes('[ST_STICKER:')) return s;
+  const lc = normalizeAppLang(rawLang, 'en');
+  return s.replace(/\[ST_STICKER:([a-z0-9_]+)\]/g, (full, id) => {
+    const item = CLUB_STICKERS_I18N[id];
+    if (!item) return full;
+    return `${item.icon} ${item.labels[lc] || item.labels.en}`;
+  });
+}

@@ -8,7 +8,7 @@ import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {initWorkspace,getWorkspaceState,saveWorkspaceState,computeAgeYears,getUserBlockedIds,isEitherUserBlocked,normalizeChatPolicy,effectiveChatCaps,sanitizePayPalUrl,sanitizeChatMemberSpecs,isUserInChatRoom,resolveChatRoomUserIds,viewerOwnChatSpecs,buildGroupChatCandidates,hydratePollObject,normalizeNoticeAudiences,resolveNoticeTargetUserIds,PREVIOUS_RELEASES_ARCHIVE,UI_LAYOUT_GROUPS,normalizeUiLayoutSlot,normalizeUiLayout,normalizeChildPermissions,getLinkedChildPermissions,encryptChildPassword,encryptStoredBlob,decryptStoredBlob,encryptStoredText,decryptStoredText} from './workspace-state.mjs';
 import {initPush,createPushService,pushText} from './web-push.mjs';
-import {initTranslationCache,normalizeAppLang,CHAT_TRANSLATION_ENABLED,translateText,translateBatch,buildStateTranslationsMap,localizeStateDataForLang} from './translate.mjs';
+import {initTranslationCache,normalizeAppLang,CHAT_TRANSLATION_ENABLED,ALLOWED_CHAT_REACTION_EMOJIS,formatClubStickerPreview,translateText,translateBatch,buildStateTranslationsMap,localizeStateDataForLang} from './translate.mjs';
 import {loadIdentity} from './identity.mjs';
 import {createWebAuthnService} from './webauthn.mjs';
 import {BREVO_DAILY_LIMIT,RESET_COOLDOWN_MS,buildPasswordResetEmail,computeActiveQueueEta,getCloudMailConfig,isBrevoQuotaError,nextUtcMidnightMs,readMailQuotaState,sendBrevoOrConfiguredMail,sendConfiguredMail,utcDayKey,writeMailQuotaState} from './registration-mail.mjs';
@@ -2513,14 +2513,14 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
        if(pushTargets.length){
         const roomLabel=roomVal.title?roomVal.title+(gName?' · '+gName:''):(gName||'');
         push.sendToUsers(pushTargets,async(lang,_sub,autoTr)=>{
-         const trMsg=autoTr?await translateText(db,msgText,lang,{sourceLang:senderLang}):msgText;
+         const trMsg=msgText.includes('[ST_STICKER:')?formatClubStickerPreview(msgText,lang):(autoTr?await translateText(db,msgText,lang,{sourceLang:senderLang}):msgText);
          return{title:'☷ '+(roomLabel||pushText(lang,'newMessage')),body:`${user.name}: ${trMsg}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'+chatId),ntf:'msg|'+msgId+'|'+gid+'|'+chatId,tag:'msg-'+msgId};
         }).catch(()=>{});
        }
       }else{
        broadcastToGroup(gid,{kind:'message',groupId:gid,groupName:gName,chatId:'',chatTitle:'',msgId,actorId:user.id,actorLang:senderLang,ts:nowMs,msg:liveMsg});
        push.notifyGroup(gid,user.id,async(lang,_sub,autoTr)=>{
-        const trMsg=autoTr?await translateText(db,msgText,lang,{sourceLang:senderLang}):msgText;
+        const trMsg=msgText.includes('[ST_STICKER:')?formatClubStickerPreview(msgText,lang):(autoTr?await translateText(db,msgText,lang,{sourceLang:senderLang}):msgText);
         return{title:'☷ '+pushText(lang,'newMessage')+(gName?' · '+gName:''),body:`${user.name}: ${trMsg}`,url:'/app/?ntf='+encodeURIComponent('msg|'+msgId+'|'+gid+'|'),ntf:'msg|'+msgId+'|'+gid+'|',tag:'msg-'+msgId};
        }).catch(()=>{});
       }
@@ -4293,8 +4293,8 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const lcReactPerms=getLinkedChildPermissions(db,user);
      if(lcReactPerms&&!lcReactPerms.allowChat)fail(403,'forbidden');
      const b=await body(req,4096);
-     const emoji=str(b?.emoji,16);
-     if(!['👍','❤️','👏','✓'].includes(emoji))fail(400,'invalid');
+     const emoji=str(b?.emoji,24);
+     if(!ALLOWED_CHAT_REACTION_EMOJIS.has(emoji))fail(400,'invalid');
      let finalReactions={},msgChatId='',roomVal=null;
      db.exec('BEGIN IMMEDIATE');
      try{
