@@ -1,6 +1,6 @@
 import http from 'node:http';
 import {DatabaseSync} from 'node:sqlite';
-import {randomBytes,randomUUID,createHash,createHmac,scrypt as derive,timingSafeEqual} from 'node:crypto';
+import {randomBytes,randomUUID,createHash,createHmac,createPrivateKey,scrypt as derive,timingSafeEqual} from 'node:crypto';
 import {promisify} from 'node:util';
 import {createReadStream,existsSync,mkdirSync,readFileSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
 import {gzipSync,inflateRawSync} from 'node:zlib';
@@ -103,7 +103,7 @@ const assets={
  '/owner-releases/v11/owner.js':'owner-releases/v11/owner.js',
  '/owner-releases/v10/owner.js':'owner-releases/v10/owner.js'
 };
-const WEB_BUILD_VERSION='20261222j';
+const WEB_BUILD_VERSION='20261225a';
 const OWNER_PANEL_CURRENT_RELEASE={versionCode:13,versionName:'1.3.0',date:'22.12.2026'};
 const OWNER_PANEL_PREVIOUS_RELEASES=[
  {versionCode:12,versionName:'1.2.9',date:'21.12.2026',title:'Единый центр «Мои приложения»'},
@@ -127,7 +127,7 @@ export function readApkVersionMeta(apkPath){
  const cacheKey=`${apkPath}:${st.mtimeMs}:${st.size}`;
  const hit=apkMetaCache.get(cacheKey);
  if(hit)return hit;
- let versionCode=1,versionName='1.0.0',packageName='app.nashascena.demo';
+ let versionCode=1,versionName='1.0.0',packageName='com.steptogether.app';
  try{
   const buf=readFileSync(apkPath);
   if(buf.length>=30&&buf.readUInt32LE(0)===0x04034b50){
@@ -240,7 +240,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
  const cloudSync=createSupabaseSync(db,{supabaseUrl,supabaseKey});
  const syncTimer=setInterval(()=>void cloudSync.flush(),5000);
  syncTimer.unref();
- const push=createPushService(db,{sender:pushSender});
+ const push=createPushService(db,{sender:pushSender,decryptText:raw=>decryptStoredText(db,raw)});
  const webauthn=createWebAuthnService(db,fail);
  const get=(sql,...p)=>db.prepare(sql).get(...p),all=(sql,...p)=>db.prepare(sql).all(...p),run=(sql,...p)=>db.prepare(sql).run(...p);
  function getUserAppLang(uid){
@@ -1404,7 +1404,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       autoLockMinutes,
       bioCount:bioList.length,
       passkey:pk,
-      ownerApk:{available:ownerApkMeta.available,versionName:ownerApkMeta.versionName||'1.0.0',size:ownerApkMeta.size||0},
+      ownerApk:{available:ownerApkMeta.available,packageName:ownerApkMeta.packageName||'com.steptogether.owner',versionName:ownerApkMeta.versionName||'1.0.1',size:ownerApkMeta.size||0},
       ownerMac:{available:Boolean(macSt?.isFile()),size:macSt?.size||0}
      };
     };
@@ -1443,7 +1443,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const meta=readApkVersionMeta(downloadAPK);
      const rawPin=Number(get("SELECT value FROM platform_settings WHERE key='owner_pinned_release_code'")?.value||0);
      const pinnedCode=PREVIOUS_RELEASES_ARCHIVE.some(r=>r.versionCode===rawPin)?rawPin:0;
-     return{currentVersionCode:meta.versionCode||44,currentVersionName:meta.versionName||'1.2.3',pinnedCode,previousReleases:PREVIOUS_RELEASES_ARCHIVE};
+     return{currentVersionCode:meta.versionCode||45,currentVersionName:meta.versionName||'1.2.4',pinnedCode,previousReleases:PREVIOUS_RELEASES_ARCHIVE};
     };
     const getOwnerPanelReleaseSummary=()=>{
      const ownerApkMeta=readApkVersionMeta(ownerApkCandidate);
@@ -1456,8 +1456,9 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
       pinnedOwnerCode,
       previousReleases:OWNER_PANEL_PREVIOUS_RELEASES,
       ownerApkAvailable:ownerApkMeta.available,
-      ownerApkVersionCode:ownerApkMeta.versionCode||1,
-      ownerApkVersionName:ownerApkMeta.versionName||'1.0.0',
+      ownerApkPackageName:ownerApkMeta.packageName||'com.steptogether.owner',
+      ownerApkVersionCode:ownerApkMeta.versionCode||2,
+      ownerApkVersionName:ownerApkMeta.versionName||'1.0.1',
       ownerApkSize:ownerApkMeta.size||0
      };
     };
@@ -1509,7 +1510,30 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
     if(route==='/api/owner/dashboard'&&req.method==='GET'){
      const sbCfg=getStoreBillingConfig(db,{decryptFn:decryptStoredText});
      const mailSummary=getOwnerMailSummary();
-     return response(res,200,{...getOwnerDashboardData(db),storeBilling:sbCfg,profanityFilter:getProfanityFilterConfig(db),mail:mailSummary,ownerSecurity:getOwnerSecuritySummary(),releaseChannel:getReleaseChannelSummary(),ownerPanelRelease:getOwnerPanelReleaseSummary(),systemHealth:getSystemHealthSummary(sbCfg,mailSummary)});
+     return response(res,200,{...getOwnerDashboardData(db),storeBilling:sbCfg,profanityFilter:getProfanityFilterConfig(db),mail:mailSummary,ownerSecurity:getOwnerSecuritySummary(),releaseChannel:getReleaseChannelSummary(),ownerPanelRelease:getOwnerPanelReleaseSummary(),fcmPush:push.getFcmSummary(),systemHealth:getSystemHealthSummary(sbCfg,mailSummary)});
+    }
+    if(route==='/api/owner/fcm-config'&&req.method==='POST'){
+     const b=await body(req,65536);
+     if(b?.clear===true){
+      run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('fcm_service_account_enc','')");
+      await cloudSync.flush();
+      return response(res,200,{ok:true,fcmPush:push.getFcmSummary()});
+     }
+     let parsed=null;
+     if(typeof b?.serviceAccountJson==='string'&&b.serviceAccountJson.trim()){
+      try{parsed=JSON.parse(b.serviceAccountJson.trim())}catch{fail(400,'invalid_fcm_service_account_json')}
+     }else if(b?.serviceAccountJson&&typeof b.serviceAccountJson==='object'){
+      parsed=b.serviceAccountJson;
+     }else{
+      fail(400,'invalid_fcm_service_account_json');
+     }
+     if(!parsed||parsed.type!=='service_account'||typeof parsed.project_id!=='string'||!parsed.project_id.trim()||typeof parsed.client_email!=='string'||!parsed.client_email.trim()||typeof parsed.private_key!=='string'||!parsed.private_key.includes('PRIVATE KEY')){
+      fail(400,'invalid_fcm_service_account_json');
+     }
+     try{createPrivateKey(parsed.private_key)}catch{fail(400,'invalid_fcm_private_key')}
+     run("INSERT OR REPLACE INTO platform_settings(key,value) VALUES('fcm_service_account_enc',?)",encryptStoredText(db,JSON.stringify(parsed)));
+     await cloudSync.flush();
+     return response(res,200,{ok:true,fcmPush:push.getFcmSummary()});
     }
     if(route==='/api/owner/panel-version'&&req.method==='GET'){
      return response(res,200,{ok:true,ownerPanelRelease:getOwnerPanelReleaseSummary()});
@@ -2711,6 +2735,12 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      push.saveSubscription(user.id,{endpoint:b.endpoint,keys:b.keys,lang:str(b.lang,12)||'ru',userAgent:str(req.headers['user-agent'],200)});
      void cloudSync.flush();
      return response(res,200,{ok:true,subscriptionCount:push.subscriptionCount(user.id)});
+    }
+    if(route==='/api/push/fcm-subscribe'&&req.method==='POST'){
+     const b=await body(req);
+     push.saveFcmSubscription(user.id,{fcmToken:b.fcmToken,lang:str(b.lang,12)||'ru',userAgent:str(req.headers['user-agent'],200)});
+     void cloudSync.flush();
+     return response(res,200,{ok:true,fcmServerReady:push.isFcmConfigured(),subscriptionCount:push.subscriptionCount(user.id)});
     }
     if(route==='/api/push/unsubscribe'&&req.method==='POST'){
      const b=await body(req);

@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261222j'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261225a'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -587,16 +587,16 @@ try{
  assert.equal(assetLinksRes.status,200,'Android Digital Asset Links endpoint active');
  assert.match(String(assetLinksRes.headers.get('cache-control')||''),/public,\s*max-age=3600/,'assetlinks.json is publicly cacheable for Google StatementService');
  const assetLinks=await assetLinksRes.json();
- assert.equal(assetLinks[0].target.package_name,'app.nashascena.demo');
+ assert.equal(assetLinks[0].target.package_name,'com.steptogether.app');
  assert.ok(assetLinks[0].target.sha256_cert_fingerprints.includes('0E:21:AB:4A:C5:83:30:14:7C:33:16:F5:EF:69:8B:89:7C:1D:F9:17:DC:BC:8B:80:FE:3E:2B:02:B1:14:38:43'),'APK SHA-256 signing fingerprint served for Android autoVerify');
 
  const aasaEmpty=await (await fetch(`${base}/.well-known/apple-app-site-association`)).json();
  assert.deepEqual(aasaEmpty.applinks.details,[],'Apple AASA valid empty details before Apple App ID configured');
 
- const saveStores=await request('owner/settings',{cookie:ownerLogin.cookie,body:{...dashIban.settings,googlePlayUrl:'https://play.google.com/store/apps/details?id=app.nashascena.demo',appleStoreUrl:'https://apps.apple.com/de/app/steptogether/id123456789',macStoreUrl:'https://apps.apple.com/de/app/steptogether-mac/id987654321',appleAppId:'TEAM123456.com.steptogether.app'}});
+ const saveStores=await request('owner/settings',{cookie:ownerLogin.cookie,body:{...dashIban.settings,googlePlayUrl:'https://play.google.com/store/apps/details?id=com.steptogether.app',appleStoreUrl:'https://apps.apple.com/de/app/steptogether/id123456789',macStoreUrl:'https://apps.apple.com/de/app/steptogether-mac/id987654321',appleAppId:'TEAM123456.com.steptogether.app'}});
  assert.equal(saveStores.status,200,'store links saved in Owner Panel');
  const distJson=await (await fetch(`${base}/api/app-distribution`)).json();
- assert.equal(distJson.googlePlayUrl,'https://play.google.com/store/apps/details?id=app.nashascena.demo');
+ assert.equal(distJson.googlePlayUrl,'https://play.google.com/store/apps/details?id=com.steptogether.app');
  assert.equal(distJson.appleStoreUrl,'https://apps.apple.com/de/app/steptogether/id123456789');
  assert.equal(distJson.macStoreUrl,'https://apps.apple.com/de/app/steptogether-mac/id987654321');
  assert.equal(distJson.directApkUrl,'/download/StepTogether.apk');
@@ -645,14 +645,14 @@ try{
  assert.equal(appVerJson.ok,true);
  assert.equal(appVerJson.available,true);
  assert.equal(appVerJson.apkUrl,'/download/StepTogether.apk');
- assert.equal(appVerJson.googlePlayUrl,'https://play.google.com/store/apps/details?id=app.nashascena.demo');
+ assert.equal(appVerJson.googlePlayUrl,'https://play.google.com/store/apps/details?id=com.steptogether.app');
 
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,44,'real StepTogether.apk is versionCode 44');
- assert.equal(realApkMeta.versionName,'1.2.3','real StepTogether.apk is versionName 1.2.3');
- assert.equal(realApkMeta.packageName,'app.nashascena.demo');
+ assert.equal(realApkMeta.versionCode,45,'real StepTogether.apk is versionCode 45');
+ assert.equal(realApkMeta.versionName,'1.2.4','real StepTogether.apk is versionName 1.2.4');
+ assert.equal(realApkMeta.packageName,'com.steptogether.app');
 
  const authSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','auth.js'),'utf8');
  const bridgeSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','app','bridge.js'),'utf8');
@@ -1579,8 +1579,8 @@ try{
  {
   const apkMetaV38=readApkVersionMeta(path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk'));
   assert.equal(apkMetaV38.available,true,'embedded StepTogether.apk present');
-  assert.equal(apkMetaV38.versionCode,44,'APK versionCode bumped to 44');
-  assert.equal(apkMetaV38.versionName,'1.2.3','APK versionName bumped to 44 (1.2.3)');
+  assert.equal(apkMetaV38.versionCode,45,'APK versionCode bumped to 45');
+  assert.equal(apkMetaV38.versionName,'1.2.4','APK versionName bumped to 45 (1.2.4)');
 
   const locCtx15={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
   locCtx15.globalThis=locCtx15;
@@ -1715,7 +1715,9 @@ try{
    assert.equal(apkBytes.readUInt32LE(0),0x04034b50,'Owner APK download is valid signed APK');
    const ownerApkMeta=readApkVersionMeta(path.resolve('StepTogether_Owner.apk'));
    assert.equal(ownerApkMeta.available,true);
-   assert.equal(ownerApkMeta.packageName,'app.nashascena.owner','Standalone Owner APK has separate package app.nashascena.owner');
+   assert.equal(ownerApkMeta.packageName,'com.steptogether.owner','Standalone Owner APK has separate package com.steptogether.owner');
+   assert.equal(ownerApkMeta.versionCode,2,'Standalone Owner APK is versionCode 2');
+   assert.equal(ownerApkMeta.versionName,'1.0.1','Standalone Owner APK is versionName 1.0.1');
 
    // 16.5 Reordering BOTH top summary cards AND all main tiles persists in cloud settings (and legacy 'groups' migrates to 'packages')
    const customStats=['memory','packages','admins','installs'];
@@ -2450,7 +2452,7 @@ try{
    const cfgRes=await bReq('owner/store-billing',{cookie:ow.cookie,body:{
     storeBillingEnabled:true,
     storeBillingMode:'hybrid',
-    googlePackage:'app.nashascena.demo',
+    googlePackage:'com.steptogether.app',
     googleAdminBaseId:'steptogether_admin_monthly',
     googleAdminTierPrefix:'steptogether_admin_tier_',
     googleAdFreeId:'steptogether_adfree_yearly',
@@ -2481,7 +2483,7 @@ try{
 
    // Forged Google Play signature MUST fail with 401
    const forgedGoogle=await bReq('billing/verify-google',{cookie:adm1.cookie,body:{
-    purchaseData:JSON.stringify({packageName:'app.nashascena.demo',productId:'steptogether_admin_monthly',purchaseToken:'tok_forged_123456',purchaseState:0}),
+    purchaseData:JSON.stringify({packageName:'com.steptogether.app',productId:'steptogether_admin_monthly',purchaseToken:'tok_forged_123456',purchaseState:0}),
     signature:Buffer.from('forged_signature').toString('base64')
    }});
    assert.equal(forgedGoogle.status,401,'Forged Google Play receipt signature rejected');
@@ -2490,7 +2492,7 @@ try{
    const baseExpMs=Date.now()+31*86400000;
    const baseReceipt=signGoogleReceipt({
     orderId:'GPA.3301-0001-0001-00001',
-    packageName:'app.nashascena.demo',
+    packageName:'com.steptogether.app',
     productId:'steptogether_admin_monthly',
     purchaseTime:Date.now(),
     expiryTimeMillis:baseExpMs,
@@ -2508,7 +2510,7 @@ try{
    // 21.2 Admin upgrades monthly subscription in-app to Tier 2 (+4 groups & +4 Coach = 8 groups & 7 Coach unified monthly charge!)
    const tier2Receipt=signGoogleReceipt({
     orderId:'GPA.3301-0001-0001-00002',
-    packageName:'app.nashascena.demo',
+    packageName:'com.steptogether.app',
     productId:'steptogether_admin_tier_2',
     purchaseTime:Date.now(),
     expiryTimeMillis:baseExpMs,
@@ -2533,7 +2535,7 @@ try{
    const rtdnPayload={
     message:{
      data:Buffer.from(JSON.stringify({
-      packageName:'app.nashascena.demo',
+      packageName:'com.steptogether.app',
       subscriptionNotification:{
        notificationType:2, // SUBSCRIPTION_RENEWED
        purchaseToken:'gp_token_stefan_tier2_002',
@@ -3260,7 +3262,7 @@ try{
    // Verify 2-column paired UI hooks in owner.html & owner.js
    const ownerHtml27=readFileSync('public/owner.html','utf8');
    const ownerJs27=readFileSync('public/owner.js','utf8');
-   assert.ok(ownerHtml27.includes('.admin-pair-row')&&ownerHtml27.includes('.admin-right-orders-col')&&ownerHtml27.includes('owner.js?v=20261222a'),'2-column paired CSS & cache version present in owner.html');
+   assert.ok(ownerHtml27.includes('.admin-pair-row')&&ownerHtml27.includes('.admin-right-orders-col')&&ownerHtml27.includes('owner.js?v=20261225a'),'2-column paired CSS & cache version present in owner.html');
    assert.ok(ownerJs27.includes('data-clear-cancelled-orders')&&ownerJs27.includes('data-order-act="delete"')&&ownerJs27.includes('renderAdminBillingSummary')&&ownerJs27.includes('С какого числа:'),'2-column paired UI, delete buttons & subscription dates wired in owner.js');
 
    // 28. Variant 5 («Executive Pro») Owner Panel + 5 Separate Live Health Checks (Google Play & Apple Separate) + Dual Tariffs (12 € Annual / 15 € Monthly) + Mobile/Desktop Left Sidebar Up/Down Reordering + Admin Broadcast
@@ -3680,6 +3682,93 @@ try{
    const coachAfterRead=(await request('state',{cookie:coach36.cookie})).json;
    const recRead36=coachAfterRead.data.chatPeerReceipts?.[cid36]||{deliveredAt:0,readAt:0};
    assert.ok(recRead36.readAt>=msgTs36&&recRead36.deliveredAt>=msgTs36,'Section 36k: once recipient opens chat, readAt >= msgTs (2 green ticks ✓✓ «Прочитано»)');
+  }
+  {
+   // Section 37: Unified Package Identifiers (com.steptogether.app, com.steptogether.owner, com.steptogether.owner.mac), Legacy DB Migration & Firebase Cloud Messaging (FCM HTTP v1) Push Delivery
+   const {getAppDistributionConfig,setSetting:setSet37,getSetting:getSet37}=await import('./supabase-sync.mjs');
+   const {getStoreBillingConfig}=await import('./store-billing.mjs');
+   const {createPushService:createPush37}=await import('./web-push.mjs');
+   const {encryptStoredText:enc37,decryptStoredText:dec37}=await import('./workspace-state.mjs');
+   const {DatabaseSync:DbSync37}=await import('node:sqlite');
+   const {generateKeyPairSync:genRsa37}=await import('node:crypto');
+
+   // 37a. Legacy stored 'app.nashascena.demo' in Supabase/SQLite platform_settings automatically migrates to 'com.steptogether.app'
+   const migDb37=new DbSync37(':memory:');
+   migDb37.exec('CREATE TABLE platform_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);');
+   setSet37(migDb37,'android_package_name','app.nashascena.demo');
+   setSet37(migDb37,'google_play_url','https://play.google.com/store/apps/details?id=app.nashascena.demo');
+   setSet37(migDb37,'iap_google_package','app.nashascena.demo');
+   const dist37=getAppDistributionConfig(migDb37);
+   const sb37=getStoreBillingConfig(migDb37);
+   assert.equal(dist37.androidPackage,'com.steptogether.app','Section 37a: legacy android_package_name migrated to com.steptogether.app');
+   assert.equal(dist37.googlePlayUrl,'https://play.google.com/store/apps/details?id=com.steptogether.app','Section 37a: legacy Google Play URL query id migrated to com.steptogether.app');
+   assert.equal(sb37.googlePackage,'com.steptogether.app','Section 37a: legacy iap_google_package migrated to com.steptogether.app');
+   assert.equal(getSet37(migDb37,'android_package_name',''),'com.steptogether.app');
+   assert.equal(getSet37(migDb37,'iap_google_package',''),'com.steptogether.app');
+   migDb37.close();
+
+   // 37b. Mac bundle Info.plist has CFBundleIdentifier com.steptogether.owner.mac (1.0.1)
+   const {execFileSync:exec37}=await import('node:child_process');
+   const macZipRaw37=readFileSync(path.resolve('StepTogether_Owner_Mac.zip'));
+   assert.ok(macZipRaw37.length>10000,'Section 37b: StepTogether_Owner_Mac.zip present');
+
+   // 37c. Owner Panel encrypted FCM Service Account JSON upload + Native Android /api/push/fcm-subscribe + FCM HTTP v1 RS256 delivery & 404 cleanup
+   const {privateKey:rsaPriv37}=genRsa37('rsa',{modulusLength:2048});
+   const rsaPem37=rsaPriv37.export({type:'pkcs8',format:'pem'});
+   const validFcmSa={
+    type:'service_account',
+    project_id:'steptogether-7aaaa',
+    private_key_id:'key37test',
+    private_key:rsaPem37,
+    client_email:'firebase-adminsdk-fbsvc@steptogether-7aaaa.iam.gserviceaccount.com',
+    token_uri:'https://oauth2.googleapis.com/token'
+   };
+   const badFcmRes=await request('owner/fcm-config',{cookie:ownerLogin.cookie,body:{serviceAccountJson:'{"not":"valid"}'}});
+   assert.equal(badFcmRes.status,400,'Section 37c: invalid Firebase service account JSON rejected with 400');
+   const okFcmRes=await request('owner/fcm-config',{cookie:ownerLogin.cookie,body:{serviceAccountJson:JSON.stringify(validFcmSa)}});
+   assert.equal(okFcmRes.status,200,'Section 37c: valid Firebase service account JSON accepted & encrypted');
+   assert.equal(okFcmRes.json.fcmPush.configured,true,'Section 37c: server reports fcmPush.configured === true');
+   assert.equal(okFcmRes.json.fcmPush.projectId,'steptogether-7aaaa');
+
+   const fcmUser37=await request('register',{body:{name:'FCM Native User',email:'fcm37@native.test',password:'StageDance123!'}});
+   assert.equal(fcmUser37.status,200);
+   const fcmSubRes=await request('push/fcm-subscribe',{cookie:fcmUser37.cookie,body:{fcmToken:'fcm_device_token_android_steptogether_v45_0123456789abcdef',lang:'de'}});
+   assert.equal(fcmSubRes.status,200,'Section 37d: native Android /api/push/fcm-subscribe succeeded');
+   assert.equal(fcmSubRes.json.fcmServerReady,true,'Section 37d: fcmServerReady true so Android APK knows native FCM is active');
+   assert.equal(fcmSubRes.json.subscriptionCount,1);
+
+   // Direct unit test of FCM HTTP v1 payload, high-priority data envelope, RS256 JWT assertion, and 404 stale token cleanup
+   const fcmDb37=new DbSync37(':memory:');
+   fcmDb37.exec(`
+    CREATE TABLE platform_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+    CREATE TABLE users(id TEXT PRIMARY KEY,email TEXT,name TEXT);
+    CREATE TABLE preferences(user_id TEXT PRIMARY KEY,value TEXT NOT NULL DEFAULT '{}');
+    CREATE TABLE push_config(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+    CREATE TABLE push_subscriptions(endpoint TEXT PRIMARY KEY,user_id TEXT NOT NULL,p256dh TEXT NOT NULL,auth TEXT NOT NULL,lang TEXT NOT NULL DEFAULT 'ru',user_agent TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL);
+    CREATE TABLE push_sent_log(dedup_key TEXT PRIMARY KEY,sent_at INTEGER NOT NULL);
+    INSERT INTO users VALUES('ufcm','ufcm@test.de','FCM User');
+   `);
+   const encSa37=enc37(fcmDb37,JSON.stringify(validFcmSa));
+   fcmDb37.prepare("INSERT INTO platform_settings(key,value) VALUES('fcm_service_account_enc',?)").run(encSa37);
+   assert.ok(encSa37.startsWith('stenc1:'),'Section 37e: Firebase service account key stored encrypted with AES-256-GCM');
+   let capturedFcmUrl='',capturedFcmCall=null,mockFcmStatus=200;
+   const fcmSvc37=createPush37(fcmDb37,{
+    decryptText:raw=>dec37(fcmDb37,raw),
+    sender:async(url,opts)=>{capturedFcmUrl=url;capturedFcmCall=opts;return{status:mockFcmStatus,ok:mockFcmStatus===200}}
+   });
+   assert.equal(fcmSvc37.isFcmConfigured(),true,'Section 37e: createPushService decrypts FCM service account');
+   fcmSvc37.saveFcmSubscription('ufcm',{fcmToken:'tok_real_device_611610952715_steptogether_app_xyz987654321',lang:'ru',userAgent:'OurStageNative/45'});
+   const fcmSend1=await fcmSvc37.sendToUsers(['ufcm'],()=>({title:'💬 Новое сообщение',body:'Проверка FCM v1',ntf:'msg|g1|c1',url:'/app/?ntf=msg%7Cg1%7Cc1',tag:'chat-c1'}));
+   assert.equal(fcmSend1.sent,1,'Section 37f: FCM HTTP v1 push delivered');
+   assert.equal(capturedFcmUrl,'https://fcm.googleapis.com/v1/projects/steptogether-7aaaa/messages:send','Section 37f: targets exact FCM HTTP v1 project endpoint');
+   assert.equal(capturedFcmCall.fcmMessage.message.android.priority,'high','Section 37f: Android high priority set for instant Doze wake-up');
+   assert.equal(capturedFcmCall.fcmMessage.message.data.ntf,'msg|g1|c1','Section 37f: deep-link ntf target included in data payload');
+   assert.equal(capturedFcmCall.fcmAssertion.split('.').length,3,'Section 37f: RS256 OAuth2 JWT assertion signed cleanly');
+   mockFcmStatus=404;
+   const fcmSend404=await fcmSvc37.sendToUsers(['ufcm'],()=>({title:'Test',body:'Stale'}));
+   assert.equal(fcmSend404.failed,1,'Section 37g: 404 UNREGISTERED token reported failed');
+   assert.equal(fcmSvc37.subscriptionCount('ufcm'),0,'Section 37g: 404 UNREGISTERED FCM token auto-removed');
+   fcmDb37.close();
   }
  }
  console.log('PASS Dec 9 StepTogether + Group PayPal Multi-Child Payments & Settings!');

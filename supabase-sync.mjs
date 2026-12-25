@@ -114,7 +114,16 @@ export function sanitizeStoreHttpsUrl(raw) {
 }
 
 export function getAppDistributionConfig(db) {
-  const pkg = String(getSetting(db, 'android_package_name', 'app.nashascena.demo') || 'app.nashascena.demo').trim();
+  let pkg = String(getSetting(db, 'android_package_name', 'com.steptogether.app') || 'com.steptogether.app').trim();
+  if (pkg === 'app.nashascena.demo') {
+    pkg = 'com.steptogether.app';
+    try { setSetting(db, 'android_package_name', pkg); } catch {}
+  }
+  let rawGpUrl = String(getSetting(db, 'google_play_url', '') || '');
+  if (rawGpUrl.includes('id=app.nashascena.demo')) {
+    rawGpUrl = rawGpUrl.replace(/id=app\.nashascena\.demo/g, 'id=com.steptogether.app');
+    try { setSetting(db, 'google_play_url', rawGpUrl); } catch {}
+  }
   const rawFps = String(getSetting(db, 'android_sha256_fingerprints', DEFAULT_APK_SHA256) || '');
   const fps = [...new Set(
     [DEFAULT_APK_SHA256, RELEASE_UPLOAD_APK_SHA256, ...rawFps.split(/[\s,;]+/)]
@@ -122,9 +131,9 @@ export function getAppDistributionConfig(db) {
       .filter((x) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(x))
   )];
   return {
-    androidPackage: /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/.test(pkg) ? pkg : 'app.nashascena.demo',
+    androidPackage: /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/.test(pkg) ? pkg : 'com.steptogether.app',
     sha256Fingerprints: fps,
-    googlePlayUrl: sanitizeStoreHttpsUrl(getSetting(db, 'google_play_url', '')),
+    googlePlayUrl: sanitizeStoreHttpsUrl(rawGpUrl),
     appleStoreUrl: sanitizeStoreHttpsUrl(getSetting(db, 'apple_store_url', '')),
     macStoreUrl: sanitizeStoreHttpsUrl(getSetting(db, 'mac_store_url', '')),
     appleAppId: String(getSetting(db, 'apple_app_id', '') || '').trim().slice(0, 120)
@@ -151,9 +160,10 @@ export function ensureDefaultSettings(db) {
     ['google_play_url', ''],
     ['apple_store_url', ''],
     ['mac_store_url', ''],
-    ['android_package_name', 'app.nashascena.demo'],
+    ['android_package_name', 'com.steptogether.app'],
     ['android_sha256_fingerprints', DEFAULT_APK_SHA256],
     ['apple_app_id', ''],
+    ['fcm_service_account_enc', ''],
     ['mail_sender_email', ''],
     ['mail_brevo_api_key_enc', ''],
     ['owner_recovery_email', DEFAULT_OWNER_EMAIL],
@@ -183,6 +193,13 @@ export function ensureDefaultSettings(db) {
   ];
   const stmt = db.prepare('INSERT OR IGNORE INTO platform_settings(key, value) VALUES (?, ?)');
   for (const [k, v] of defaults) stmt.run(k, v);
+  if (getSetting(db, 'android_package_name', '') === 'app.nashascena.demo') {
+    setSetting(db, 'android_package_name', 'com.steptogether.app');
+  }
+  const curGpUrl = String(getSetting(db, 'google_play_url', '') || '');
+  if (curGpUrl.includes('id=app.nashascena.demo')) {
+    setSetting(db, 'google_play_url', curGpUrl.replace(/id=app\.nashascena\.demo/g, 'id=com.steptogether.app'));
+  }
 }
 
 export function installSyncTriggers(db) {

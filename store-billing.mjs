@@ -62,7 +62,7 @@ export function ensureStoreBillingDefaults(db) {
   const defaults = [
     ['store_billing_enabled', '0'],
     ['store_billing_mode', 'hybrid'],
-    ['iap_google_package', 'app.nashascena.demo'],
+    ['iap_google_package', 'com.steptogether.app'],
     ['iap_google_admin_base_id', 'steptogether_admin_monthly'],
     ['iap_google_admin_tier_prefix', 'steptogether_admin_tier_'],
     ['iap_google_admin_annual_base_id', 'steptogether_admin_annual'],
@@ -85,12 +85,19 @@ export function ensureStoreBillingDefaults(db) {
   ];
   const stmt = db.prepare('INSERT OR IGNORE INTO platform_settings(key, value) VALUES (?, ?)');
   for (const [k, v] of defaults) stmt.run(k, v);
+  if (getSetting(db, 'iap_google_package', '') === 'app.nashascena.demo') {
+    setSetting(db, 'iap_google_package', 'com.steptogether.app');
+  }
 }
 
 export function getStoreBillingConfig(db, { decryptFn = null, includeSecrets = false } = {}) {
   const enabled = getSetting(db, 'store_billing_enabled', '0') === '1';
   const mode = normalizeStoreBillingMode(getSetting(db, 'store_billing_mode', 'hybrid'));
-  const googlePackage = String(getSetting(db, 'iap_google_package', '') || getSetting(db, 'android_package_name', 'app.nashascena.demo') || 'app.nashascena.demo').trim().slice(0, 140);
+  let googlePackage = String(getSetting(db, 'iap_google_package', '') || getSetting(db, 'android_package_name', 'com.steptogether.app') || 'com.steptogether.app').trim().slice(0, 140);
+  if (googlePackage === 'app.nashascena.demo') {
+    googlePackage = 'com.steptogether.app';
+    try { setSetting(db, 'iap_google_package', googlePackage); } catch {}
+  }
   const googleAdminBaseId = String(getSetting(db, 'iap_google_admin_base_id', 'steptogether_admin_monthly') || 'steptogether_admin_monthly').trim().slice(0, 140);
   const googleAdminTierPrefix = String(getSetting(db, 'iap_google_admin_tier_prefix', 'steptogether_admin_tier_') || 'steptogether_admin_tier_').trim().slice(0, 120);
   const googleAdminAnnualBaseId = String(getSetting(db, 'iap_google_admin_annual_base_id', 'steptogether_admin_annual') || 'steptogether_admin_annual').trim().slice(0, 140);
@@ -267,7 +274,8 @@ export function saveStoreBillingConfig(db, b, { encryptFn }) {
   const strClean = (v, max = 140) => String(v ?? '').trim().replace(/[\x00-\x1f\x7f]/g, '').slice(0, max);
 
   if (b.googlePackage !== undefined) {
-    const pkg = strClean(b.googlePackage, 140) || 'app.nashascena.demo';
+    let pkg = strClean(b.googlePackage, 140) || 'com.steptogether.app';
+    if (pkg === 'app.nashascena.demo') pkg = 'com.steptogether.app';
     setSetting(db, 'iap_google_package', pkg);
   }
   if (b.googleAdminBaseId !== undefined) {

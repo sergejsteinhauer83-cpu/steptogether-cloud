@@ -557,7 +557,7 @@ export function buildVapidAuthHeader(endpoint, vapidKeys, subject = DEFAULT_SUBJ
   return `vapid t=${signingInput}.${sig}, k=${vapidKeys.publicKey}`;
 }
 
-export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}) {
+export function createPushService(db, { sender, subject = DEFAULT_SUBJECT, decryptText = null } = {}) {
   let cachedRawVapid = '';
   let cachedVapidKeys = null;
   function resolveCurrentVapidKeys() {
@@ -576,6 +576,89 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
     cachedVapidKeys = created;
     return created;
   }
+
+  let cachedRawFcmSa = '';
+  let cachedFcmSa = null;
+  let cachedFcmOAuth = { token: '', expiresAt: 0, clientEmail: '' };
+
+  function resolveFcmServiceAccount() {
+    let rawEnc = '';
+    try {
+      rawEnc = String(db.prepare("SELECT value FROM platform_settings WHERE key='fcm_service_account_enc'").get()?.value || '').trim();
+    } catch {}
+    const rawSource = rawEnc || String(process.env.FCM_SERVICE_ACCOUNT_JSON || '').trim();
+    if (!rawSource) {
+      cachedRawFcmSa = '';
+      cachedFcmSa = null;
+      return null;
+    }
+    if (rawSource === cachedRawFcmSa && cachedFcmSa) return cachedFcmSa;
+    let plain = rawSource;
+    if (rawEnc && typeof decryptText === 'function') {
+      try {
+        plain = String(decryptText(rawEnc) || '');
+      } catch {
+        plain = '';
+      }
+    }
+    const parsed = safeJson(plain, null);
+    if (parsed && typeof parsed.project_id === 'string' && parsed.project_id.trim() &&
+        typeof parsed.client_email === 'string' && parsed.client_email.trim() &&
+        typeof parsed.private_key === 'string' && parsed.private_key.includes('PRIVATE KEY')) {
+      cachedRawFcmSa = rawSource;
+      cachedFcmSa = {
+        project_id: parsed.project_id.trim(),
+        client_email: parsed.client_email.trim(),
+        private_key: parsed.private_key,
+        token_uri: String(parsed.token_uri || 'https://oauth2.googleapis.com/token').trim() || 'https://oauth2.googleapis.com/token'
+      };
+      return cachedFcmSa;
+    }
+    cachedRawFcmSa = '';
+    cachedFcmSa = null;
+    return null;
+  }
+
+  function buildFcmJwtAssertion(sa) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const hdr = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const clm = Buffer.from(JSON.stringify({
+      iss: sa.client_email,
+      scope: 'https://www.googleapis.com/auth/firebase.messaging',
+      aud: sa.token_uri,
+      iat: nowSec - 10,
+      exp: nowSec + 3300
+    })).toString('base64url');
+    const signingInput = `${hdr}.${clm}`;
+    const privKey = createPrivateKey(sa.private_key);
+    const sig = sign('RSA-SHA256', Buffer.from(signingInput, 'utf8'), privKey).toString('base64url');
+    return `${signingInput}.${sig}`;
+  }
+
+  async function getFcmAccessToken(sa) {
+    const nowMs = Date.now();
+    if (cachedFcmOAuth.token && cachedFcmOAuth.clientEmail === sa.client_email && cachedFcmOAuth.expiresAt - 120000 > nowMs) {
+      return cachedFcmOAuth.token;
+    }
+    const assertion = buildFcmJwtAssertion(sa);
+    const res = await fetch(sa.token_uri, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion
+      }).toString(),
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!res.ok) throw new Error(`fcm_oauth_http_${res.status}`);
+    const data = await res.json();
+    const tok = String(data?.access_token || '').trim();
+    if (!tok) throw new Error('fcm_oauth_empty_token');
+    const ttlSec = Math.max(300, Math.min(3600, Number(data?.expires_in || 3300)));
+    cachedFcmOAuth = { token: tok, expiresAt: nowMs + ttlSec * 1000, clientEmail: sa.client_email };
+    return tok;
+  }
+
   let timer = null;
   let sweepInFlight = false;
 
@@ -593,6 +676,74 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
 
   async function deliverOne(sub, payloadObj) {
     if (!payloadObj) return false;
+    if (String(sub?.endpoint || '').startsWith('fcm:')) {
+      const fcmToken = String(sub.endpoint).slice(4).trim();
+      const sa = resolveFcmServiceAccount();
+      if (!fcmToken || !sa) return false;
+      const fcmUrl = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
+      const fcmBodyObj = {
+        message: {
+          token: fcmToken,
+          android: {
+            priority: 'high',
+            ttl: '86400s'
+          },
+          data: {
+            title: String(payloadObj.title || 'StepTogether'),
+            body: String(payloadObj.body || ''),
+            tag: String(payloadObj.tag || 'steptogether-msg'),
+            ntf: String(payloadObj.ntf || ''),
+            url: String(payloadObj.url || '/app/')
+          }
+        }
+      };
+      const rawBody = JSON.stringify(fcmBodyObj);
+      try {
+        let response;
+        if (sender) {
+          const assertion = buildFcmJwtAssertion(sa);
+          const fcmHeaders = {
+            Authorization: 'Bearer fcm-oauth2-token',
+            'Content-Type': 'application/json'
+          };
+          response = await sender(fcmUrl, {
+            method: 'POST',
+            headers: fcmHeaders,
+            body: rawBody,
+            payload: payloadObj,
+            fcmMessage: fcmBodyObj,
+            fcmAssertion: assertion,
+            subscription: sub
+          });
+        } else {
+          const accessToken = await getFcmAccessToken(sa);
+          response = await fetch(fcmUrl, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json'
+            },
+            body: rawBody,
+            signal: AbortSignal.timeout(10000)
+          });
+        }
+        const status = Number(response?.status ?? (response?.ok ? 200 : 500));
+        if (status === 404 || status === 410) {
+          try { db.prepare('DELETE FROM push_subscriptions WHERE endpoint=?').run(sub.endpoint); } catch {}
+          return false;
+        }
+        if (status === 400 && typeof response?.text === 'function') {
+          const errTxt = await response.text().catch(() => '');
+          if (errTxt.includes('UNREGISTERED') || errTxt.includes('NotRegistered')) {
+            try { db.prepare('DELETE FROM push_subscriptions WHERE endpoint=?').run(sub.endpoint); } catch {}
+          }
+          return false;
+        }
+        return status >= 200 && status < 300;
+      } catch {
+        return false;
+      }
+    }
     const vapidKeys = resolveCurrentVapidKeys();
     const rawPayload = JSON.stringify(payloadObj);
     const encrypted = encryptPushPayload(rawPayload, sub.p256dh, sub.auth);
@@ -911,9 +1062,43 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT } = {}
     getPublicKey() {
       return resolveCurrentVapidKeys().publicKey;
     },
+    isFcmConfigured() {
+      return Boolean(resolveFcmServiceAccount());
+    },
+    getFcmSummary() {
+      const sa = resolveFcmServiceAccount();
+      let fcmDeviceCount = 0;
+      try {
+        fcmDeviceCount = Number(db.prepare("SELECT COUNT(*) as c FROM push_subscriptions WHERE endpoint LIKE 'fcm:%'").get()?.c || 0);
+      } catch {}
+      return {
+        configured: Boolean(sa),
+        projectId: sa?.project_id || 'steptogether-7aaaa',
+        clientEmail: sa?.client_email || '',
+        fcmDeviceCount
+      };
+    },
     subscriptionCount(userId) {
       if (!userId) return 0;
       return Number(db.prepare('SELECT COUNT(*) as c FROM push_subscriptions WHERE user_id=?').get(userId)?.c || 0);
+    },
+    saveFcmSubscription(userId, { fcmToken, lang: rawLang, userAgent } = {}) {
+      const cleanToken = typeof fcmToken === 'string' ? fcmToken.trim() : '';
+      if (!userId || cleanToken.length < 20 || cleanToken.length > 4096 || /[\s\x00-\x1f\x7f]/.test(cleanToken)) {
+        throw Object.assign(new Error('invalid_fcm_token'), { status: 400 });
+      }
+      const endpoint = `fcm:${cleanToken}`;
+      const lang = normalizeAppLang(rawLang, '') || resolveUserPrefLang(userId, 'en');
+      const ua = typeof userAgent === 'string' ? userAgent.trim().slice(0, 200) : '';
+      db.prepare(
+        `INSERT INTO push_subscriptions(endpoint,user_id,p256dh,auth,lang,user_agent,updated_at)
+         VALUES(?,?,?,?,?,?,?)
+         ON CONFLICT(endpoint) DO UPDATE SET
+           user_id=excluded.user_id,
+           lang=excluded.lang,
+           user_agent=excluded.user_agent,
+           updated_at=excluded.updated_at`
+      ).run(endpoint, userId, 'fcm', 'fcm', lang, ua, Date.now());
     },
     saveSubscription(userId, sub) {
       if (!userId || !sub || !isSafePushEndpoint(sub.endpoint)) {
