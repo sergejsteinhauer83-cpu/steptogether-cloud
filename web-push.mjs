@@ -608,6 +608,7 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT, decry
       cachedRawFcmSa = rawSource;
       cachedFcmSa = {
         project_id: parsed.project_id.trim(),
+        private_key_id: typeof parsed.private_key_id === 'string' ? parsed.private_key_id.trim() : '',
         client_email: parsed.client_email.trim(),
         private_key: parsed.private_key,
         token_uri: String(parsed.token_uri || 'https://oauth2.googleapis.com/token').trim() || 'https://oauth2.googleapis.com/token'
@@ -621,7 +622,9 @@ export function createPushService(db, { sender, subject = DEFAULT_SUBJECT, decry
 
   function buildFcmJwtAssertion(sa) {
     const nowSec = Math.floor(Date.now() / 1000);
-    const hdr = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const hdrObj = { alg: 'RS256', typ: 'JWT' };
+    if (sa.private_key_id) hdrObj.kid = sa.private_key_id;
+    const hdr = Buffer.from(JSON.stringify(hdrObj)).toString('base64url');
     const clm = Buffer.from(JSON.stringify({
       iss: sa.client_email,
       scope: 'https://www.googleapis.com/auth/firebase.messaging',

@@ -103,7 +103,7 @@ const assets={
  '/owner-releases/v11/owner.js':'owner-releases/v11/owner.js',
  '/owner-releases/v10/owner.js':'owner-releases/v10/owner.js'
 };
-const WEB_BUILD_VERSION='20261225a';
+const WEB_BUILD_VERSION='20261226a';
 const OWNER_PANEL_CURRENT_RELEASE={versionCode:13,versionName:'1.3.0',date:'22.12.2026'};
 const OWNER_PANEL_PREVIOUS_RELEASES=[
  {versionCode:12,versionName:'1.2.9',date:'21.12.2026',title:'Единый центр «Мои приложения»'},
@@ -1443,7 +1443,7 @@ export function createHomeServer({directory=path.join(base,'data'),port=8790,hos
      const meta=readApkVersionMeta(downloadAPK);
      const rawPin=Number(get("SELECT value FROM platform_settings WHERE key='owner_pinned_release_code'")?.value||0);
      const pinnedCode=PREVIOUS_RELEASES_ARCHIVE.some(r=>r.versionCode===rawPin)?rawPin:0;
-     return{currentVersionCode:meta.versionCode||45,currentVersionName:meta.versionName||'1.2.4',pinnedCode,previousReleases:PREVIOUS_RELEASES_ARCHIVE};
+     return{currentVersionCode:meta.versionCode||46,currentVersionName:meta.versionName||'1.2.5',pinnedCode,previousReleases:PREVIOUS_RELEASES_ARCHIVE};
     };
     const getOwnerPanelReleaseSummary=()=>{
      const ownerApkMeta=readApkVersionMeta(ownerApkCandidate);

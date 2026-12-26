@@ -87,7 +87,7 @@ try{
  assert.ok(appHtml.includes('id="repeatDialog"'),'repeatDialog markup present');
  assert.ok(appHtml.includes('id="choiceDialog"'),'choiceDialog markup present');
  assert.ok(appHtml.includes('id="timeKeypad"'),'timeKeypad markup present');
- assert.ok(appHtml.includes('server.css?v=20261225a'),'cache-busting version query present');
+ assert.ok(appHtml.includes('server.css?v=20261226a'),'cache-busting version query present');
  assert.ok(!appHtml.includes('chatPolicyDialog'),'chatPolicyDialog completely removed from app HTML');
  assert.equal((await fetch(base+'/app/steptogether-badge-96.png')).status,200,'transparent monochrome dancer notification badge served');
  const appJs=await (await fetch(base+'/app/app.js')).text();
@@ -650,8 +650,8 @@ try{
  const realApkPath=path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk');
  const realApkMeta=readApkVersionMeta(realApkPath);
  assert.equal(realApkMeta.available,true,'real StepTogether.apk present');
- assert.equal(realApkMeta.versionCode,45,'real StepTogether.apk is versionCode 45');
- assert.equal(realApkMeta.versionName,'1.2.4','real StepTogether.apk is versionName 1.2.4');
+ assert.equal(realApkMeta.versionCode,46,'real StepTogether.apk is versionCode 46');
+ assert.equal(realApkMeta.versionName,'1.2.5','real StepTogether.apk is versionName 1.2.5');
  assert.equal(realApkMeta.packageName,'com.steptogether.app');
 
  const authSrc=readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),'public','auth.js'),'utf8');
@@ -1579,8 +1579,8 @@ try{
  {
   const apkMetaV38=readApkVersionMeta(path.join(path.dirname(fileURLToPath(import.meta.url)),'StepTogether.apk'));
   assert.equal(apkMetaV38.available,true,'embedded StepTogether.apk present');
-  assert.equal(apkMetaV38.versionCode,45,'APK versionCode bumped to 45');
-  assert.equal(apkMetaV38.versionName,'1.2.4','APK versionName bumped to 45 (1.2.4)');
+  assert.equal(apkMetaV38.versionCode,46,'APK versionCode bumped to 46');
+  assert.equal(apkMetaV38.versionName,'1.2.5','APK versionName bumped to 46 (1.2.5)');
 
   const locCtx15={window:{},localStorage:{getItem:()=>null,setItem:()=>{}},document:{documentElement:{lang:'ru'}},navigator:{language:'ru'}};
   locCtx15.globalThis=locCtx15;
@@ -3262,7 +3262,7 @@ try{
    // Verify 2-column paired UI hooks in owner.html & owner.js
    const ownerHtml27=readFileSync('public/owner.html','utf8');
    const ownerJs27=readFileSync('public/owner.js','utf8');
-   assert.ok(ownerHtml27.includes('.admin-pair-row')&&ownerHtml27.includes('.admin-right-orders-col')&&ownerHtml27.includes('owner.js?v=20261225a'),'2-column paired CSS & cache version present in owner.html');
+   assert.ok(ownerHtml27.includes('.admin-pair-row')&&ownerHtml27.includes('.admin-right-orders-col')&&ownerHtml27.includes('owner.js?v=20261226a'),'2-column paired CSS & cache version present in owner.html');
    assert.ok(ownerJs27.includes('data-clear-cancelled-orders')&&ownerJs27.includes('data-order-act="delete"')&&ownerJs27.includes('renderAdminBillingSummary')&&ownerJs27.includes('С какого числа:'),'2-column paired UI, delete buttons & subscription dates wired in owner.js');
 
    // 28. Variant 5 («Executive Pro») Owner Panel + 5 Separate Live Health Checks (Google Play & Apple Separate) + Dual Tariffs (12 € Annual / 15 € Monthly) + Mobile/Desktop Left Sidebar Up/Down Reordering + Admin Broadcast
